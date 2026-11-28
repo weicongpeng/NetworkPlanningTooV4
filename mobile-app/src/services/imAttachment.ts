@@ -185,7 +185,7 @@ export async function downloadAndShare(attachmentId: number, filename: string): 
 }
 
 /** 后端 normalize_avatar 只接受 png/jpeg/webp/gif 的 data URL，且不超过 256KB。 */
-const AVATAR_MAX_BYTES = 256 * 1024;
+export const AVATAR_MAX_BYTES = 256 * 1024;
 const AVATAR_MIME_BY_EXT: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
   webp: 'image/webp', gif: 'image/gif',
@@ -200,14 +200,17 @@ function normalizedAvatarMime(mime: string, name: string): string {
   return fallback;
 }
 
-export async function readAsAvatarDataUrl(attachment: PendingAttachment): Promise<string> {
+export interface AvatarImageData {
+  mime: string
+  base64: string
+  bytes: number
+}
+
+/** 读取头像原始内容；超大图片交给 AvatarCompressor 自动压缩，不再直接拦截。 */
+export async function readAvatarData(attachment: PendingAttachment): Promise<AvatarImageData> {
   const mime = normalizedAvatarMime(attachment.mime, attachment.name);
   const base64 = await FileSystem.readAsStringAsync(attachment.uri, {
     encoding: FileSystem.EncodingType.Base64,
   });
-  const bytes = Math.floor(base64.length * 3 / 4);
-  if (bytes > AVATAR_MAX_BYTES) {
-    throw new Error(`图片约 ${Math.round(bytes / 1024)}KB，超过头像上限 256KB，请裁剪后重试`);
-  }
-  return `data:${mime};base64,${base64}`;
+  return { mime, base64, bytes: Math.floor(base64.length * 3 / 4) };
 }

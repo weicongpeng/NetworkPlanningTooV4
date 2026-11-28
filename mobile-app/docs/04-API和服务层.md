@@ -813,7 +813,7 @@ async function testApiConnection(url: string): Promise<boolean> {
 
 补充说明：
 
-- **头像/昵称**：`PUT /im/avatar`（`< 256KB` 的 png/jpeg/webp/gif data URL）、`PUT /im/nickname`（≤24 字），与网页端写同一 `users` 表；保存后 `loadContacts()` 刷新手机通讯录，电脑端在通讯录校准或刷新页面后显示。
+- **头像/昵称**：`PUT /im/avatar`（`< 256KB` 的 png/jpeg/webp/gif data URL）、`PUT /im/nickname`（≤24 字），与网页端写同一 `users` 表；移动端选择头像后若超过 256KB，`AvatarCompressor` 用 WebView Canvas 居中方形裁剪并逐级降尺寸/质量输出 JPEG，不再让用户手动裁剪；保存后 `loadContacts()` 刷新手机通讯录，电脑端在通讯录校准或刷新页面后显示。
 - **发送性能**：分片读取+上传并发 3（后端 `write_chunk` 带锁按 offset 写入，顺序无关）；发送前插入乐观本地图片消息，发送响应用 `client_msg_id` 直接替换，省掉一次增量拉取；一页消息批量预热签名链接，避免每张缩略图各发一次请求。
 - **进入会话**：通讯录点人优先命中本地 `direct` 会话零请求直达；新建会话只打一次 `POST /conversations`，列表刷新放后台。
 - **原生模块容错**：`expo-image-picker` 未编译进安装包时，拍照给出明确提示、相册降级到 `expo-document-picker`；重新出包后能力自动恢复。
@@ -850,3 +850,5 @@ async function testApiConnection(url: string): Promise<boolean> {
 - **通讯子栏**：消息/通讯录不再渲染各自的页头标题与消息页刷新按钮（两栏切换处已有标题，聚焦与下拉刷新仍生效）；新建群入口与通讯录搜索框同一行。
 
 - **我的页分组**：原「工具」分组标题改为「个性设置」（设置、我的足迹两项不变）；底部 tab 图标均为 View 自绘：地图=定位图钉（水滴+镂空），通讯=消息气泡+三个省略点，我的=人形剪影。
+
+- **APP OTA**：版本检查端点为公开 `GET /api/v1/app-versions/latest`（旧 `/system/app-version` 是 404）；`checkAppVersion` 不再吞错，手动检查显示具体错误。启动/回前台/前台每 10 分钟自动检查，仅在新版本且未被「稍后再说」忽略时弹窗；版本比较与相对下载地址拼接集中在 `src/utils/appUpdate.ts`。下载优先当前生效后端，`apk.pengwc.asia` 已从构建配置与候选中清除，Tailscale 仅作兜底。

@@ -1,11 +1,14 @@
 /** 我的资料：头像（拍照/相册/恢复默认）与协作沟通昵称，复用 /im/avatar、/im/nickname 与 PC 同步。 */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View, Text, TextInput, Modal, TouchableOpacity, Image, ActivityIndicator, Alert, StyleSheet,
 } from 'react-native';
 
 import { imApi } from '../../services/imApi';
-import { pickFromCamera, pickFromLibrary, readAsAvatarDataUrl } from '../../services/imAttachment';
+import {
+  AVATAR_MAX_BYTES, pickFromCamera, pickFromLibrary, readAvatarData, type AvatarImageData,
+} from '../../services/imAttachment';
+import AvatarCompressor from './AvatarCompressor';
 import { useImStore } from '../../store/imStore';
 import type { AuthUser } from '../../services/auth';
 import type { AppColors } from './ProfileUi';
@@ -27,12 +30,40 @@ interface Props {
 export default function ProfileEditor({ visible, colors, styles, user, onClose, onSaved }: Props) {
   const [nickname, setNickname] = useState('');
   const [saving, setSaving] = useState(false);
+  const [compressing, setCompressing] = useState(false);
+  const [compressSource, setCompressSource] = useState<AvatarImageData | null>(null);
+  const compressResolveRef = useRef<((data: string) => void) | null>(null);
+  const compressRejectRef = useRef<((error: Error) => void) | null>(null);
+  const compressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (visible) setNickname(user?.nickname || '');
   }, [visible, user?.nickname]);
 
+  useEffect(() => () => {
+    if (compressTimerRef.current) clearTimeout(compressTimerRef.current);
+  }, []);
+
   const refreshImContacts = () => { void useImStore.getState().loadContacts(); };
+
+  const finishCompression = (data: string | null, error?: string) => {
+    if (compressTimerRef.current) clearTimeout(compressTimerRef.current);
+    compressTimerRef.current = null;
+    setCompressSource(null);
+    setCompressing(false);
+    if (data) compressResolveRef.current?.(data);
+    else compressRejectRef.current?.(new Error(error || '图片压缩失败'));
+    compressResolveRef.current = null;
+    compressRejectRef.current = null;
+  };
+
+  const compressAvatar = (source: AvatarImageData): Promise<string> => new Promise((resolve, reject) => {
+    compressResolveRef.current = resolve;
+    compressRejectRef.current = reject;
+    compressTimerRef.current = setTimeout(() => finishCompression(null, '图片压缩超时'), 20000);
+    setCompressing(true);
+    setCompressSource(source);
+  });
 
   const setAvatar = async (source: 'camera' | 'library' | 'reset') => {
     if (saving) return;
@@ -44,7 +75,10 @@ export default function ProfileEditor({ visible, colors, styles, user, onClose, 
       } else {
         const picked = source === 'camera' ? await pickFromCamera(true) : await pickFromLibrary(true);
         if (!picked) return;
-        const dataUrl = await readAsAvatarDataUrl(picked);
+        const avatar = await readAvatarData(picked);
+        const dataUrl = avatar.bytes > AVATAR_MAX_BYTES
+          ? await compressAvatar(avatar)
+          : `data:${avatar.mime};base64,${avatar.base64}`;
         const result = await imApi.updateAvatar(dataUrl);
         onSaved({ avatar: result.avatar });
       }
@@ -97,7 +131,7 @@ export default function ProfileEditor({ visible, colors, styles, user, onClose, 
               </View>
             )}
             <Text style={[localStyles.avatarTip, { color: colors.textMuted }]}>
-              头像上限 256KB，支持 PNG / JPG / WEBP / GIF
+              超过 256KB 会自动压缩，支持 PNG / JPG / WEBP / GIF
             </Text>
           </View>
 
@@ -105,14 +139,14 @@ export default function ProfileEditor({ visible, colors, styles, user, onClose, 
             <TouchableOpacity
               style={[localStyles.button, { backgroundColor: colors.inputBg, borderColor: colors.cardBorder }]}
               onPress={() => void setAvatar('camera')}
-              disabled={saving}
+              disabled={saving || compressing}
             >
               <Text style={[localStyles.buttonText, { color: colors.textPrimary }]}>拍照</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[localStyles.button, { backgroundColor: colors.inputBg, borderColor: colors.cardBorder }]}
               onPress={() => void setAvatar('library')}
-              disabled={saving}
+              disabled={saving || compressing}
             >
               <Text style={[localStyles.buttonText, { color: colors.textPrimary }]}>从相册选择</Text>
             </TouchableOpacity>
@@ -147,9 +181,20 @@ export default function ProfileEditor({ visible, colors, styles, user, onClose, 
                 : <Text style={localStyles.saveText}>保存</Text>}
             </TouchableOpacity>
           </View>
+          {compressing && (
+            <View style={localStyles.compressRow}>
+              <ActivityIndicator color={colors.accent} size="small" />
+              <Text style={[localStyles.compressText, { color: colors.textMuted }]}>正在自动压缩头像…</Text>
+            </View>
+          )}
           <View style={{ height: 24 }} />
         </View>
       </View>
+      <AvatarCompressor
+        source={compressSource}
+        onDone={(data) => finishCompression(data)}
+        onError={(message) => finishCompression(null, message)}
+      />
     </Modal>
   );
 }
@@ -166,4 +211,6 @@ const localStyles = StyleSheet.create({
   nicknameInput: { flex: 1, borderWidth: 1, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 9, fontSize: 14 },
   saveBtn: { borderRadius: 8, paddingHorizontal: 16, paddingVertical: 11, alignItems: 'center', marginLeft: 8 },
   saveText: { color: '#FFFFFF', fontSize: 14, fontWeight: '600' },
+  compressRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingTop: 6 },
+  compressText: { fontSize: 12, marginLeft: 8 },
 });
