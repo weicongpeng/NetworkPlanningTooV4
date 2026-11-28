@@ -25,6 +25,17 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+// 灯箱遮罩在全局 overlayBg 基础上加深一倍，不影响其他弹窗
+function deepenOverlay(rgba: string): string {
+  const match = /^rgba\(([^)]+)\)$/.exec(rgba.trim());
+  if (!match) return rgba;
+  const parts = match[1].split(',').map((part) => part.trim());
+  const alpha = Number(parts[3] ?? 1);
+  if (!Number.isFinite(alpha)) return rgba;
+  parts[3] = String(clamp(alpha * 2, 0, 1));
+  return `rgba(${parts.join(',')})`;
+}
+
 interface Props {
   kind: 'image' | 'video'
   uri: string
@@ -45,7 +56,19 @@ function videoHtml(uri: string): string {
   return `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">`
     + `<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}`
     + `video{width:100%;height:100%;object-fit:contain;background:#000}</style></head>`
-    + `<body><video src="${safe}" controls autoplay playsinline webkit-playsinline preload="auto"></video></body></html>`;
+    + `<body><video src="${safe}" controls autoplay playsinline webkit-playsinline preload="auto"></video>`
+    + `<script>(function(){var start=null;`
+    + `document.addEventListener('touchstart',function(e){`
+    + `if(e.touches.length!==1){start=null;return}`
+    + `var t=e.touches[0];`
+    + `if(t.clientY>window.innerHeight-70){start=null;return}`
+    + `start={x:t.clientX,y:t.clientY}},{passive:true});`
+    + `document.addEventListener('touchend',function(e){`
+    + `if(!start)return;`
+    + `var t=e.changedTouches[0];var dx=t.clientX-start.x,dy=t.clientY-start.y;start=null;`
+    + `if(Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.5&&window.ReactNativeWebView){`
+    + `window.ReactNativeWebView.postMessage(JSON.stringify({type:'lightboxSwipe',delta:dx<0?1:-1}))`
+    + `}},{passive:true})})();</script></body></html>`;
 }
 
 export default function MediaLightbox({
@@ -147,6 +170,8 @@ export default function MediaLightbox({
     onPanResponderTerminationRequest: () => false,
   })).current;
 
+  const overlayBg = deepenOverlay(colors.overlayBg);
+
   const actions = [
     {
       key: 'edit', label: '编辑', icon: '✎', disabled: false,
@@ -164,7 +189,7 @@ export default function MediaLightbox({
   ];
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.overlayBg }]}>
+    <View style={[styles.container, { backgroundColor: overlayBg }]}>
       <TouchableWithoutFeedback onPress={onClose}>
         <View style={styles.blank} />
       </TouchableWithoutFeedback>
@@ -201,6 +226,16 @@ export default function MediaLightbox({
               domStorageEnabled
               mixedContentMode="always"
               onLoadEnd={() => setVideoLoading(false)}
+              onMessage={(event) => {
+                try {
+                  const data = JSON.parse(event.nativeEvent.data);
+                  if (data?.type === 'lightboxSwipe' && typeof data.delta === 'number') {
+                    switchRef.current(data.delta);
+                  }
+                } catch (error) {
+                  console.warn('[MediaLightbox] invalid web message', error);
+                }
+              }}
             />
             {videoLoading && (
               <View style={styles.loading}>
@@ -215,7 +250,7 @@ export default function MediaLightbox({
         <View style={styles.blank} />
       </TouchableWithoutFeedback>
 
-      <View style={[styles.toolbar, { borderTopColor: colors.cardBorder }]}>
+      <View style={[styles.toolbar, { backgroundColor: colors.card, borderTopColor: colors.cardBorder }]}>
         {actions.map((action) => (
           <TouchableOpacity
             key={action.key}
@@ -224,10 +259,10 @@ export default function MediaLightbox({
             disabled={action.disabled}
             activeOpacity={0.7}
           >
-            <Text style={[styles.actionIcon, { color: action.disabled ? colors.textMuted : '#FFFFFF' }]}>
+            <Text style={[styles.actionIcon, { color: action.disabled ? colors.textMuted : colors.textPrimary }]}>
               {action.icon}
             </Text>
-            <Text style={[styles.actionLabel, { color: action.disabled ? colors.textMuted : '#FFFFFF' }]}>
+            <Text style={[styles.actionLabel, { color: action.disabled ? colors.textMuted : colors.textPrimary }]}>
               {action.label}
             </Text>
           </TouchableOpacity>
@@ -236,7 +271,7 @@ export default function MediaLightbox({
 
       <Modal visible={showGallery} transparent animationType="fade" onRequestClose={() => setShowGallery(false)}>
         <TouchableWithoutFeedback onPress={() => setShowGallery(false)}>
-          <View style={[styles.galleryOverlay, { backgroundColor: colors.overlayBg }]}>
+          <View style={[styles.galleryOverlay, { backgroundColor: overlayBg }]}>
             <TouchableWithoutFeedback onPress={() => {}}>
               <View style={[styles.galleryPanel, { backgroundColor: colors.card }]}>
                 <Text style={[styles.galleryTitle, { color: colors.textPrimary }]}>
