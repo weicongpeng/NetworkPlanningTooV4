@@ -31,7 +31,7 @@
       "runtimeVersion": "2.0.2"
     },
     "packagerOpts": {
-      "customHostUrl": "https://apk.pengwc.asia"
+      "customHostUrl": "https://app.pengwc.asia"
     },
     "plugins": [
       "expo-asset",

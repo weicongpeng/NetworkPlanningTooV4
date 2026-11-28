@@ -78,7 +78,7 @@ npm run build:android  # 出 release APK
 ## 配置文件
 
 - `app.json` — Expo 配置(slug/packagerOpts.customHostUrl/permissions)
-- `eas.json` — EAS Build 配置,preview 渠道默认 `https://apk.pengwc.asia`
+- `eas.json` — EAS Build 配置,preview 渠道默认 `https://app.pengwc.asia`
 - `.env` — `EXPO_PUBLIC_API_URL=https://app.pengwc.asia` (被 .gitignore 排除,本地配置)
 - `tsconfig.json` — `strict: true`,`paths: { "@/*": ["./src/*"] }`
 

@@ -62,7 +62,7 @@ class ApiService {
 
   /**
    * 更新后端 API 地址（立即生效，无需重装 App）
-   * @param url 完整的后端基础地址，如 https://apk.pengwc.asia
+   * @param url 完整的后端基础地址，如 https://app.pengwc.asia
    */
   async updateApiUrl(url: string): Promise<void> {
     await setCustomApiUrl(url);
@@ -189,8 +189,8 @@ class ApiService {
 
   /**
    * 检查最新 APP 版本
-   * 后端端点: GET /api/v1/system/app-version
-   * 返回: { version, download_url, file_size_display, changelog }
+   * 后端端点: GET /api/v1/app-versions/latest（公开接口）
+   * 返回: { version, download_url, file_size_display, changelog }，无版本时返回 null
    */
   async checkAppVersion(): Promise<{
     version?: string;
@@ -198,12 +198,8 @@ class ApiService {
     file_size_display?: string;
     changelog?: string;
   } | null> {
-    try {
-      const response = await this.client.get('/system/app-version', { timeout: 10000 });
-      return response.data?.data ?? response.data ?? null;
-    } catch {
-      return null;
-    }
+    const response = await this.client.get('/app-versions/latest', { timeout: 10000 });
+    return response.data?.data ?? response.data ?? null;
   }
 }
 

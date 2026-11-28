@@ -13,7 +13,7 @@ const STORAGE_KEY_CUSTOM_API_URL = '@npt_custom_api_url';
 
 /**
  * 保存用户手动设置的自定义后端地址
- * 用户可在 App 设置页输入，如：https://apk.pengwc.asia
+ * 用户可在 App 设置页输入，如：https://app.pengwc.asia
  */
 async function setCustomApiUrl(url: string): Promise<void> {
   let trimmed = url.trim().replace(/\/+$/, '');
@@ -112,7 +112,7 @@ async function testApiConnection(url: string): Promise<{ ok: boolean; message: s
       if (errMsg.includes('resolve') || errMsg.includes('DNS')) continue;
       // 网络不通直接返回
       if (errMsg.includes('Network request failed') || errMsg.includes('ERR_CONNECTION')) {
-        return { ok: false, message: `无法连接到 ${baseUrl}\n请确认：\n1. 手机与服务器网络互通\n2. 地址正确（注意是 apk.pengwc.asia 不是 app）\n3. 后端服务已启动` };
+        return { ok: false, message: `无法连接到 ${baseUrl}\n请确认：\n1. 手机与服务器网络互通\n2. 地址正确（使用 app.pengwc.asia）\n3. 后端服务已启动` };
       }
     }
   }

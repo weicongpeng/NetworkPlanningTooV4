@@ -19,7 +19,7 @@
       },
       "channel": "preview",
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://apk.pengwc.asia"
+        "EXPO_PUBLIC_API_URL": "https://app.pengwc.asia"
       }
     }
   },

@@ -5,6 +5,7 @@ import Constants from 'expo-constants';
 
 import { apiService } from '../../services/api';
 import { downloadApk, installApk, DownloadProgressInfo } from '../../services/downloadService';
+import { buildApkDownloadUrl, isNewerAppVersion } from '../../utils/appUpdate';
 
 export type DownloadPhase = 'idle' | 'downloading' | 'installing' | 'done' | 'error';
 
@@ -26,28 +27,12 @@ export function useAppUpdate() {
         return;
       }
       const currentVersion = Constants.expoConfig?.version || '2.0.0';
-      const isNewer = (server: string, current: string): boolean => {
-        try {
-          const sp = server.split('.').map(Number);
-          const cp = current.split('.').map(Number);
-          for (let i = 0; i < Math.max(sp.length, cp.length); i += 1) {
-            const sv = sp[i] || 0;
-            const cv = cp[i] || 0;
-            if (sv !== cv) return sv > cv;
-          }
-          return false;
-        } catch {
-          return server !== current;
-        }
-      };
-      if (!isNewer(latest.version, currentVersion)) {
+      if (!isNewerAppVersion(latest.version, currentVersion)) {
         Alert.alert('已是最新版本', `当前版本 V${currentVersion}`);
         return;
       }
       const baseUrl = await apiService.getCurrentBaseUrl();
-      const downloadUrl = latest.download_url?.startsWith('http')
-        ? latest.download_url
-        : `${baseUrl.replace(/\/api\/v1\/?$/, '')}${latest.download_url || ''}`;
+      const downloadUrl = buildApkDownloadUrl(baseUrl, latest.download_url);
       if (!downloadUrl) {
         Alert.alert('错误', '未获取到下载地址');
         return;
@@ -109,7 +94,9 @@ export function useAppUpdate() {
         ],
       );
     } catch (e: any) {
-      Alert.alert('检查失败', e?.message || '未知错误');
+      const status = e?.response?.status;
+      const detail = status ? `版本服务返回 ${status}` : (e?.message || '无法连接版本服务');
+      Alert.alert('检查失败', detail);
     } finally {
       setCheckingUpdate(false);
     }
