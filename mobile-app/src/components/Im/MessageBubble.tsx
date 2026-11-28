@@ -178,7 +178,7 @@ const styles = StyleSheet.create({
   replyName: { fontSize: 11 },
   replyText: { fontSize: 12, marginTop: 2 },
   image: { width: 180, height: 180, borderRadius: 9 },
-  imageLoading: { width: 140, height: 100, alignItems: 'center', justifyContent: 'center' },
+  imageLoading: { width: 180, height: 180, alignItems: 'center', justifyContent: 'center' },
   fileCard: { minWidth: 150 },
   fileName: { fontSize: 14 },
   fileSize: { fontSize: 11, marginTop: 4 },

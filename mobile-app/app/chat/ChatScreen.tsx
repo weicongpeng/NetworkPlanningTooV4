@@ -63,8 +63,16 @@ export default function ChatScreen({ route, navigation }: any) {
   const viewportHeightRef = useRef(0);
   const contentHeightRef = useRef(0);
 
+  // 同一帧内多次尺寸变化只调度一次，避免滚动/渲染互相触发造成卡顿
+  const jumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // scrollToEnd 在 flexGrow 容器下会停在旧尺寸位置；用真实 contentHeight 算偏移更可靠
   const jumpToLatest = useCallback((animated = false) => {
+    // 主动滚动前撤掉挂起的定时跳转，避免动画滚动被随后的硬跳转打断
+    if (jumpTimerRef.current) {
+      clearTimeout(jumpTimerRef.current);
+      jumpTimerRef.current = null;
+    }
     const list: any = listRef.current;
     if (!list) return;
     const offset = Math.max(0, contentHeightRef.current - viewportHeightRef.current);
@@ -72,8 +80,6 @@ export default function ChatScreen({ route, navigation }: any) {
     else list.scrollToEnd({ animated });
   }, []);
 
-  // 同一帧内多次尺寸变化只调度一次，避免滚动/渲染互相触发造成卡顿
-  const jumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scheduleJump = useCallback(() => {
     if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
     jumpTimerRef.current = setTimeout(() => {
