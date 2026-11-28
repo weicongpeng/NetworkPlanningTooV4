@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 const blobMock = vi.fn()
+const cacheMock = vi.fn()
 const { desktopState } = vi.hoisted(() => ({ desktopState: { desktopMode: false } }))
 vi.mock('../../../store/authStore', () => ({
   useAuthStore: Object.assign(
@@ -25,7 +26,10 @@ vi.mock('react-i18next', () => ({
 }))
 vi.mock('../../../services/api', () => ({
   IM_CHUNK_SIZE: 2 * 1024 * 1024,
-  imApi: { attachmentBlob: (...args: unknown[]) => blobMock(...args) },
+  imApi: {
+    attachmentBlob: (...args: unknown[]) => blobMock(...args),
+    startAttachmentCache: (...args: unknown[]) => cacheMock(...args),
+  },
 }))
 
 vi.mock('../ImScreenshotDialog', () => ({
@@ -45,6 +49,8 @@ beforeEach(() => {
   createObjectURL.mockClear()
   revokeObjectURL.mockClear()
   blobMock.mockReset()
+  cacheMock.mockReset()
+  cacheMock.mockResolvedValue({})
   desktopState.desktopMode = false
   blobMock.mockResolvedValue(new Blob(['img'], { type: 'image/png' }))
 })
@@ -73,6 +79,19 @@ describe('图片灯箱', () => {
     await waitFor(() => expect(document.querySelector('img')).toBeTruthy())
     expect(createObjectURL).toHaveBeenCalledTimes(1)
     expect(document.querySelector('img')?.getAttribute('src')).toBe('blob:lightbox-1')
+  })
+
+  it('桌面端打开原图时顺手后台缓存，网页端不触发', async () => {
+    desktopState.desktopMode = true
+    render(<ImImageLightbox source={source} onClose={() => {}} />)
+    expect(cacheMock).toHaveBeenCalledWith(7, 'a.png')
+    await waitFor(() => expect(document.querySelector('img')).toBeTruthy())
+  })
+
+  it('网页端打开原图不触发桌面缓存', async () => {
+    render(<ImImageLightbox source={source} onClose={() => {}} />)
+    await waitFor(() => expect(document.querySelector('img')).toBeTruthy())
+    expect(cacheMock).not.toHaveBeenCalled()
   })
 
   it('左右旋转 90°，显示与下载都按最终角度', async () => {

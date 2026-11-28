@@ -15,7 +15,9 @@ import { useAuthStore } from '../../store/authStore'
 import { formatBytes, formatClock } from './types'
 import type { ImAttachmentInfo, ImMessage } from './types'
 import { ImAvatar } from './ImAvatar'
-import { isOpenableDocument, isVideoFile, openReceivedFile } from './attachmentKinds'
+import {
+  cacheAttachmentOnOpen, isOpenableDocument, isVideoFile, openReceivedFile,
+} from './attachmentKinds'
 
 interface Props {
   message: ImMessage
@@ -195,6 +197,7 @@ function ImageBubble({ message, onPreview }: {
 /** 收到的视频：点播放按钮才拉取 Blob（避免聊天列表把大视频全部预载），随后内联播放。 */
 function VideoBubble({ attachment }: { attachment: ImAttachmentInfo }) {
   const { t } = useTranslation()
+  const desktopMode = useAuthStore(s => s.desktopMode)
   const [url, setUrl] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -207,6 +210,7 @@ function VideoBubble({ attachment }: { attachment: ImAttachmentInfo }) {
   const play = async () => {
     if (url || loading) return
     setLoading(true)
+    cacheAttachmentOnOpen(attachment.id, attachment.original_name, desktopMode)
     setFailed(false)
     try {
       const blob = await imApi.attachmentBlob(attachment.id)
