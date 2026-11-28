@@ -1,7 +1,7 @@
 // mobile-app/app/(tabs)/index.tsx
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  View, StyleSheet, Alert, TouchableOpacity, Text,
+  View, StyleSheet, Alert, Clipboard, TouchableOpacity, Text,
   Modal, FlatList, Switch, TextInput, Platform, StatusBar as RNStatusBar,
   Appearance
 } from 'react-native';
@@ -338,7 +338,7 @@ export default function MapScreen() {
       // AMap 返回 GCJ-02，存储为 WGS84
       const [wgsLat, wgsLng] = gcj02ToWgs84(lat, lng);
       addMarker(wgsLat, wgsLng, defaultName, newId);
-      setPendingMarkerCoords({ lat, lng });
+      setPendingMarkerCoords({ lat: wgsLat, lng: wgsLng });
       setPendingMarkerId(newId);
       setMarkerNameInput(defaultName);
       setShowMarkerNameModal(true);
@@ -560,14 +560,19 @@ export default function MapScreen() {
   };
 
   const handleConfirmMarkerName = () => {
+    const name = markerNameInput.trim() || '未命名';
     if (pendingMarkerId) {
-      const name = markerNameInput.trim() || '未命名';
       updateMarkerName(pendingMarkerId, name);
+    }
+    if (pendingMarkerCoords) {
+      const text = `${name}\n经度 ${pendingMarkerCoords.lng.toFixed(6)} 纬度 ${pendingMarkerCoords.lat.toFixed(6)}（WGS84）`;
+      Clipboard.setString(text);
     }
     setShowMarkerNameModal(false);
     setPendingMarkerCoords(null);
     setPendingMarkerId(null);
     setMarkerNameInput('');
+    Alert.alert('复制成功', '标记名称和经纬度已复制到剪贴板');
   };
 
   const handleCancelMarkerName = () => {
@@ -845,6 +850,11 @@ export default function MapScreen() {
               autoFocus={true}
               selectTextOnFocus={true}
             />
+            {!!pendingMarkerCoords && (
+              <Text selectable style={[styles.markerCoordText, { color: COLORS.textSecondary }]}>
+                {`经度 ${pendingMarkerCoords.lng.toFixed(6)}  纬度 ${pendingMarkerCoords.lat.toFixed(6)}（WGS84）`}
+              </Text>
+            )}
             <View style={styles.markerNameModalActions}>
               <TouchableOpacity style={[styles.markerNameModalBtn, { backgroundColor: COLORS.inputBg }]} onPress={handleCancelMarkerName}>
                 <Text style={[styles.markerNameModalBtnText, { color: COLORS.textSecondary }]}>取消</Text>
@@ -1067,6 +1077,12 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     fontSize: 15,
     color: '#333',
+    marginBottom: 16,
+  },
+  markerCoordText: {
+    fontSize: 12,
+    textAlign: 'center',
+    marginTop: -8,
     marginBottom: 16,
   },
   markerNameModalActions: {
