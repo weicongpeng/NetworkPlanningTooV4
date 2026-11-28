@@ -111,3 +111,18 @@ def test_manual_upload_still_works(apks):
     data = _list(apks)
     assert data["total"] == 1
     assert data["items"][0]["version"] == "2.0.0"
+
+
+def test_latest_download_url_uses_server_origin(apks, monkeypatch):
+    """扫码下载必须指向服务器地址，不能跟着调用方页面的 origin 走。"""
+    from app.api.v1.endpoints import app_versions
+
+    monkeypatch.setattr(app_versions.settings, "NPT_SERVER_URL", "https://app.pengwc.asia/")
+    _put_apk(apks, "app-release.apk")
+    version_id = _list(apks)["items"][0]["id"]
+
+    data = apks.client.get("/api/v1/app-versions/latest").json()["data"]
+
+    assert data["download_url"] == (
+        f"https://app.pengwc.asia/api/v1/app-versions/download/{version_id}"
+    )

@@ -196,7 +196,10 @@ async def get_latest_version(db: Session = Depends(get_db)):
 
     data = version.to_dict()
     data["file_size_display"] = _format_size(version.file_size)
-    data["download_url"] = f"/api/v1/app-versions/download/{version.id}"
+    # 返回服务器绝对地址：二维码与 APP 直接下载都以此为单一真源，
+    # 不能用调用方页面的 origin（从 Tailscale/备用域名打开时手机扫不到）。
+    server_url = settings.NPT_SERVER_URL.rstrip("/")
+    data["download_url"] = f"{server_url}/api/v1/app-versions/download/{version.id}"
     return {"success": True, "data": data}
 
 
