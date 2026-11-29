@@ -6,6 +6,8 @@ import { useNavigation } from '@react-navigation/native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiService } from '../../src/services/api';
 import { cacheService } from '../../src/services/cacheService';
+import { getMediaCacheSize, clearMediaCache } from '../../src/services/imAttachment';
+import { requestNotificationPermission } from '../../src/services/imNotification';
 import { login as authLogin, register as authRegister, logout as authLogout, fetchMe, getStoredUser, setStoredUser, AuthUser } from '../../src/services/auth';
 import { useMapStore } from '../../src/store/mapStore';
 import { useImStore } from '../../src/store/imStore';
@@ -269,12 +271,21 @@ export default function ProfileScreen() {
   const handleToggleTts = (v: boolean) => {
     setAppSettingsGlobal({ ttsEnabled: v });
   };
+  const handleToggleNotification = (v: boolean) => {
+    setAppSettingsGlobal({ notificationEnabled: v });
+    if (v) void requestNotificationPermission();
+  };
+  const handleToggleMessageSound = (v: boolean) => {
+    setAppSettingsGlobal({ messageSoundEnabled: v });
+  };
 
-  // 加载缓存大小
+  // 缓存大小：工参数据 + 聊天图片/视频/附件
   const refreshCacheSize = useCallback(async () => {
     try {
-      const size = await cacheService.getCacheSize();
-      setCacheSize(size);
+      const [dataSize, mediaSize] = await Promise.all([
+        cacheService.getCacheSize(), getMediaCacheSize(),
+      ]);
+      setCacheSize(dataSize + mediaSize);
     } catch (e) {
       console.warn('[Profile] getCacheSize failed', e);
     }
@@ -282,13 +293,13 @@ export default function ProfileScreen() {
 
   // 清除缓存
   const handleClearCache = useCallback(() => {
-    Alert.alert('清除缓存', '确定要清除所有本地缓存数据吗？清除后需重新加载工参。', [
+    Alert.alert('清除缓存', '确定要清除所有本地缓存吗？包括工参数据及聊天图片/视频/附件，清除后需重新加载。', [
       { text: '取消', style: 'cancel' },
       {
         text: '清除', style: 'destructive', onPress: async () => {
           setClearingCache(true);
           try {
-            await cacheService.clearCache();
+            await Promise.all([cacheService.clearCache(), clearMediaCache()]);
             setCacheSize(0);
             // 重置缓存相关全局状态 + 清空内存中的扇区数据
             useMapStore.getState().setSectors([], []);
@@ -330,6 +341,7 @@ export default function ProfileScreen() {
     selectOperator: (op: string) => selectOperator(op as Operator), operators: OPERATORS,
     settingsVisible: appSettingsModalVisible, setSettingsVisible: setAppSettingsModalVisible,
     darkMode, appSettings, handleToggleDarkMode, handleToggleAutoSync, handleToggleTts,
+    handleToggleNotification, handleToggleMessageSound,
     cacheSize, clearingCache, refreshCacheSize, handleClearCache, isAdmin: !!isAdmin,
     tracksVisible: tracksModalVisible, setTracksVisible: setTracksModalVisible,
     navTracks, handleClearTracks,

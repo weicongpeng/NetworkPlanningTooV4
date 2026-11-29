@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, Alert } from 'react-native';
+import { View, Text, Image, StyleSheet, FlatList, TouchableOpacity, Alert } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useImColors } from '../../src/components/Im/colors';
 import { useImStore } from '../../src/store/imStore';
 import { useMapStore } from '../../src/store/mapStore';
-import { conversationTitle, messagePreview } from '../../src/types/im';
+import { avatarUri, conversationTitle, messagePreview } from '../../src/types/im';
 
 export default function ForwardScreen({ route, navigation }: any) {
   const messageIds: number[] = route.params?.messageIds || [];
@@ -48,6 +48,8 @@ export default function ForwardScreen({ route, navigation }: any) {
         keyExtractor={(item) => String(item.id)}
         renderItem={({ item }) => {
           const checked = selected.includes(item.id);
+          const title = conversationTitle(item);
+          const avatar = avatarUri(item.kind === 'direct' ? item.other_user?.avatar : item.avatar);
           return (
             <TouchableOpacity
               style={[styles.row, { backgroundColor: colors.card }]}
@@ -58,8 +60,15 @@ export default function ForwardScreen({ route, navigation }: any) {
               <View style={[styles.check, { borderColor: checked ? colors.accent : colors.textMuted, backgroundColor: checked ? colors.accent : 'transparent' }]}>
                 {checked ? <Text style={styles.checkText}>✓</Text> : null}
               </View>
+              {avatar ? (
+                <Image source={{ uri: avatar }} style={styles.avatar} />
+              ) : (
+                <View style={[styles.avatar, styles.avatarFallback, { backgroundColor: colors.avatarBg }]}>
+                  <Text style={[styles.avatarText, { color: colors.accent }]}>{title.slice(0, 1)}</Text>
+                </View>
+              )}
               <View style={styles.info}>
-                <Text style={[styles.name, { color: colors.textPrimary }]}>{conversationTitle(item)}</Text>
+                <Text style={[styles.name, { color: colors.textPrimary }]}>{title}</Text>
                 <Text style={[styles.preview, { color: colors.textMuted }]} numberOfLines={1}>
                   {messagePreview(item.last_message)}
                 </Text>
@@ -83,7 +92,10 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 11, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#E5E5E5' },
   check: { width: 20, height: 20, borderRadius: 10, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   checkText: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
-  info: { flex: 1, marginLeft: 12 },
+  avatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#E5E5E5', marginLeft: 12 },
+  avatarFallback: { alignItems: 'center', justifyContent: 'center' },
+  avatarText: { fontSize: 18, fontWeight: '600' },
+  info: { flex: 1, marginLeft: 10 },
   name: { fontSize: 14 },
   preview: { fontSize: 11, marginTop: 3 },
   empty: { textAlign: 'center', marginTop: 60 },

@@ -46,10 +46,12 @@ export interface ProfileModalModel {
   settingsVisible: boolean
   setSettingsVisible: (v: boolean) => void
   darkMode: boolean
-  appSettings: { autoSync: boolean; ttsEnabled: boolean }
+  appSettings: { autoSync: boolean; ttsEnabled: boolean; notificationEnabled: boolean; messageSoundEnabled: boolean }
   handleToggleDarkMode: (v: boolean) => void
   handleToggleAutoSync: (v: boolean) => void
   handleToggleTts: (v: boolean) => void
+  handleToggleNotification: (v: boolean) => void
+  handleToggleMessageSound: (v: boolean) => void
   cacheSize: number
   clearingCache: boolean
   refreshCacheSize: () => void
@@ -91,6 +93,7 @@ export default function ProfileModals({ model, colors, styles }: Props) {
     operatorVisible, setOperatorVisible, selectOperator, operators,
     settingsVisible, setSettingsVisible, darkMode, appSettings,
     handleToggleDarkMode, handleToggleAutoSync, handleToggleTts,
+    handleToggleNotification, handleToggleMessageSound,
     cacheSize, clearingCache, refreshCacheSize, handleClearCache, isAdmin,
     tracksVisible, setTracksVisible, navTracks, handleClearTracks,
     aboutVisible, setAboutVisible, currentApiUrl, checkingUpdate, handleCheckUpdate,
@@ -122,6 +125,12 @@ export default function ProfileModals({ model, colors, styles }: Props) {
                 <Divider colors={colors} />
                 <SettingSwitchRow title="语音播报" subtitle="导航过程中播报转向" value={appSettings.ttsEnabled}
                   onValueChange={handleToggleTts} trackFalseColor={colors.switchTrackFalse} colors={colors} />
+                <Divider colors={colors} />
+                <SettingSwitchRow title="通知" subtitle="推送新消息到手机通知栏" value={appSettings.notificationEnabled}
+                  onValueChange={handleToggleNotification} trackFalseColor={colors.switchTrackFalse} colors={colors} />
+                <Divider colors={colors} />
+                <SettingSwitchRow title="消息接收生效" subtitle="收到新消息时播放提示音（与电脑端一致）" value={appSettings.messageSoundEnabled}
+                  onValueChange={handleToggleMessageSound} trackFalseColor={colors.switchTrackFalse} colors={colors} />
               </View>
 
               <Text style={[styles.sheetSection, { color: colors.textMuted }]}>存储</Text>
@@ -130,7 +139,9 @@ export default function ProfileModals({ model, colors, styles }: Props) {
                   <View style={styles.settingTextBlock}>
                     <Text style={[styles.settingTitle, { color: colors.danger }]}>清除缓存</Text>
                     <Text style={[styles.settingSubtitle, { color: colors.textMuted }]}>
-                      {cacheSize > 0 ? `当前缓存 ${(cacheSize / 1024 / 1024).toFixed(1)} MB` : '暂无缓存数据'}
+                      {cacheSize > 0
+                        ? `工参及聊天媒体 · 当前 ${(cacheSize / 1024 / 1024).toFixed(1)} MB`
+                        : '工参及聊天媒体 · 暂无缓存'}
                     </Text>
                   </View>
                   {clearingCache
@@ -325,9 +336,6 @@ export default function ProfileModals({ model, colors, styles }: Props) {
                     </View>
                     <Text style={[styles.aboutVersion, { color: colors.textMuted, fontSize: 12, marginTop: 12 }]}>
                       {formatBytes(downloadedBytes)} / {totalBytes > 0 ? formatBytes(totalBytes) : '?'}
-                    </Text>
-                    <Text style={[styles.aboutVersion, { color: colors.textMuted, fontSize: 12, marginTop: 8 }]}>
-                      优先走 Tailscale 直连，绕过 CF Tunnel 限速
                     </Text>
                   </>
                 )}

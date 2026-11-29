@@ -14,7 +14,7 @@ import ImComposer from '../../src/components/Im/ImComposer';
 import { useImStore, EMPTY_MESSAGES } from '../../src/store/imStore';
 import { useMapStore } from '../../src/store/mapStore';
 import { imApi } from '../../src/services/imApi';
-import { resolveImageUri, downloadAndShare } from '../../src/services/imAttachment';
+import { resolveImageUri, resolveVideoUri, downloadAndShare } from '../../src/services/imAttachment';
 import { navigateToTab } from '../../src/utils/navigation';
 import {
   formatDaySeparator, isVideoAttachment, isWithinRecallWindow,
@@ -46,6 +46,8 @@ export default function ChatScreen({ route, navigation }: any) {
   const [editingMessage, setEditingMessage] = useState<ImMessage | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  // 进入会话时先不显示列表，定位到最新后再显示，避免看到自动滚动过程
+  const [listVisible, setListVisible] = useState(false);
   const listRef = useRef<FlatList<ImMessage>>(null);
   const initialScrollRef = useRef(true);
   const atBottomRef = useRef(true);
@@ -97,6 +99,7 @@ export default function ChatScreen({ route, navigation }: any) {
     initialScrollRef.current = true;
     atBottomRef.current = true;
     lastCountRef.current = messages.length;
+    setListVisible(false);
     setSelectMode(false);
     setSelectedIds([]);
     scheduleJump();
@@ -117,12 +120,16 @@ export default function ChatScreen({ route, navigation }: any) {
     atBottomRef.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
   }, []);
 
-  // 首批数据加载稳定后关闭自动定位，避免加载更早消息时把视口拉回最新
+  // 进入会话：等首批数据稳定后定位到最新，再显示列表，避免看到自动滚动
   useEffect(() => {
     if (loading || !initialScrollRef.current) return;
-    const timer = setTimeout(() => { initialScrollRef.current = false; }, 250);
+    const timer = setTimeout(() => {
+      jumpToLatest(false);
+      initialScrollRef.current = false;
+      setListVisible(true);
+    }, 120);
     return () => clearTimeout(timer);
-  }, [loading]);
+  }, [conversationId, loading, jumpToLatest]);
 
   // 之后只有新消息追加、且用户本来就在底部时才跟随
   useEffect(() => {
@@ -155,10 +162,9 @@ export default function ChatScreen({ route, navigation }: any) {
     if (!attachment) return;
     try {
       if (isVideoAttachment(attachment)) {
-        // 直接用会话页已预热的签名（缓存命中即微任务，无网络等待）；
-        // thumb=true 对无缩略图的视频返回原文件且 Content-Disposition 为 inline。
-        const signed = await imApi.signedImageUrl(attachment.id, true);
-        if (signed) setLightbox({ kind: 'video', uri: signed, messageId: message.id });
+        // 打开过的视频直接读本地文件；首次仍走签名直链边下边播并后台落盘。
+        const uri = await resolveVideoUri(attachment.id);
+        if (uri) setLightbox({ kind: 'video', uri, messageId: message.id });
         else await downloadAndShare(attachment.id, attachment.original_name);
         return;
       }
@@ -323,7 +329,7 @@ export default function ChatScreen({ route, navigation }: any) {
         data={messages}
         keyExtractor={(item) => String(item.id)}
         renderItem={renderItem}
-        style={styles.list}
+        style={[styles.list, { opacity: listVisible ? 1 : 0 }]}
         contentContainerStyle={styles.listContent}
         onContentSizeChange={handleContentSizeChange}
         onLayout={handleLayout}

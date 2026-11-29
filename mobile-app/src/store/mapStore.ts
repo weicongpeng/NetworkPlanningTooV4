@@ -64,8 +64,10 @@ export interface NavTrackItem {
 
 /** 应用个性化设置（用户设置） */
 export interface AppSettings {
-  autoSync: boolean;   // 启动时自动同步工参
-  ttsEnabled: boolean; // 导航语音播报
+  autoSync: boolean;          // 启动时自动同步工参
+  ttsEnabled: boolean;        // 导航语音播报
+  notificationEnabled: boolean; // 新消息系统通知推送
+  messageSoundEnabled: boolean; // 新消息提示音（与电脑端一致）
 }
 
 function calculateTotalDistance(points: MeasurePoint[]): number {
@@ -210,7 +212,12 @@ export const useMapStore = create<MapState>()(
       // 深色模式
       darkMode: false,
       // 用户个性化设置 + 记录
-      appSettings: { autoSync: true, ttsEnabled: true },
+      appSettings: {
+        autoSync: true,
+        ttsEnabled: true,
+        notificationEnabled: true,
+        messageSoundEnabled: false,
+      },
       navTracks: [],
       // 缓存状态
       cacheAvailable: false,
