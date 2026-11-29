@@ -510,18 +510,34 @@ class LicenseService:
             return {}, f"许可证验证失败: {str(e)}"
 
     def _check_time_anomaly(self) -> tuple[bool, str]:
+        """检测时间回拨：一次时钟校正自愈，短时间内连续回拨才锁定。
+
+        旧实现把任何回退都当恶意并永久锁定，NTP / 时区 / 双系统 RTC 把时间
+        校正回来后用户再也无法登录。这里用观察文件区分：首次回退（或距上次
+        超过一天）视为时钟校正，接受当前时间并重置基线；24h 内再次回退才锁定。
+        """
         try:
             time_file = settings.LICENSE_DIR / ".last_time.dat"
+            anomaly_file = settings.LICENSE_DIR / ".time_anomaly.json"
             current_time = datetime.now()
+
+            last_time = None
             if time_file.exists():
                 try:
                     with open(time_file, "r") as f:
-                        last_time_str = f.read().strip()
-                        last_time = datetime.fromisoformat(last_time_str)
-                    if current_time < last_time - timedelta(minutes=5):
-                        return False, "检测到系统时间异常回退，许可证已锁定，请联系管理员"
+                        last_time = datetime.fromisoformat(f.read().strip())
                 except Exception as e:
                     print(f"读取时间校验文件失败: {e}")
+
+            seen_at = self._read_anomaly_seen_at(anomaly_file)
+            if last_time is not None and current_time < last_time - timedelta(minutes=5):
+                if seen_at is not None and current_time - seen_at < timedelta(days=1):
+                    return False, (
+                        "检测到系统时间持续异常回退，许可证已锁定；请校正系统时间后重试，"
+                        "若仍无法登录，删除本机 licenses/.time_anomaly.json 后再试或联系管理员"
+                    )
+                self._write_anomaly(anomaly_file, current_time)
+
             settings.LICENSE_DIR.mkdir(parents=True, exist_ok=True)
             with open(time_file, "w") as f:
                 f.write(current_time.isoformat())
@@ -529,6 +545,22 @@ class LicenseService:
         except Exception as e:
             print(f"时间异常检测执行失败: {e}")
             return True, ""
+
+    @staticmethod
+    def _read_anomaly_seen_at(path) -> Optional[datetime]:
+        try:
+            value = json.loads(path.read_text(encoding="utf-8")).get("seen_at")
+            return datetime.fromisoformat(value) if isinstance(value, str) else None
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    @staticmethod
+    def _write_anomaly(path, seen_at: datetime) -> None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"seen_at": seen_at.isoformat()}), encoding="utf-8")
+        except OSError:
+            pass
 
     def _validate_license_data(self, license_data: Dict[str, Any]) -> tuple[bool, str]:
         try:
