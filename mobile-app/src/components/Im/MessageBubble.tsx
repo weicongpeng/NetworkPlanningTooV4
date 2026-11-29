@@ -43,6 +43,7 @@ export default function MessageBubble({
   message, isSelf, colors, mentioned, selectMode, selected, onPress, onLongPress,
 }: Props) {
   const [imageUri, setImageUri] = useState<string | null>(message.local_uri || null);
+  const [imageFallback, setImageFallback] = useState(false);
   const attachment = message.attachment;
   const video = message.kind === 'file' && isVideoAttachment(attachment);
 
@@ -52,6 +53,7 @@ export default function MessageBubble({
       setImageUri(message.local_uri);
       return;
     }
+    setImageFallback(false);
     let active = true;
     if (message.kind === 'image' && attachment && attachment.id > 0 && !message.recalled) {
       resolveImageUri(attachment.id, true)
@@ -60,6 +62,15 @@ export default function MessageBubble({
     }
     return () => { active = false; };
   }, [message.kind, message.recalled, attachment?.id, message.local_uri]);
+
+  // 缩略图仍失效时改用全图，避免气泡只剩一块蓝色背景
+  const handleImageError = () => {
+    if (imageFallback || !attachment || attachment.id <= 0) return;
+    setImageFallback(true);
+    void resolveImageUri(attachment.id, false)
+      .then(setImageUri)
+      .catch(() => setImageUri(null));
+  };
 
   if (message.kind === 'system') {
     return (
@@ -116,7 +127,12 @@ export default function MessageBubble({
           <Text style={[styles.text, { color: colors.textMuted, fontStyle: 'italic' }]}>消息已撤回</Text>
         ) : message.kind === 'image' && attachment ? (
           imageUri ? (
-            <Image source={{ uri: imageUri }} style={styles.image} resizeMode="cover" />
+            <Image
+              source={{ uri: imageUri }}
+              style={styles.image}
+              resizeMode="cover"
+              onError={handleImageError}
+            />
           ) : (
             <View style={styles.imageLoading}><ActivityIndicator color={colors.accent} /></View>
           )

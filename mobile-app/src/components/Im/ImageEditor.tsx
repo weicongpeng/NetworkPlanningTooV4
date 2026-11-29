@@ -7,7 +7,6 @@ import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { WebView } from 'react-native-webview';
 
-import { imApi } from '../../services/imApi';
 import { resolveImageUri } from '../../services/imAttachment';
 import type { ImMessage } from '../../types/im';
 import type { ImColors } from './colors';
@@ -19,16 +18,22 @@ canvas{display:block;max-width:100%;max-height:100%;width:auto;height:auto;touch
 <body><div id="viewport"><canvas id="c"></canvas></div><script>
 const viewport=document.getElementById('viewport'),canvas=document.getElementById('c'),ctx=canvas.getContext('2d');
 const img=new Image();
-img.onload=()=>{canvas.width=img.width;canvas.height=img.height;ctx.drawImage(img,0,0);pushHistory();};
+img.onload=()=>{
+ var w=img.width,h=img.height,max=2048;
+ if(Math.max(w,h)>max){var r=max/Math.max(w,h);w=Math.round(w*r);h=Math.round(h*r);}
+ canvas.width=w;canvas.height=h;ctx.drawImage(img,0,0,w,h);pushHistory();
+};
 img.src="__IMAGE__";
 const snap=document.createElement('canvas'),snapCtx=snap.getContext('2d');
 let scale=1,startScale=1,startDist=0,pinching=false,drawing=false,last=null,arrowStart=null,tapStart=null;
 let tool='pen',color='#FF3B30',history=[],historyIndex=-1;
 function setTool(t){tool=t;}
 function setColor(c){color=c;}
-function pushHistory(){history=history.slice(0,historyIndex+1);history.push(ctx.getImageData(0,0,canvas.width,canvas.height));historyIndex=history.length-1;}
-function undo(){if(historyIndex<=0)return;historyIndex--;ctx.putImageData(history[historyIndex],0,0);}
-function redo(){if(historyIndex>=history.length-1)return;historyIndex++;ctx.putImageData(history[historyIndex],0,0);}
+function snapshot(){var s=document.createElement('canvas');s.width=canvas.width;s.height=canvas.height;s.getContext('2d').drawImage(canvas,0,0);return s;}
+function pushHistory(){history=history.slice(0,historyIndex+1);history.push(snapshot());historyIndex=history.length-1;}
+function restore(){if(historyIndex<0)return;ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(history[historyIndex],0,0);}
+function undo(){if(historyIndex<=0)return;historyIndex--;restore();}
+function redo(){if(historyIndex>=history.length-1)return;historyIndex++;restore();}
 function applyScale(){viewport.style.transform='scale('+scale+')';}
 function dist(t){return Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY);}
 function point(e){const r=canvas.getBoundingClientRect(),t=e.touches[0];const rawX=(t.clientX-r.left)*canvas.width/r.width,rawY=(t.clientY-r.top)*canvas.height/r.height;return{x:Math.max(0,Math.min(canvas.width,rawX)),y:Math.max(0,Math.min(canvas.height,rawY))};}
@@ -97,8 +102,10 @@ function exportImage(){window.ReactNativeWebView.postMessage(canvas.toDataURL('i
 </script></body></html>`;
 
 const PALETTE = ['#FF3B30', '#007AFF', '#34C759', '#FFCC00', '#FFFFFF', '#000000'];
-const HTML_VERSION = 'v7';
 type EditorTool = 'pen' | 'arrow' | 'rect' | 'circle' | 'text';
+
+/** 会话内已打开过的编辑页直接复用，避免重复读取本地大图做 base64。 */
+const editorHtmlCache = new Map<number, string>();
 
 interface Props {
   message: ImMessage
@@ -123,41 +130,27 @@ export default function ImageEditor({ message, colors, onClose }: Props) {
       try {
         const id = message.attachment?.id;
         if (!id) throw new Error('图片附件不存在');
-        const dir = `${FileSystem.cacheDirectory}im/`;
-        const info = await FileSystem.getInfoAsync(dir);
-        if (!info.exists) await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
-
-        const htmlPath = `${dir}editor-${id}-${HTML_VERSION}.html`;
-        const htmlInfo = await FileSystem.getInfoAsync(htmlPath);
-        let htmlText: string;
-        if (htmlInfo.exists) {
-          htmlText = await FileSystem.readAsStringAsync(htmlPath);
-        } else {
-          const sourcePath = `${dir}edit-source-${id}.jpg`;
-          const sourceInfo = await FileSystem.getInfoAsync(sourcePath);
-          if (!sourceInfo.exists) {
-            const signed = await imApi.signedImageUrl(id, false);
-            if (signed) await FileSystem.downloadAsync(signed, sourcePath);
-            else {
-              const resolved = await resolveImageUri(id, false);
-              if (resolved !== sourcePath) await FileSystem.copyAsync({ from: resolved, to: sourcePath });
-            }
-          }
-          const base64 = await FileSystem.readAsStringAsync(sourcePath, {
-            encoding: FileSystem.EncodingType.Base64,
-          });
-          const rawMime = (message.attachment?.mime || '').toLowerCase();
-          const mime = ['image/png', 'image/jpeg', 'image/webp'].includes(rawMime) ? rawMime : 'image/jpeg';
-          htmlText = EDITOR_HTML.replace('__IMAGE__', `data:${mime};base64,${base64}`);
-          await FileSystem.writeAsStringAsync(htmlPath, htmlText);
+        const cached = editorHtmlCache.get(id);
+        if (cached) {
+          if (active) setHtml(cached);
+          return;
         }
-        if (active) setHtml(htmlText);
+        // 全图已由灯箱落盘；内嵌 data URL 规避 WebView 对 file:// 图片的加载限制
+        const local = await resolveImageUri(id, false);
+        const base64 = await FileSystem.readAsStringAsync(local, {
+          encoding: FileSystem.EncodingType.Base64,
+        });
+        const rawMime = (message.attachment?.mime || '').toLowerCase();
+        const mime = ['image/png', 'image/jpeg', 'image/webp'].includes(rawMime) ? rawMime : 'image/jpeg';
+        const text = EDITOR_HTML.replace('__IMAGE__', `data:${mime};base64,${base64}`);
+        editorHtmlCache.set(id, text);
+        if (active) setHtml(text);
       } catch (e) {
         if (active) Alert.alert('提示', e instanceof Error ? e.message : '图片加载失败');
       }
     })();
     return () => { active = false; };
-  }, [message.attachment?.id, message.attachment?.mime]);
+  }, [message.attachment?.id]);
 
   const clearPending = () => {
     setPendingText('');
@@ -230,7 +223,7 @@ export default function ImageEditor({ message, colors, onClose }: Props) {
   const tools: Array<{ key: EditorTool; icon: string }> = [
     { key: 'pen', icon: '✎' },
     { key: 'arrow', icon: '↗' },
-    { key: 'rect', icon: '▭' },
+    { key: 'rect', icon: '□' },
     { key: 'circle', icon: '○' },
     { key: 'text', icon: 'T' },
   ];
@@ -273,6 +266,7 @@ export default function ImageEditor({ message, colors, onClose }: Props) {
             javaScriptEnabled
             domStorageEnabled
             mixedContentMode="always"
+            originWhitelist={['*']}
             onMessage={(event) => handleMessage(event.nativeEvent.data)}
           />
         ) : (
@@ -307,7 +301,11 @@ export default function ImageEditor({ message, colors, onClose }: Props) {
             key={item}
             style={[
               styles.colorDot,
-              { backgroundColor: item, borderColor: color === item ? colors.textPrimary : 'transparent' },
+              {
+                backgroundColor: item,
+                borderColor: color === item ? colors.textPrimary : 'transparent',
+                opacity: color === item ? 1 : 0.45,
+              },
             ]}
             onPress={() => selectColor(item)}
           />

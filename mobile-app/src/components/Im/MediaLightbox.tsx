@@ -1,13 +1,14 @@
-/** 聊天媒体灯箱：图片点击退出/捏合缩放/平移，视频 WebView 在线播放，下方编辑/下载/转发/查看。 */
-import React, { useEffect, useRef, useState } from 'react';
+/** 聊天媒体灯箱：三页画廊跟随手指滑动切换，图片支持捏合缩放，视频在线/本地播放。 */
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   View, Text, Image, FlatList, Modal, Animated, PanResponder, ActivityIndicator, Alert,
-  TouchableOpacity, TouchableWithoutFeedback, StyleSheet,
+  TouchableOpacity, TouchableWithoutFeedback, StyleSheet, Dimensions, Easing,
   type NativeSyntheticEvent, type NativeTouchEvent,
 } from 'react-native';
 import { WebView } from 'react-native-webview';
 
 import { imApi } from '../../services/imApi';
+import { peekCachedMediaUri } from '../../services/imAttachment';
 import { isVideoAttachment, type ImMessage } from '../../types/im';
 import type { ImColors } from './colors';
 
@@ -16,6 +17,8 @@ type Touch = { pageX: number; pageY: number };
 
 const MIN_SCALE = 1;
 const MAX_SCALE = 5;
+const SCREEN_W = Dimensions.get('window').width;
+const SWIPE_THRESHOLD = 32;
 
 function distance(a: Touch, b: Touch): number {
   return Math.hypot(a.pageX - b.pageX, a.pageY - b.pageY);
@@ -66,28 +69,63 @@ function videoHtml(uri: string): string {
     + `document.addEventListener('touchend',function(e){`
     + `if(!start)return;`
     + `var t=e.changedTouches[0];var dx=t.clientX-start.x,dy=t.clientY-start.y;start=null;`
-    + `if(Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.5&&window.ReactNativeWebView){`
+    + `if(Math.abs(dx)>32&&Math.abs(dx)>Math.abs(dy)*1.5&&window.ReactNativeWebView){`
     + `window.ReactNativeWebView.postMessage(JSON.stringify({type:'lightboxSwipe',delta:dx<0?1:-1}))`
     + `}},{passive:true})})();</script></body></html>`;
 }
 
 export default function MediaLightbox({
-  kind, uri, fullUri, mediaItems, colors, onClose, onSwitch, onSwitchByOffset, onDownload, onForward, onEdit,
+  kind, uri, fullUri, messageId, mediaItems, colors, onClose, onSwitch, onSwitchByOffset, onDownload, onForward, onEdit,
 }: Props) {
   const scale = useRef(new Animated.Value(1)).current;
   const translateX = useRef(new Animated.Value(0)).current;
   const translateY = useRef(new Animated.Value(0)).current;
+  const galleryX = useRef(new Animated.Value(-SCREEN_W)).current;
+  const fullOpacity = useRef(new Animated.Value(0)).current;
   const [videoLoading, setVideoLoading] = useState(true);
-  const [fullLoaded, setFullLoaded] = useState(false);
   const [showGallery, setShowGallery] = useState(false);
 
-  useEffect(() => { setFullLoaded(false); }, [fullUri]);
+  const currentIndex = useMemo(
+    () => mediaItems.findIndex((m) => m.id === messageId),
+    [mediaItems, messageId],
+  );
+  const prev = currentIndex > 0 ? mediaItems[currentIndex - 1] : null;
+  const next = currentIndex >= 0 && currentIndex < mediaItems.length - 1 ? mediaItems[currentIndex + 1] : null;
 
-  // PanResponder 只在首次渲染创建，必须通过 ref 读取最新回调，否则翻页永远从初始消息算 +1/-1
+  // PanResponder 只在首次渲染创建，必须通过 ref 读取最新回调和边界
   const switchRef = useRef(onSwitchByOffset);
   switchRef.current = onSwitchByOffset;
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  const boundsRef = useRef({ prev: false, next: false });
+  boundsRef.current = { prev: !!prev, next: !!next };
+  const slideDir = useRef(0);
+
+  useEffect(() => {
+    setVideoLoading(true);
+    // 动画已把相邻页滑到居中，三槽重排后直接锚回中点，画面不跳
+    galleryX.setValue(-SCREEN_W);
+    slideDir.current = 0;
+  }, [messageId, galleryX]);
+
+  // 绘制前同步隐藏全图层，避免切换瞬间旧全图残留一帧造成闪烁
+  useLayoutEffect(() => {
+    fullOpacity.setValue(0);
+  }, [messageId, fullUri, fullOpacity]);
+
+  // 松手即刻用缓动把相邻页滑到居中，动画结束才切换数据，消除等待造成的停顿
+  const trySwitch = (delta: number): boolean => {
+    if (delta > 0 && !boundsRef.current.next) return false;
+    if (delta < 0 && !boundsRef.current.prev) return false;
+    slideDir.current = delta;
+    Animated.timing(galleryX, {
+      toValue: -SCREEN_W - delta * SCREEN_W,
+      duration: 220,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start(() => { switchRef.current(delta); });
+    return true;
+  };
 
   const gesture = useRef({
     mode: 0, scale: 1, x: 0, y: 0,
@@ -96,11 +134,15 @@ export default function MediaLightbox({
   }).current;
 
   const reset = () => {
+    slideDir.current = 0;
     gesture.scale = 1; gesture.x = 0; gesture.y = 0;
     Animated.parallel([
       Animated.timing(scale, { toValue: 1, duration: 160, useNativeDriver: true }),
       Animated.timing(translateX, { toValue: 0, duration: 160, useNativeDriver: true }),
       Animated.timing(translateY, { toValue: 0, duration: 160, useNativeDriver: true }),
+      Animated.timing(galleryX, {
+        toValue: -SCREEN_W, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: true,
+      }),
     ]).start();
   };
 
@@ -122,6 +164,8 @@ export default function MediaLightbox({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: () => true,
     onPanResponderGrant: (event: TouchEvent) => {
+      // 打断上一次未完成的切换动画，避免动画与手势同时改 galleryX 造成抖动
+      galleryX.stopAnimation();
       const touches = event.nativeEvent.touches as unknown as Touch[];
       if (touches.length >= 2) beginPinch(touches);
       else if (touches.length === 1) beginPan(touches);
@@ -142,8 +186,15 @@ export default function MediaLightbox({
         }
         return;
       }
-      if (touches.length === 1 && gesture.scale > MIN_SCALE) {
-        // 未放大时不做平移，留给松手后的左右翻页判断
+      if (touches.length !== 1) return;
+      if (gesture.scale <= MIN_SCALE) {
+        // 双指缩放后松开一指时重新锚定，避免按旧起点跳变
+        if (gesture.mode !== 1) beginPan(touches);
+        // 未放大时整条画廊跟随手指，左右页同时进入视野
+        const min = boundsRef.current.next ? -2 * SCREEN_W : -SCREEN_W;
+        const max = boundsRef.current.prev ? 0 : -SCREEN_W;
+        galleryX.setValue(clamp(-SCREEN_W + (touches[0].pageX - gesture.startX), min, max));
+      } else {
         if (gesture.mode > 1) beginPan(touches);
         gesture.x = gesture.baseX + (touches[0].pageX - gesture.startX);
         gesture.y = gesture.baseY + (touches[0].pageY - gesture.startY);
@@ -155,10 +206,11 @@ export default function MediaLightbox({
       const singleTap = gesture.mode === 1
         && Math.abs(state.dx) < 10 && Math.abs(state.dy) < 10;
       const horizontalSwipe = gesture.mode === 1 && gesture.scale <= MIN_SCALE
-        && Math.abs(state.dx) > 60 && Math.abs(state.dx) > Math.abs(state.dy) * 1.5;
+        && Math.abs(state.dx) > SWIPE_THRESHOLD && Math.abs(state.dx) > Math.abs(state.dy) * 1.5;
       if (singleTap) closeRef.current();
-      else if (horizontalSwipe) switchRef.current(state.dx < 0 ? 1 : -1);
-      else if (gesture.scale <= MIN_SCALE) reset();
+      else if (horizontalSwipe && trySwitch(state.dx < 0 ? 1 : -1)) {
+        // 缓动动画接管，结束后再切换消息
+      } else reset();
       gesture.mode = 0;
       gesture.startDistance = 0;
     },
@@ -171,6 +223,21 @@ export default function MediaLightbox({
   })).current;
 
   const overlayBg = deepenOverlay(colors.overlayBg);
+
+  const renderSide = (message: ImMessage) => {
+    const video = isVideoAttachment(message.attachment);
+    // 相邻页在拖动中频繁进入视野，只用轻量缩略图，避免全图解码造成掉帧闪烁
+    const cached = message.attachment ? peekCachedMediaUri(message.attachment.id, 'thumb') : null;
+    const url = cached || (message.attachment ? imApi.peekSignedUrl(message.attachment.id, true) : null);
+    if (!video && url) {
+      return <Image source={{ uri: url }} style={styles.image} resizeMode="contain" fadeDuration={0} />;
+    }
+    return (
+      <View style={[styles.sidePlaceholder, { backgroundColor: colors.card }]}>
+        <Text style={{ color: colors.textMuted, fontSize: 28 }}>{video ? '▶' : '▧'}</Text>
+      </View>
+    );
+  };
 
   const actions = [
     {
@@ -195,55 +262,68 @@ export default function MediaLightbox({
       </TouchableWithoutFeedback>
 
       <View style={styles.mediaArea}>
-        {kind === 'image' ? (
-          <View style={styles.mediaInner} {...pan.panHandlers}>
-            <Animated.Image
-              source={{ uri }}
-              style={[styles.image, { transform: [{ translateX }, { translateY }, { scale }] }]}
-              resizeMode="contain"
-            />
-            {!!fullUri && fullUri !== uri && (
-              <Animated.Image
-                source={{ uri: fullUri }}
-                style={[
-                  styles.image, styles.fullImage,
-                  { transform: [{ translateX }, { translateY }, { scale }], opacity: fullLoaded ? 1 : 0 },
-                ]}
-                resizeMode="contain"
-                onLoadEnd={() => setFullLoaded(true)}
-              />
-            )}
-          </View>
-        ) : (
-          <View style={styles.mediaInner}>
-            <WebView
-              source={{ html: videoHtml(uri) }}
-              style={styles.video}
-              allowsInlineMediaPlayback
-              allowsFullscreenVideo
-              mediaPlaybackRequiresUserAction={false}
-              javaScriptEnabled
-              domStorageEnabled
-              mixedContentMode="always"
-              onLoadEnd={() => setVideoLoading(false)}
-              onMessage={(event) => {
-                try {
-                  const data = JSON.parse(event.nativeEvent.data);
-                  if (data?.type === 'lightboxSwipe' && typeof data.delta === 'number') {
-                    switchRef.current(data.delta);
-                  }
-                } catch (error) {
-                  console.warn('[MediaLightbox] invalid web message', error);
-                }
-              }}
-            />
-            {videoLoading && (
-              <View style={styles.loading}>
-                <ActivityIndicator color="#FFFFFF" size="large" />
+        <Animated.View
+          style={[styles.galleryTrack, { transform: [{ translateX: galleryX }] }]}
+          {...pan.panHandlers}
+        >
+          <View style={styles.galleryPage}>{prev ? renderSide(prev) : null}</View>
+          <View style={styles.galleryPage}>
+            {kind === 'image' ? (
+              <View style={styles.mediaInner}>
+                <Animated.Image
+                  source={{ uri }}
+                  style={[styles.image, { transform: [{ translateX }, { translateY }, { scale }] }]}
+                  resizeMode="contain"
+                  fadeDuration={0}
+                />
+                {!!fullUri && fullUri !== uri && (
+                  <Animated.Image
+                    source={{ uri: fullUri }}
+                    style={[
+                      styles.image, styles.fullImage,
+                      { transform: [{ translateX }, { translateY }, { scale }], opacity: fullOpacity },
+                    ]}
+                    resizeMode="contain"
+                    fadeDuration={0}
+                    onLoadEnd={() => {
+                      Animated.timing(fullOpacity, { toValue: 1, duration: 150, useNativeDriver: true }).start();
+                    }}
+                  />
+                )}
+              </View>
+            ) : (
+              <View style={styles.mediaInner}>
+                <WebView
+                  source={{ html: videoHtml(uri) }}
+                  style={styles.video}
+                  allowsInlineMediaPlayback
+                  allowsFullscreenVideo
+                  mediaPlaybackRequiresUserAction={false}
+                  javaScriptEnabled
+                  domStorageEnabled
+                  mixedContentMode="always"
+                  onLoadEnd={() => setVideoLoading(false)}
+                  onMessage={(event) => {
+                    try {
+                      const data = JSON.parse(event.nativeEvent.data);
+                      if (data?.type === 'lightboxSwipe' && typeof data.delta === 'number') {
+                        trySwitch(data.delta);
+                      }
+                    } catch (error) {
+                      console.warn('[MediaLightbox] invalid web message', error);
+                    }
+                  }}
+                />
+                {videoLoading && (
+                  <View style={styles.loading}>
+                    <ActivityIndicator color="#FFFFFF" size="large" />
+                  </View>
+                )}
               </View>
             )}
           </View>
-        )}
+          <View style={styles.galleryPage}>{next ? renderSide(next) : null}</View>
+        </Animated.View>
       </View>
 
       <TouchableWithoutFeedback onPress={onClose}>
@@ -283,8 +363,9 @@ export default function MediaLightbox({
                   keyExtractor={(item) => String(item.id)}
                   renderItem={({ item }) => {
                     const video = isVideoAttachment(item.attachment);
-                    // 会话页已批量预热缩略图签名，这里同步命中缓存，零网络等待
-                    const url = item.attachment ? imApi.peekSignedUrl(item.attachment.id, true) : null;
+                    const url = item.attachment
+                      ? (peekCachedMediaUri(item.attachment.id, 'thumb') || imApi.peekSignedUrl(item.attachment.id, true))
+                      : null;
                     return (
                       <TouchableOpacity
                         style={styles.thumbCell}
@@ -314,9 +395,12 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   blank: { flex: 1 },
   mediaArea: { height: '62%', overflow: 'hidden' },
-  mediaInner: { flex: 1 },
+  galleryTrack: { flexDirection: 'row', width: SCREEN_W * 3, height: '100%' },
+  galleryPage: { width: SCREEN_W, height: '100%', alignItems: 'center', justifyContent: 'center' },
+  mediaInner: { width: '100%', height: '100%' },
   image: { width: '100%', height: '100%' },
   fullImage: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
+  sidePlaceholder: { width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center' },
   video: { flex: 1, backgroundColor: '#000000' },
   loading: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' },
   toolbar: { flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth, paddingVertical: 10 },

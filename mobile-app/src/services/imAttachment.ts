@@ -141,35 +141,96 @@ export async function uploadAttachment(
 }
 
 const imageCacheDir = `${FileSystem.cacheDirectory}im/`;
+type MediaVariant = 'thumb' | 'full' | 'video';
+
+/** 本次启动已落盘的媒体，供画廊相邻页同步命中，不必等签名请求。 */
+const localMedia = new Map<string, string>();
+const variantKey = (id: number, variant: MediaVariant) => `${id}-${variant}`;
+
+export function peekCachedMediaUri(attachmentId: number, variant: MediaVariant): string | null {
+  return localMedia.get(variantKey(attachmentId, variant)) ?? null;
+}
 
 async function ensureCacheDir(): Promise<void> {
   const info = await FileSystem.getInfoAsync(imageCacheDir);
   if (!info.exists) await FileSystem.makeDirectoryAsync(imageCacheDir, { intermediates: true });
 }
 
-/**
- * 图片显示：缩略图落本地缓存（消息气泡加载时顺带下载，灯箱打开即命中，无网络等待）；
- * 全图走签名直链交给 RN Image 缓存，避免为了预览先下载几 MB。
- */
-export async function resolveImageUri(attachmentId: number, thumb: boolean): Promise<string> {
-  await ensureCacheDir();
-  const target = `${imageCacheDir}${attachmentId}${thumb ? '-thumb' : ''}`;
+async function cachedOrDownload(
+  attachmentId: number,
+  variant: MediaVariant,
+  thumb: boolean,
+  target: string,
+): Promise<string> {
+  const key = variantKey(attachmentId, variant);
+  const hit = localMedia.get(key);
+  if (hit) {
+    const info = await FileSystem.getInfoAsync(hit);
+    if (info.exists && info.size > 0) return hit;
+    localMedia.delete(key);
+  }
   const cached = await FileSystem.getInfoAsync(target);
-  if (cached.exists) return target;
-
-  const signed = await imApi.signedImageUrl(attachmentId, thumb);
-  if (thumb && signed) {
-    await FileSystem.downloadAsync(signed, target);
+  if (cached.exists && cached.size > 0) {
+    localMedia.set(key, target);
     return target;
   }
-  if (signed) return signed;
-
-  const token = await getToken();
-  const url = await imApi.attachmentDownloadPath(attachmentId, thumb);
-  await FileSystem.downloadAsync(url, target, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
+  // 有文件但为空说明上次下载中断，先清掉再重下，避免坏缓存被当成有效图片
+  if (cached.exists) await FileSystem.deleteAsync(target, { idempotent: true });
+  const temp = `${target}.tmp`;
+  const signed = await imApi.signedImageUrl(attachmentId, thumb);
+  if (signed) {
+    await FileSystem.downloadAsync(signed, temp);
+  } else {
+    const token = await getToken();
+    const url = await imApi.attachmentDownloadPath(attachmentId, thumb);
+    await FileSystem.downloadAsync(url, temp, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+  }
+  await FileSystem.moveAsync({ from: temp, to: target });
+  localMedia.set(key, target);
   return target;
+}
+
+/** 图片缩略图/全图都落本地；打开过的图再次浏览直接读手机文件。 */
+export async function resolveImageUri(attachmentId: number, thumb: boolean): Promise<string> {
+  await ensureCacheDir();
+  const variant = thumb ? 'thumb' : 'full';
+  return cachedOrDownload(attachmentId, variant, thumb, `${imageCacheDir}${attachmentId}-${variant}`);
+}
+
+/** 视频首次用签名直链边下边播，同时后台落盘；再次打开直接读本地文件。 */
+export function resolveVideoUri(attachmentId: number): Promise<string> {
+  const hit = peekCachedMediaUri(attachmentId, 'video');
+  if (hit) return Promise.resolve(hit);
+  void cacheVideo(attachmentId);
+  return imApi.signedImageUrl(attachmentId, true).then((signed) => signed || '');
+}
+
+async function cacheVideo(attachmentId: number): Promise<void> {
+  try {
+    await ensureCacheDir();
+    await cachedOrDownload(attachmentId, 'video', false, `${imageCacheDir}${attachmentId}-video.mp4`);
+  } catch (e) {
+    console.warn('[imAttachment] cacheVideo failed', attachmentId, e);
+  }
+}
+
+/** 媒体缓存占用（含缩略图、全图和视频）。 */
+export async function getMediaCacheSize(): Promise<number> {
+  await ensureCacheDir();
+  const files = await FileSystem.readDirectoryAsync(imageCacheDir);
+  let total = 0;
+  for (const file of files) {
+    const info = await FileSystem.getInfoAsync(`${imageCacheDir}${file}`);
+    if (info.exists && info.size) total += info.size;
+  }
+  return total;
+}
+
+export async function clearMediaCache(): Promise<void> {
+  await FileSystem.deleteAsync(imageCacheDir, { idempotent: true });
+  localMedia.clear();
 }
 
 export async function downloadAndShare(attachmentId: number, filename: string): Promise<void> {
