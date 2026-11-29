@@ -2,7 +2,7 @@ import { registerRootComponent } from 'expo';
 import React, { useCallback, useEffect, useRef } from 'react';
 import { Alert, AppState } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { NavigationContainer } from '@react-navigation/native';
+import { NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
 import Constants from 'expo-constants';
 import AppNavigator from './app/navigation/AppNavigator';
 import { useRestoreAuth } from './src/hooks/useRestoreAuth';
@@ -11,12 +11,28 @@ import { apiService } from './src/services/api';
 import { downloadAndInstall } from './src/services/downloadService';
 import { setUnauthorizedHandler } from './src/services/sessionEvents';
 import { invalidateSession } from './src/services/sessionGuard';
+import { addNotificationResponseListener } from './src/services/imNotification';
 import { useImStore } from './src/store/imStore';
 import {
   buildApkDownloadUrl, dismissOtaVersion, isNewerAppVersion, wasOtaDismissed,
 } from './src/utils/appUpdate';
 
+type RootRoute = { Chat: { conversationId: number; title: string }; [key: string]: object | undefined };
+
 function App() {
+  const navRef = useNavigationContainerRef<RootRoute>();
+  // 点击新消息通知直接进入对应会话
+  useEffect(() => {
+    const sub = addNotificationResponseListener((conversationId) => {
+      const conv = useImStore.getState().conversations.find((c) => c.id === conversationId);
+      navRef.navigate('Chat', {
+        conversationId,
+        title: conv ? conv.name || '群聊' : '会话',
+      });
+    });
+    return () => sub.remove();
+  }, [navRef]);
+
   // APP 启动时从 AsyncStorage 恢复登录状态，确保 AuthGuard 在所有页面正确判断
   useRestoreAuth();
   // 心跳放在根组件常驻，避免 Tab 懒加载导致 profile 未挂载、会话空闲超时
@@ -95,7 +111,7 @@ function App() {
 
   return (
     <SafeAreaProvider>
-      <NavigationContainer>
+      <NavigationContainer ref={navRef}>
         <AppNavigator />
       </NavigationContainer>
     </SafeAreaProvider>

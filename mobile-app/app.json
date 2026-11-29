@@ -26,7 +26,8 @@
         "android.permission.ACCESS_COARSE_LOCATION",
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.ACCESS_BACKGROUND_LOCATION",
-        "android.permission.REQUEST_INSTALL_PACKAGES"
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.POST_NOTIFICATIONS"
       ],
       "runtimeVersion": "2.0.2"
     },
@@ -45,6 +46,14 @@
         }
       ],
       "expo-task-manager",
+      [
+        "expo-notifications",
+        {
+          "icon": "./APP图标.png",
+          "color": "#FFFFFF",
+          "defaultChannel": "im_messages"
+        }
+      ],
       [
         "expo-image-picker",
         {

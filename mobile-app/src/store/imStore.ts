@@ -7,7 +7,11 @@ import { imWebSocket } from '../services/imWebSocket';
 import { getToken, getStoredUser, type AuthUser } from '../services/auth';
 import { newClientMsgId, uploadAttachment } from '../services/imAttachment';
 import { loadCachedMessages, saveCachedMessages, setImCacheUser } from '../services/imMessageCache';
-import { IM_PAGE_SIZE, type ImContacts, type ImConversation, type ImMessage, type ImReplyPreview, type ImUser, type PendingAttachment } from '../types/im';
+import {
+  presentMessageNotification, playMessageSound, requestNotificationPermission,
+} from '../services/imNotification';
+import { useMapStore } from './mapStore';
+import { IM_PAGE_SIZE, conversationTitle, type ImContacts, type ImConversation, type ImMessage, type ImReplyPreview, type ImUser, type PendingAttachment } from '../types/im';
 import { createOptimisticMessage, maxMessageId, mergeConversations, mergeMessages } from './imStore.helpers';
 
 interface ConversationCursor {
@@ -79,6 +83,8 @@ let pollTimer: ReturnType<typeof setInterval> | null = null;
 let refreshing = false;
 let startedToken: string | null = null;
 let appActive = true;
+/** 各会话已提醒到的最大消息 id，避免 WS + 轮询重复推送 */
+const notifiedAfter = new Map<number, number>();
 const loadingIds = new Set<number>();
 const cancelledUploads = new Set<string>();
 
@@ -137,6 +143,7 @@ export const useImStore = create<ImState>((set, get) => ({
     });
     void imWebSocket.start(token);
     get().startPolling();
+    if (useMapStore.getState().appSettings.notificationEnabled) void requestNotificationPermission();
     set({ initialized: true, sessionExpired: null });
     await Promise.all([get().refreshConversations(), get().loadContacts()]);
   },
@@ -495,7 +502,28 @@ export const useImStore = create<ImState>((set, get) => ({
       get().refreshConversations(),
       ready ? get().loadMessages(id, 'incremental', 2) : Promise.resolve(),
     ]);
-    if (get().activeConversationId === id) await get().markRead(id);
+    const viewing = get().activeConversationId === id;
+    if (viewing) {
+      await get().markRead(id);
+      notifiedAfter.set(id, maxMessageId(get().messages[id] || []));
+      return;
+    }
+    const settings = useMapStore.getState().appSettings;
+    if (!settings.notificationEnabled && !settings.messageSoundEnabled) return;
+    const fresh = (get().messages[id] || []).filter(
+      (m) => m.id > (notifiedAfter.get(id) || 0) && m.sender_id !== get().myUserId,
+    );
+    if (!fresh.length) return;
+    notifiedAfter.set(id, Math.max(notifiedAfter.get(id) || 0, maxMessageId(fresh)));
+    if (settings.messageSoundEnabled) void playMessageSound();
+    if (settings.notificationEnabled) {
+      const conv = get().conversations.find((c) => c.id === id);
+      const latest = fresh[fresh.length - 1];
+      const title = conv ? conversationTitle(conv) : '新消息';
+      const body = latest.content_text
+        || (latest.kind === 'image' ? '[图片]' : latest.kind === 'file' ? '[文件]' : '新消息');
+      void presentMessageNotification(title, body, id);
+    }
   },
 
   handleImRecall: async (data) => {
