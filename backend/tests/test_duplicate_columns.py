@@ -7,6 +7,7 @@
 历史故障 2：不合法的工参文件在解析前就把已入库的旧工参删掉，且报错文案不可操作。
 """
 import pandas as pd
+import pytest
 
 from app.services.data_service import data_service
 from app.services.distance_match_service import read_arbitrary_sheet
@@ -150,6 +151,73 @@ def test_coord_zero_counts_deduped_cells():
     assert zero_cells == 2  # 重复行被去重，只剩两条 PLMN 记录
 
 
+def test_nr_same_cell_inconsistent_fields_block_import():
+    """不区分 MNC 后同小区关键属性不一致：拒绝导入并列出冲突字段/小区键"""
+    df = _fp_df([
+        {"gNodeB标识": "1", "小区标识": "1", "基站经度": 113.1, "基站纬度": 23.1,
+         "天线方向角": 0, "天线挂高": 30, "小区名称": "A",
+         "填写SSB频点": 327040.0, "小区覆盖类型": 1},
+        {"gNodeB标识": "1", "小区标识": "1", "基站经度": 113.2, "基站纬度": 23.2,
+         "天线方向角": 30, "天线挂高": 35, "小区名称": "B",
+         "填写SSB频点": 327968.0, "小区覆盖类型": 4},
+    ])
+
+    with pytest.raises(ValueError, match="关键属性不一致") as exc:
+        data_service._parse_full_params_dataframe(df, "NR")
+
+    message = str(exc.value)
+    for label in ["经度", "纬度", "方向角", "站高", "小区名称", "SSB频点", "覆盖类型"]:
+        assert label in message
+    assert "460_1_1" in message  # 不区分 MNC 的小区键：MCC_基站ID_小区ID
+    assert "修改源文件后重新导入" in message
+
+
+def test_nr_cross_mnc_coord_conflict_blocks_import():
+    """复现现场问题：同一小区 MNC=01/11 两行经纬度不同，必须拦截
+
+    真实文件 87c273ad… 中 GS_N1_河源市区_星河丹堤A2区外引_Y5栋楼顶RRU1
+    （MCC 460 / gNB 7906662 / CellID 1）两条 PLMN 行坐标完全不同。
+    """
+    df = _fp_df([
+        {"gNodeB标识": "7906662", "小区标识": "1", "移动网络码": "01",
+         "小区名称": "GS_N1_河源市区_星河丹堤A2区外引_Y5栋楼顶RRU1",
+         "基站经度": 114.648802, "基站纬度": 23.605417},
+        {"gNodeB标识": "7906662", "小区标识": "1", "移动网络码": "11",
+         "小区名称": "GS_N1_河源市区_星河丹堤A2区外引_Y5栋楼顶RRU1",
+         "基站经度": 114.732082, "基站纬度": 23.737237},
+    ])
+
+    with pytest.raises(ValueError, match="关键属性不一致") as exc:
+        data_service._parse_full_params_dataframe(df, "NR")
+
+    assert "460_7906662_1" in str(exc.value)
+    assert "经度" in str(exc.value) and "纬度" in str(exc.value)
+
+
+def test_nr_same_cell_consistent_duplicates_still_import():
+    """同键多行且属性一致 → 正常去重；跨 MNC 共享 PLMN 行属性一致也不误报"""
+    df = _fp_df([
+        {"gNodeB标识": "1", "小区标识": "1", "小区名称": "A"},
+        {"gNodeB标识": "1", "小区标识": "1", "小区名称": "A"},
+        {"gNodeB标识": "1", "小区标识": "1", "移动网络码": "01", "小区名称": "A"},
+    ])
+
+    sites = data_service._parse_full_params_dataframe(df, "NR")
+
+    assert sum(len(s["sectors"]) for s in sites) == 2
+
+
+def test_nr_without_mnc_column_still_checks_consistency():
+    """不区分 MNC（无 MNC 列）时键退化为 MCC+基站+小区，冲突仍须拦截"""
+    df = _fp_df([
+        {"gNodeB标识": "1", "小区标识": "1", "天线方向角": 0},
+        {"gNodeB标识": "1", "小区标识": "1", "天线方向角": 60},
+    ]).drop(columns=["移动网络码"])
+
+    with pytest.raises(ValueError, match="方向角"):
+        data_service._parse_full_params_dataframe(df, "NR")
+
+
 def test_backfill_coord_zero_warnings_from_db(tmp_path, monkeypatch):
     """存量条目：按库内小区记录重算坐标缺失提醒（旧 metadata 里的 8 修正为 4）"""
     import json
@@ -274,6 +342,48 @@ def test_invalid_full_params_upload_reports_reason_and_keeps_existing(tmp_path, 
     assert "基站经度" in entry["errorMessage"]
     assert "重新导入" in entry["errorMessage"]
     assert deleted == [], "不合法的文件不应删除已有工参"
+
+
+def test_nr_inconsistent_full_params_upload_reports_reason_and_keeps_existing(tmp_path, monkeypatch):
+    """NR 同小区关键属性冲突：状态置 error 并提示排查修改，已入库旧工参不删"""
+    import app.core.database as core_database
+    from app.core.config import settings
+
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    monkeypatch.setattr(settings, "UPLOAD_DIR", uploads)
+    monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(data_service, "data_index_file", tmp_path / "index.json")
+    monkeypatch.setattr(core_database, "SessionLocal", lambda: (_ for _ in ()).throw(RuntimeError("test: DB disabled")))
+
+    new_id, old_id = "test-bad-nr", "test-old-full-params"
+    header = [
+        "小区名称", "gNodeB标识", "小区标识", "基站名称", "基站经度", "基站纬度",
+        "天线方向角", "天线挂高", "移动国家码", "移动网络码", "填写SSB频点", "小区覆盖类型",
+    ]
+    rows = [
+        header,
+        ["A", 7905741, 1, "站A", 114.55, 24.03, 0, 30, 460, 11, 327040, 1],
+        ["B", 7905741, 1, "站A", 114.56, 24.04, 30, 35, 460, 11, 327968, 4],
+    ]
+    pd.DataFrame(rows).to_excel(
+        uploads / f"{new_id}.xlsx", sheet_name="NR Project Parameters", header=False, index=False
+    )
+
+    deleted = []
+    monkeypatch.setattr(data_service, "delete_data", lambda did, *a, **kw: deleted.append(did))
+    monkeypatch.setattr(data_service, "index", {
+        new_id: {"id": new_id, "name": "ProjectParameter_nr_bad.xlsx", "status": "processing"},
+        old_id: {"id": old_id, "name": "old-full-params.xlsx", "fileType": "full_params", "status": "ready"},
+    })
+
+    data_service._process_upload_sync(new_id)
+
+    entry = data_service.index[new_id]
+    assert entry["status"] == "error"
+    assert "关键属性不一致" in entry["errorMessage"]
+    assert "修改源文件后重新导入" in entry["errorMessage"]
+    assert deleted == []
 
 
 def _write_nr_xlsx(path, header_row0, header_row2) -> None:

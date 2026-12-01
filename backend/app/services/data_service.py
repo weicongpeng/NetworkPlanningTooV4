@@ -6181,6 +6181,44 @@ class DataService:
             print(f"[DataService] 解析全量工参sheet失败: {sheet_name}, 错误: {e}")
             raise ValueError(f"解析工参表 {sheet_name} 失败: {str(e)}")
 
+    @staticmethod
+    def _check_nr_cell_consistency(df: pd.DataFrame, mapped_columns: Dict[str, str]) -> None:
+        """NR 同一小区（不区分 MNC）的关键属性必须一致，否则拒绝导入。
+
+        共享小区会按不同 PLMN 拆成多行，落库唯一键是 MCC+MNC+基站ID+小区ID；
+        但物理小区是同一个，校验必须忽略 MNC，按 MCC+基站ID+小区ID 分组，
+        否则同一小区在 MNC=01/11 两行经纬度不同也会被当成两条合法记录。
+        """
+        cell_key = df['_mcc'] + '_' + df['_site_id'] + '_' + df['_sector_id']
+        signatures: Dict[str, Any] = {
+            "经度": df['_lon'].round(6),
+            "纬度": df['_lat'].round(6),
+            "方向角": df['_azimuth'].round(6),
+            "站高": df['_height'].round(6),
+            "小区名称": df['_sector_name_col'].fillna('').astype(str),
+        }
+        if "ssb_frequency" in mapped_columns:
+            signatures["SSB频点"] = df['_ssb_frequency'].round(6)
+        signatures["覆盖类型"] = df['_cct']
+
+        conflicts: Dict[str, List[str]] = {}
+        for label, values in signatures.items():
+            distinct = values.groupby(cell_key).nunique(dropna=False)
+            for key in distinct[distinct > 1].index:
+                conflicts.setdefault(str(key), []).append(label)
+
+        if not conflicts:
+            return
+
+        samples = "；".join(
+            f"{key}（{'、'.join(labels)}）" for key, labels in list(conflicts.items())[:10]
+        )
+        more = f"，另有 {len(conflicts) - 10} 个小区" if len(conflicts) > 10 else ""
+        raise ValueError(
+            "NR工参中同一小区（不区分MNC，MCC+基站ID+小区ID）的关键属性不一致："
+            f"{samples}{more}。请排查并修改源文件后重新导入"
+        )
+
     def _parse_full_params_dataframe(
         self, df: pd.DataFrame, network_type: str
     ) -> List[Dict]:
@@ -6512,6 +6550,17 @@ class DataService:
                 df['_mnc'] = ''
             df['_unique_key'] = df['_mcc'] + '_' + df['_mnc'] + '_' + df['_site_id'] + '_' + df['_sector_id']
 
+        # 覆盖类型归一化提前：NR 合法性校验与后续落库共用同一份值
+        df['_cct'] = 1
+        if "cell_cover_type" in mapped_columns:
+            cct_col = mapped_columns["cell_cover_type"]
+            cct_num = pd.to_numeric(df[cct_col], errors='coerce')
+            cct_valid = cct_num.notna()
+            df.loc[cct_valid, '_cct'] = cct_num.loc[cct_valid].astype(int)
+
+        if network_type == "NR":
+            self._check_nr_cell_consistency(df, mapped_columns)
+
         # 重复行检测（唯一键口径与去重一致：LTE=基站_小区，NR=MCC_MNC_基站_小区）。
         # 收集重复组数与样例写入 metadata，导入后提示用户核对/修改源文件，避免静默丢行。
         dup_report: Dict[str, Any] = {"groups": 0, "extra": 0, "samples": []}
@@ -6600,15 +6649,7 @@ class DataService:
             non_num_non_null = df[tac_col].notna() & ~numeric_mask
             df.loc[non_num_non_null, '_tac'] = df.loc[non_num_non_null, tac_col].astype(str).str.strip().str.replace(_ZW, '', regex=True)
 
-        # 10) 小区覆盖类型
-        df['_cct'] = 1
-        if "cell_cover_type" in mapped_columns:
-            cct_col = mapped_columns["cell_cover_type"]
-            cct_num = pd.to_numeric(df[cct_col], errors='coerce')
-            cct_valid = cct_num.notna()
-            df.loc[cct_valid, '_cct'] = cct_num.loc[cct_valid].astype(int)
-
-        # 11) 管理网元ID原值
+        # 10) 管理网元ID原值
         if "managed_element_id" in mapped_columns:
             df['_me_id'] = df[mapped_columns["managed_element_id"]]
 
