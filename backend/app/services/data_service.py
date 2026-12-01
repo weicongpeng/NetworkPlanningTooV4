@@ -19,7 +19,7 @@ import openpyxl
 
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.models.database import Workbook, Site, Sector, GeoFile, Layer, StationParamRow, StationMetricRow
+from app.models.database import Workbook, Site, Sector, GeoFile, Layer, StationParamRow, StationMetricRow, StationAlarmRow
 from app.models.schemas import DataItem, DataType, DataStatus, SiteData
 from app.utils.excel_columns import dedupe_column_names
 from app.utils.file_integrity import save_workbook_atomic
@@ -8154,13 +8154,14 @@ class DataService:
         try:
             deleted_metrics = db.query(StationMetricRow).filter(StationMetricRow.workbook_id == data_id).delete()
             deleted_params = db.query(StationParamRow).filter(StationParamRow.workbook_id == data_id).delete()
+            deleted_alarms = db.query(StationAlarmRow).filter(StationAlarmRow.workbook_id == data_id).delete()
             deleted_sectors = db.query(Sector).filter(Sector.workbook_id == data_id).delete()
             deleted_sites = db.query(Site).filter(Site.workbook_id == data_id).delete()
             deleted_wb = db.query(Workbook).filter(Workbook.id == data_id).delete()
             deleted_geo = db.query(GeoFile).filter(GeoFile.id == data_id).delete()
             deleted_layer = db.query(Layer).filter(Layer.id == data_id).delete()
             db.commit()
-            safe_print(f"[DataService] SQLite 清理完成: workbook={deleted_wb}, sites={deleted_sites}, sectors={deleted_sectors}, geo={deleted_geo}, layer={deleted_layer}, metric_rows={deleted_metrics}, param_rows={deleted_params}")
+            safe_print(f"[DataService] SQLite 清理完成: workbook={deleted_wb}, sites={deleted_sites}, sectors={deleted_sectors}, geo={deleted_geo}, layer={deleted_layer}, metric_rows={deleted_metrics}, param_rows={deleted_params}, alarm_rows={deleted_alarms}")
         except Exception as e:
             db.rollback()
             deletion_errors.append(f"SQLite: {str(e)}")

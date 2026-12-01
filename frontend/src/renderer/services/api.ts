@@ -2649,11 +2649,56 @@ export interface AssistantArtifact {
   charts?: AssistantChart[]
   table?: AssistantTable
   provenance?: AssistantProvenance
+  report?: DiagnosisReport
 }
+
+/** 诊断报告（后端 report_schema 固定槽位） */
+export interface DiagnosisReport {
+  ok?: boolean
+  report_id?: number
+  created_at?: string
+  cell_name?: string
+  network_type?: string
+  window?: { start?: string | null; end?: string | null }
+  identity?: { found?: boolean; message?: string; [key: string]: unknown }
+  params?: { found?: boolean; message?: string; rows?: { name: string; value: unknown; anomaly?: string | null }[]; anomalies?: unknown[] }
+  alarms?: {
+    available?: boolean; message?: string; note?: string | null
+    cell_alarms?: Record<string, unknown>[]; site_alarms?: Record<string, unknown>[]
+  }
+  kpi?: {
+    rows?: { metric_id: string; name: string; value: number; unit: string; baseline?: unknown; [key: string]: unknown }[]
+    trend?: Record<string, unknown>[]
+    charts?: AssistantChart[]
+    recipes?: string[]
+    notes?: string[]
+  }
+  neighbors?: { found?: boolean; message?: string; note?: string; rows?: Record<string, unknown>[] }
+  findings?: {
+    id: string; rule_id: string; scene: string; severity: string; status: string; status_label: string
+    threshold_status: string; evidence: { id: string; metric_id: string; label: string; value: number; unit: string; op: string; threshold: number; baseline?: unknown }[]
+    root_causes: string[]; suggestions: string[]; references: string[]
+  }[]
+  narrative?: { conclusion?: string; suggestions?: { text: string; evidence: string[] }[]; source?: string }
+  similar_cases?: { report_id: number; cell_name: string; created_at: string; overlap: number }[]
+  meta?: Record<string, unknown>
+}
+
+export interface DiagnosisReportSummary {
+  report_id: number
+  cell_name: string
+  network_type?: string
+  created_at: string
+  window_start?: string | null
+  window_end?: string | null
+  conclusion?: string
+  hit_count: number
+}
+
 export interface AssistantDataset {
   id: string
   name: string
-  fileType: 'station_params' | 'station_metrics'
+  fileType: 'station_params' | 'station_metrics' | 'station_alarms'
   status?: string
   size?: number
   createdAt?: string
@@ -2690,12 +2735,27 @@ export const assistantApi = {
     charts: AssistantChart[]; artifacts?: AssistantArtifact[]; message?: string
   }> => apiClient.post('/assistant/chat', { messages }),
 
+  /** 诊断报告 */
+  diagnose: async (payload: { cell_name: string; start?: string; end?: string }): Promise<{
+    success: boolean; report_id?: number; report?: DiagnosisReport; [key: string]: unknown
+  }> => apiClient.post('/assistant/diagnose', payload),
+
+  listReports: async (cellName?: string): Promise<{
+    success: boolean; data: DiagnosisReportSummary[]; total: number
+  }> => apiClient.get('/assistant/reports', { params: { cell_name: cellName } }),
+
+  getReport: async (id: number): Promise<{ success: boolean } & DiagnosisReport> =>
+    apiClient.get(`/assistant/reports/${id}`),
+
+  reportMarkdown: async (id: number): Promise<{ success: boolean; markdown: string }> =>
+    apiClient.get(`/assistant/reports/${id}/markdown`),
+
   /** 数据集列表 */
   listDatasets: async (): Promise<{ success: boolean; data: AssistantDataset[]; total: number }> =>
     apiClient.get('/assistant/datasets'),
 
   /** 上传基站参数/指标文件（后台解析，返回 pollKey） */
-  uploadDataset: async (file: File, dataType: 'station_params' | 'station_metrics') => {
+  uploadDataset: async (file: File, dataType: 'station_params' | 'station_metrics' | 'station_alarms') => {
     const fd = new FormData()
     fd.append('file', file)
     fd.append('data_type', dataType)

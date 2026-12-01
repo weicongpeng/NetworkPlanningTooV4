@@ -1,0 +1,154 @@
+"""诊断编排：解析一次小区 → 采集 → 规则评估 → 固定槽位 → 结论 → 落库。"""
+import json
+import time
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from app.core.database import SessionLocal
+from app.models.database import AssistantReport, Sector, Site
+from app.services.data_group import group_sql_filter, user_group
+
+from .. import knowledge, llm_config, logging_service, query_service
+from ..query_service import _resolve_cell_name  # 与查询工具共用同一套小区解析逻辑
+from . import collector, narrative as narrative_module, report_schema, rule_engine
+
+
+def _network_type(db, cell_name: str, user=None) -> Optional[str]:
+    q = db.query(Site.network_type).join(Sector, Sector.site_id_fk == Site.id)\
+        .filter(Sector.name == cell_name)
+    f = group_sql_filter(Sector.city, Sector.operator, user)
+    if f is not None:
+        q = q.filter(f)
+    row = q.first()
+    return row[0] if row else None
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _group(user) -> Dict[str, Any]:
+    group = user_group(user) if user is not None else None
+    return {"city": group[0] if group else None,
+            "operator": group[1] if group else None,
+            "username": getattr(user, "username", None) if user else None,
+            "user_id": getattr(user, "id", None) if user else None}
+
+
+def _similar(report: Dict[str, Any], report_id: int, user=None) -> List[Dict[str, Any]]:
+    rules = set(report.get("_hit_rules") or [])
+    if not rules:
+        return []
+    with SessionLocal() as db:
+        q = db.query(AssistantReport).filter(AssistantReport.id != report_id)
+        group = _group(user)
+        if group["city"]:
+            q = q.filter(AssistantReport.city == group["city"],
+                         AssistantReport.operator == group["operator"])
+        if report.get("network_type"):
+            q = q.filter(AssistantReport.network_type == report["network_type"])
+        rows = q.order_by(AssistantReport.created_at.desc()).limit(200).all()
+    out = []
+    for row in rows:
+        try:
+            other = set(json.loads(row.rule_ids_json or "[]"))
+        except Exception:
+            continue
+        union = rules | other
+        if not union:
+            continue
+        overlap = len(rules & other) / len(union)
+        if overlap > 0:
+            out.append({"report_id": row.id, "cell_name": row.cell_name,
+                        "created_at": row.created_at, "overlap": round(overlap, 3)})
+    out.sort(key=lambda item: -item["overlap"])
+    return out[:3]
+
+
+def build_report(cell_name: str, user=None, start: Optional[str] = None,
+                 end: Optional[str] = None, use_llm: bool = True) -> Dict[str, Any]:
+    """生成并持久化诊断报告；失败返回 ok=false + 原因（不抛给前端）。"""
+    started = time.monotonic()
+    if user is not None and user_group(user) is None:
+        return {"ok": False, "error": "当前账号未配置地市/运营商，无法查询任何数据"}
+    with SessionLocal() as db:
+        resolved, candidates = _resolve_cell_name(db, cell_name, user)
+        if not resolved:
+            return {"ok": False, "found": False, "candidates": candidates,
+                    "error": (f"未唯一确定「{cell_name}」，请用候选中的精确名称重问"
+                              if candidates else f"未找到名称含「{cell_name}」的小区")}
+        network_type = _network_type(db, resolved, user)
+
+    collected = collector.collect(resolved, network_type, user, start, end)
+    rules = knowledge.loader.rules(network_type)
+    findings = rule_engine.evaluate(collected, rules)
+    model = llm_config.public_config()["model"] if use_llm else None
+    report = report_schema.build(collected, findings, model=model)
+    report["narrative"] = (narrative_module.compose(report, findings, model)
+                           if use_llm else narrative_module._fallback(findings, "未启用大模型"))
+
+    hits = [f["rule_id"] for f in findings if f["status"] == "hit" and f.get("rule_id")]
+    report["_hit_rules"] = hits
+    group = _group(user)
+    with SessionLocal() as db:
+        row = AssistantReport(
+            **group, cell_name=resolved, network_type=network_type,
+            window_start=start, window_end=end,
+            report_json=json.dumps(report, ensure_ascii=False, default=str),
+            rule_ids_json=json.dumps(hits, ensure_ascii=False),
+            model=model, created_at=_now())
+        db.add(row)
+        db.commit()
+        report_id = row.id
+        created_at = row.created_at
+    report["similar_cases"] = _similar(report, report_id, user)
+    report.pop("_hit_rules", None)
+    report.update({"ok": True, "report_id": report_id, "created_at": created_at})
+    logging_service.record("diagnose", cell_name, user=user, report_id=report_id,
+                           model=model, elapsed_ms=int((time.monotonic() - started) * 1000))
+    return report
+
+
+def _to_summary(row: AssistantReport) -> Dict[str, Any]:
+    try:
+        report = json.loads(row.report_json or "{}")
+    except Exception:
+        report = {}
+    return {
+        "report_id": row.id, "cell_name": row.cell_name, "network_type": row.network_type,
+        "created_at": row.created_at, "window_start": row.window_start,
+        "window_end": row.window_end, "model": row.model,
+        "conclusion": (report.get("narrative") or {}).get("conclusion", ""),
+        "hit_count": len([f for f in report.get("findings") or [] if f.get("status") == "hit"]),
+    }
+
+
+def list_reports(user=None, cell_name: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+    with SessionLocal() as db:
+        q = db.query(AssistantReport)
+        group = _group(user)
+        if group["city"]:
+            q = q.filter(AssistantReport.city == group["city"],
+                         AssistantReport.operator == group["operator"])
+        if cell_name:
+            q = q.filter(AssistantReport.cell_name == cell_name)
+        rows = q.order_by(AssistantReport.created_at.desc()).limit(min(limit, 200)).all()
+        return [_to_summary(r) for r in rows]
+
+
+def get_report(report_id: int, user=None) -> Optional[Dict[str, Any]]:
+    with SessionLocal() as db:
+        q = db.query(AssistantReport).filter(AssistantReport.id == report_id)
+        group = _group(user)
+        if group["city"]:
+            q = q.filter(AssistantReport.city == group["city"],
+                         AssistantReport.operator == group["operator"])
+        row = q.first()
+        if not row:
+            return None
+        try:
+            report = json.loads(row.report_json or "{}")
+        except Exception:
+            return None
+        report.update({"ok": True, "report_id": row.id, "created_at": row.created_at})
+        return report

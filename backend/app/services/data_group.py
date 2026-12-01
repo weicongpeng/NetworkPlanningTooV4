@@ -92,7 +92,8 @@ def validate_group(city: Optional[str], operator: Optional[str]) -> Optional[str
 # （与 app/core/database.py 的建表/存量迁移清单保持一致）
 USER_SCOPED_GROUP_TABLES = (
     "workbooks", "sites", "sectors", "geo_files", "layers",
-    "station_param_rows", "station_metric_rows",
+    "station_param_rows", "station_metric_rows", "station_alarm_rows",
+    "assistant_reports", "assistant_call_logs",
 )
 # task_results 无 user_id，按创建人 user_name 过滤
 TASK_RESULTS_TABLE = "task_results"
@@ -223,7 +224,8 @@ def migrate_group_data(
             import logging
             logging.getLogger(__name__).warning(f"[组迁移] 覆盖新组旧工参失败 {wb_id}: {e}")
         # DB 兜底：保证旧工参及其全部子表行删除（含 station 动态参数/指标表）
-        for _t in ("sectors", "sites", "station_param_rows", "station_metric_rows"):
+        for _t in ("sectors", "sites", "station_param_rows", "station_metric_rows",
+                   "station_alarm_rows"):
             db.execute(text(f"DELETE FROM {_t} WHERE workbook_id = :id"), {"id": wb_id})
         db.execute(text("DELETE FROM workbooks WHERE id = :id"), {"id": wb_id})
         db.commit()

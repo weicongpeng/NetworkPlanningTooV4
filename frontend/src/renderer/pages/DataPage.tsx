@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react'
-import { Upload, FileSpreadsheet, Trash2, Download, Loader2, AlertCircle, RefreshCw, CheckCircle2, Layers, FileDown, MapPin, Navigation, CheckSquare, Square, ScrollText, Maximize2, Minimize2, RadioTower, BarChart3, Antenna, Search, Database, ChevronDown, ChevronRight } from 'lucide-react'
+import { Upload, FileSpreadsheet, Trash2, Download, Loader2, AlertCircle, RefreshCw, CheckCircle2, Layers, FileDown, MapPin, Navigation, CheckSquare, Square, ScrollText, Maximize2, Minimize2, RadioTower, BarChart3, Antenna, Search, Database, ChevronDown, ChevronRight, BellRing } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useDataStore } from '../store/dataStore'
 import { dataApi, assistantApi, getStoredAuthToken } from '../services/api'
@@ -19,10 +19,20 @@ import { useAuthStore } from '../store/authStore'
 
 // ===== 数据图标（导入区与已导入列表共用同一份映射，保证同类文件图标完全一致） =====
 
+/** 网优助手数据集类型（与后端 ingest_service.DATASET_TYPES 一致） */
+type StationDatasetType = 'station_params' | 'station_metrics' | 'station_alarms'
+
+const STATION_DATASET_LABEL_KEY: Record<StationDatasetType, string> = {
+  station_params: 'data.stationParamsLabel',
+  station_metrics: 'data.stationMetricsLabel',
+  station_alarms: 'data.stationAlarmsLabel',
+}
+
 /** 图标种类：按数据条目形态归类 */
 type DataIconKind =
   | 'station_params'   // 基站参数
   | 'station_metrics'  // 基站指标
+  | 'station_alarms'   // 历史告警（网管导出）
   | 'geo_point'        // 地理化数据（点）
   | 'geo_sector'       // 地理化数据（扇区）
   | 'excel'            // Excel 类工参（全量工参/待规划/普通 Excel）
@@ -34,6 +44,7 @@ type DataIconKind =
 const DATA_ICONS: Record<DataIconKind, { Icon: LucideIcon; color: string }> = {
   station_params: { Icon: RadioTower, color: 'text-primary' },
   station_metrics: { Icon: BarChart3, color: 'text-primary' },
+  station_alarms: { Icon: BellRing, color: 'text-primary' },
   geo_point: { Icon: MapPin, color: 'text-primary' },
   geo_sector: { Icon: Navigation, color: 'text-primary' },
   excel: { Icon: FileSpreadsheet, color: 'text-primary' },
@@ -53,6 +64,7 @@ function dataItemIconKind(item: DataItem): DataIconKind {
   const fileType = item.fileType as string | undefined
   if (fileType === 'station_params') return 'station_params'
   if (fileType === 'station_metrics') return 'station_metrics'
+  if (fileType === 'station_alarms') return 'station_alarms'
   if (fileType === 'geo_data') {
     return item.geometryType === 'sector' ? 'geo_sector' : 'geo_point'
   }
@@ -79,6 +91,7 @@ const UPLOAD_ICON_KIND: Record<string, DataIconKind> = {
   geo_data: 'geo_point',
   station_params: 'station_params',
   station_metrics: 'station_metrics',
+  station_alarms: 'station_alarms',
 }
 
 /** 统一的图标渲染 */
@@ -87,9 +100,9 @@ function DataIcon({ kind, size = 16 }: { kind: DataIconKind; size?: number }) {
   return <Icon size={size} className={color} />
 }
 
-// ===== 已导入数据：按「导入数据」的六个入口分六大类 =====
+// ===== 已导入数据：按「导入数据」的各入口分类 =====
 
-/** 六大类，顺序与「导入数据」框一致 */
+/** 数据大类，顺序与「导入数据」框一致 */
 type DataGroupKey =
   | 'full_params'
   | 'current_params'
@@ -97,6 +110,7 @@ type DataGroupKey =
   | 'geo_data'
   | 'station_params'
   | 'station_metrics'
+  | 'station_alarms'
 
 interface DataGroupDef {
   key: DataGroupKey
@@ -116,12 +130,14 @@ export const DATA_GROUPS: DataGroupDef[] = [
   { key: 'geo_data', labelKey: 'data.geoData', label: '地理化数据', icon: UPLOAD_ICON_KIND.geo_data },
   { key: 'station_params', labelKey: 'data.stationParamsLabel', label: '基站参数', icon: UPLOAD_ICON_KIND.station_params },
   { key: 'station_metrics', labelKey: 'data.stationMetricsLabel', label: '基站指标', icon: UPLOAD_ICON_KIND.station_metrics },
+  { key: 'station_alarms', labelKey: 'data.stationAlarmsLabel', label: '历史告警', icon: UPLOAD_ICON_KIND.station_alarms },
 ]
 
-/** 图标种类 → 六大类（图标种类已按导入路径判定，故分组口径与其天然一致） */
+/** 图标种类 → 数据大类（图标种类已按导入路径判定，故分组口径与其天然一致） */
 const ICON_KIND_GROUP: Record<DataIconKind, DataGroupKey> = {
   station_params: 'station_params',
   station_metrics: 'station_metrics',
+  station_alarms: 'station_alarms',
   geo_point: 'geo_data',
   geo_sector: 'geo_data',
   excel: 'full_params',
@@ -192,6 +208,7 @@ export function DataPage() {
     geo_data: 'idle',
     station_params: 'idle',
     station_metrics: 'idle',
+    station_alarms: 'idle',
   })
 
   // 下载状态跟踪
@@ -343,13 +360,11 @@ export function DataPage() {
   const [stationBusy, setStationBusy] = useState('')
 
   // 网优助手基站参数/指标导入（独立端点，后台解析后刷新列表）
-  const handleStationUpload = async (e: React.ChangeEvent<HTMLInputElement>, dataType: 'station_params' | 'station_metrics') => {
+  const handleStationUpload = async (e: React.ChangeEvent<HTMLInputElement>, dataType: StationDatasetType) => {
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    const label = dataType === 'station_params'
-      ? t('data.stationParamsLabel')
-      : t('data.stationMetricsLabel')
+    const label = t(STATION_DATASET_LABEL_KEY[dataType])
     addLog('upload', t('data.stationUploadStart', { label, name: file.name }),
       'running', undefined, `upload:${file.name}`)
     setStationBusy(dataType)
@@ -1221,7 +1236,7 @@ export function DataPage() {
                 </div>
             </div>
 
-            {/* 网优助手数据集（基站参数/指标）：独立于数据导入权限，由网优助手功能权限控制 */}
+            {/* 网优助手数据集（基站参数/指标/告警）：独立于数据导入权限，由网优助手功能权限控制 */}
             {!permAssistant && (
               <p className="text-xs text-muted-foreground mt-2 bg-muted/40 px-2 py-1 rounded">
                 {t('data.noPermission', '无权限，请联系管理员')}
@@ -1256,6 +1271,23 @@ export function DataPage() {
                             description={t('data.stationMetricsDesc') || '中兴指标(月/天/小时/忙时)，含小区名与时间列'}
                             inline={true}
                             status={uploadStatus.station_metrics}
+                        />
+                    </div>
+                    <div className="w-24" />
+                </div>
+                {/* 网优助手：历史告警（中兴网管 fm-history 导出，zip 内单个 xlsx） */}
+                <div className="flex items-center gap-2">
+                    <div className="flex-1">
+                        <UploadArea
+                            title={t('data.stationAlarms') || '历史告警（网优助手）'}
+                            accept=".zip,.xlsx,.xls,.csv,.txt"
+                            onUpload={(e) => handleStationUpload(e, 'station_alarms')}
+                            loading={stationBusy === 'station_alarms'}
+                            multiple={true}
+                            icon={<DataIcon kind={UPLOAD_ICON_KIND.station_alarms} size={20} />}
+                            description={t('data.stationAlarmsDesc') || '中兴 fm-history 历史告警导出；zip 或 xlsx，按组隔离'}
+                            inline={true}
+                            status={uploadStatus.station_alarms}
                         />
                     </div>
                     <div className="w-24" />

@@ -9,6 +9,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from . import catalog
 from .query_plan import MAX_LIMIT, PlanError, QueryPlan
 from .semantic import field_catalog, metric_registry
 from app.services.data_group import user_group
@@ -48,30 +49,76 @@ def _time_expr(bucket: Optional[str]) -> str:
     return "date(m.metric_time)"
 
 
-def _metric_match(metric_id: Optional[str], keyword: str, params: _Params) -> str:
-    """指标匹配条件：优先 metric_id；历史行（metric_id 为空）回退按列名匹配。"""
+def _metric_match(metric_id: Optional[str], keyword: str, params: _Params,
+                  column_names: Optional[Sequence[str]] = None) -> str:
+    """指标匹配：metric_id 优先；历史行（metric_id 为空）用真实列名 IN 精确回退。"""
     if metric_id:
-        mid = params.add(metric_id)
-        pat = params.add(f"%{keyword}%")
-        return f"(m.metric_id = {mid} OR (m.metric_id IS NULL AND m.metric_name LIKE {pat}))"
+        parts = [f"m.metric_id = {params.add(metric_id)}"]
+        if column_names:
+            holders = ", ".join(params.add(name) for name in column_names)
+            parts.append(f"m.metric_name IN ({holders})")
+        else:
+            # 数据集没有列画像时退回包含匹配（兼容未带 metadata 的旧库）
+            parts.append(f"m.metric_name LIKE {params.add(f'%{keyword}%')}")
+        return "(" + " OR ".join(parts) + ")"
     return f"m.metric_name LIKE {params.add(f'%{keyword}%')}"
 
 
-def _agg_expr(agg: str, cond: str) -> str:
+def _agg_expr(agg: str, cond: str, scale: float = 1.0) -> str:
     value = f"CASE WHEN {cond} THEN m.metric_value END"
     if agg == "sum":
-        return f"SUM({value})"
-    if agg == "max":
-        return f"MAX({value})"
-    return f"AVG({value})"  # avg / 缺省
+        expr = f"SUM({value})"
+    elif agg == "max":
+        expr = f"MAX({value})"
+    else:
+        expr = f"AVG({value})"  # avg / 缺省
+    # 部分源文件的百分比列存 0~1（见注册表 value_scale），展示层统一换算为百分数
+    return f"({scale} * {expr})" if scale != 1.0 else expr
 
 
-def _resolve_metric(spec, available: Optional[Set[str]], params: _Params) -> Tuple[str, str, Dict[str, Any]]:
+def _components_usable(metric_id: Optional[str], available: Optional[Set[str]]) -> bool:
+    if not metric_id or (metric_registry.get(metric_id) or {}).get("aggregation") != "ratio":
+        return False
+    num, den = metric_registry.components(metric_id)
+    return bool(num and den) and (available is None or {num, den} <= available)
+
+
+def _pick_metric(keyword: str, candidates: List[str], available: Optional[Set[str]],
+                 network_type: Optional[str], respect_first: bool) -> Optional[str]:
+    """默认口径不可用且有唯一替代时自动切换；多候选时报错让模型消歧（不静默降级）。"""
+    if not candidates:
+        return None
+    first = candidates[0]
+    first_agg = (metric_registry.get(first) or {}).get("aggregation")
+    # 只有"比率口径且分子分母不可用"才需要换候选；次数/均值类沿用第一个候选
+    if (respect_first or available is None or first_agg != "ratio"
+            or _components_usable(first, available)):
+        return first
+    viable = [mid for mid in candidates if _components_usable(mid, available)]
+    if len(viable) == 1:
+        return viable[0]
+    if len(viable) > 1:
+        if network_type:
+            narrowed = [mid for mid in viable
+                        if network_type.upper() in {str(n).upper() for n in
+                                                    (metric_registry.get(mid) or {}).get("network_types") or []}]
+            if len(narrowed) == 1:
+                return narrowed[0]
+        raise PlanError(
+            f"口径「{keyword}」有多个可用候选：{'、'.join(viable)}，"
+            "请按数据目录用 metric_id 指定，或在 filters 里加 network_type=LTE/NR")
+    return first
+
+
+def _resolve_metric(spec, available: Optional[Set[str]], params: _Params,
+                    names_by_metric: Optional[Dict[str, List[str]]] = None,
+                    network_type: Optional[str] = None) -> Tuple[str, str, Dict[str, Any]]:
     """返回 (select 表达式, 展示标签, 元信息)。"""
     keyword = spec.keyword.strip()
-    candidates = metric_registry.resolve_query(keyword)
-    metric_id = candidates[0] if candidates else None
+    metric_id = _pick_metric(keyword, metric_registry.resolve_query(keyword, network_type),
+                             available, network_type, bool(spec.agg))
     definition = metric_registry.get(metric_id) if metric_id else None
+    names_by_metric = names_by_metric or {}
 
     requested_agg = (spec.agg or "").lower()
     agg = requested_agg or (definition or {}).get("aggregation") or "avg"
@@ -90,10 +137,10 @@ def _resolve_metric(spec, available: Optional[Set[str]], params: _Params) -> Tup
 
     if agg == "ratio":
         num, den = metric_registry.components(metric_id) if metric_id else (None, None)
-        usable = bool(num and den) and (available is None or {num, den} <= available)
+        usable = _components_usable(metric_id, available)
         if usable:
-            num_cond = _metric_match(num, num, params)
-            den_cond = _metric_match(den, den, params)
+            num_cond = _metric_match(num, num, params, names_by_metric.get(num, []))
+            den_cond = _metric_match(den, den, params, names_by_metric.get(den, []))
             # 分子分母是次数，相除得 0~1 的比率；percent 口径 ×100 输出工程习惯的百分数
             scale = 100.0 if (definition or {}).get("unit") == "percent" else 1.0
             expr = (f"({scale} * SUM(CASE WHEN {num_cond} THEN m.metric_value END)"
@@ -107,7 +154,11 @@ def _resolve_metric(spec, available: Optional[Set[str]], params: _Params) -> Tup
         meta["aggregation"] = "avg(degraded)"
         meta["degraded_reason"] = degraded
 
-    expr = _agg_expr(agg, _metric_match(metric_id, keyword, params))
+    expr = _agg_expr(agg, _metric_match(metric_id, keyword, params,
+                                        names_by_metric.get(metric_id, [])),
+                     100.0 if (definition or {}).get("value_scale") == "0~1" else 1.0)
+    if (definition or {}).get("value_scale"):
+        meta["value_scale"] = definition["value_scale"]
     if degraded:
         meta["degraded_reason"] = degraded
     return expr, label, meta
@@ -225,10 +276,17 @@ def compile_plan(plan: QueryPlan, user=None,
     metric_sql: List[str] = []
     metric_labels: List[str] = []
     metric_meta: List[Dict[str, Any]] = []
+    names_by_metric = catalog.fields_by_metric_id(user)
+    network_type = next(
+        (str(flt.value).upper() for flt in plan.filters
+         if flt.op == "=" and flt.value
+         and (resolved_flt := field_catalog.resolve_field(dataset, flt.field))
+         and resolved_flt["name"] == "network_type"), None)
     for spec in plan.metrics:
         if dataset != "metrics":
             raise PlanError("只有 dataset=metrics 才能做指标聚合分析")
-        expr, label, meta = _resolve_metric(spec, available_metric_ids, params)
+        expr, label, meta = _resolve_metric(spec, available_metric_ids, params,
+                                            names_by_metric, network_type)
         if meta.get("degraded_reason"):
             degraded.append(meta["degraded_reason"])
         metric_sql.append(expr)

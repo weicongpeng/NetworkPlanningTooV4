@@ -1,29 +1,37 @@
-"""基站参数/指标文件解析入库
+"""基站参数/指标/告警文件解析入库
 
 设计：
 - 参数文件（无时间列）→ station_param_rows 宽表：非维度列全部进 params_json
 - 指标文件（有时间列）→ station_metric_rows 长表：melt 成 小区×时间×指标
+- 告警文件（网管历史告警导出）→ station_alarm_rows：列映射见 alarm_ingest
 - 维度列（小区名/基站ID/小区ID/制式/时间）按关键词自动识别，识别失败显式报错
+- 单文件 zip（网管导出包）直接内存解包读取，不落盘
 """
+import io
 import json
 import math
 import shutil
 import uuid
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, BinaryIO, Dict, List, Optional, Tuple
 
 import pandas as pd
 from sqlalchemy import delete
 
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.models.database import StationParamRow, StationMetricRow, Workbook
+from app.models.database import StationAlarmRow, StationParamRow, StationMetricRow, Workbook
+from .alarm_ingest import ALARM_COLUMNS, build_alarm_rows, map_alarm_columns
 from .semantic import metric_registry, profile
 
 PARAM_TYPE = "station_params"
 METRIC_TYPE = "station_metrics"
+ALARM_TYPE = "station_alarms"
+DATASET_TYPES = (PARAM_TYPE, METRIC_TYPE, ALARM_TYPE)
 _BATCH = 1000
+_TABLE_SUFFIXES = (".xlsx", ".xls", ".csv", ".txt")
 
 # 维度列识别关键词（小写包含匹配）
 _CELL_NAME_KEYS = ["小区名", "小区名称", "sector name", "cell name", "小区中文名", "小区"]
@@ -102,14 +110,37 @@ def _clean(v: Any) -> Any:
     return s if s and s.lower() != "nan" else None
 
 
-def _read_table(path: Path) -> pd.DataFrame:
-    """读 Excel/CSV 为 DataFrame（Excel 取第一个 sheet）"""
+def _open_data_file(path: Path) -> Tuple[BinaryIO, str]:
+    """打开数据文件，返回 (文件对象, 后缀)。单文件 zip（网管导出包）在内存解包。"""
     suffix = path.suffix.lower()
-    if suffix == ".csv" or suffix == ".txt":
-        return pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8-sig",
-                           on_bad_lines="skip")
-    if suffix in (".xlsx", ".xls"):
-        return pd.read_excel(path, sheet_name=0, dtype=str)
+    if suffix != ".zip":
+        return open(path, "rb"), suffix
+    with zipfile.ZipFile(path) as archive:
+        members = [m for m in archive.infolist() if not m.is_dir()]
+    if len(members) != 1:
+        raise ValueError(f"zip 包内须只包含一个数据文件（当前 {len(members)} 个）")
+    inner_suffix = Path(members[0].filename).suffix.lower()
+    if inner_suffix not in _TABLE_SUFFIXES:
+        raise ValueError(f"zip 包内文件格式不支持：{inner_suffix}（仅支持 {'/'.join(_TABLE_SUFFIXES)}）")
+    with zipfile.ZipFile(path) as archive:
+        return io.BytesIO(archive.read(members[0])), inner_suffix
+
+
+def _read_table(path: Path) -> pd.DataFrame:
+    """读 Excel/CSV 为 DataFrame（Excel 取第一个 sheet）。"""
+    handle, suffix = _open_data_file(path)
+    try:
+        if suffix == ".csv" or suffix == ".txt":
+            return pd.read_csv(handle, dtype=str, keep_default_na=False, encoding="utf-8-sig",
+                               on_bad_lines="skip")
+        if suffix in (".xlsx", ".xls"):
+            try:
+                return pd.read_excel(handle, sheet_name=0, dtype=str, engine="calamine")
+            except Exception:
+                handle.seek(0)
+                return pd.read_excel(handle, sheet_name=0, dtype=str)
+    finally:
+        handle.close()
     raise ValueError(f"不支持的文件格式：{suffix}（仅支持 .xlsx/.xls/.csv/.txt）")
 
 
@@ -137,10 +168,12 @@ def _is_metric_col(col: str, series: pd.Series) -> bool:
 
 
 def ingest_file(file_path: str, original_name: str, user_id: int,
-                city: Optional[str] = None, operator: Optional[str] = None) -> Dict[str, Any]:
+                city: Optional[str] = None, operator: Optional[str] = None,
+                data_type: Optional[str] = None) -> Dict[str, Any]:
     """解析并入库。返回 workbook 摘要 dict。失败抛 ValueError（含中文原因）
 
     city/operator: 数据所属组（地市+运营商）归属快照，取自上传者。
+    data_type: 数据集类型；参数/指标不传时按有无时间列推断，告警必须显式指定。
     """
     path = Path(file_path)
     df = _read_table(path)
@@ -148,8 +181,12 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
     if df.empty:
         raise ValueError("文件内容为空")
 
-    col = _classify_columns(df)
-    data_type = METRIC_TYPE if col["time"] else PARAM_TYPE
+    if data_type == ALARM_TYPE:
+        wb_type = ALARM_TYPE
+    else:
+        col = _classify_columns(df)
+        wb_type = data_type if data_type in (PARAM_TYPE, METRIC_TYPE) else (
+            METRIC_TYPE if col["time"] else PARAM_TYPE)
 
     wb_id = str(uuid.uuid4())
     created = _now()
@@ -158,7 +195,7 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
 
     wb = Workbook(
         id=wb_id, user_id=user_id, city=city, operator=operator,
-        name=original_name, file_type=data_type,
+        name=original_name, file_type=wb_type,
         status="processing", size=path.stat().st_size if path.exists() else None,
         original_path=str(saved), created_at=created,
     )
@@ -168,19 +205,22 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
         db.commit()
 
     try:
-        dim_cols = [v for v in col.values() if v]
-        if data_type == PARAM_TYPE:
-            fields, count = _ingest_params(df, col, wb_id, user_id, created, city, operator)
-            meta = {"fields": fields, "rowCount": count,
-                    "columns": profile.profile_columns(df, fields, dim_cols)}
+        if wb_type == ALARM_TYPE:
+            meta = _ingest_alarms(df, wb_id, user_id, created, city, operator)
         else:
-            fields, count, gran, tmin, tmax = _ingest_metrics(
-                df, col, wb_id, user_id, created, original_name, city, operator)
-            meta = {"fields": fields, "rowCount": count, "granularity": gran,
-                    "timeRange": [tmin, tmax],
-                    "metricIds": sorted({mid for mid in
-                                         (metric_registry.resolve_column(c) for c in fields) if mid}),
-                    "columns": profile.profile_columns(df, fields, dim_cols)}
+            dim_cols = [v for v in col.values() if v]
+            if wb_type == PARAM_TYPE:
+                fields, count = _ingest_params(df, col, wb_id, user_id, created, city, operator)
+                meta = {"fields": fields, "rowCount": count,
+                        "columns": profile.profile_columns(df, fields, dim_cols)}
+            else:
+                fields, count, gran, tmin, tmax = _ingest_metrics(
+                    df, col, wb_id, user_id, created, original_name, city, operator)
+                meta = {"fields": fields, "rowCount": count, "granularity": gran,
+                        "timeRange": [tmin, tmax],
+                        "metricIds": sorted({mid for mid in
+                                             (metric_registry.resolve_column(c) for c in fields) if mid}),
+                        "columns": profile.profile_columns(df, fields, dim_cols)}
     except Exception:
         # 解析失败：清理半成品 Workbook，避免孤儿元数据
         delete_dataset(wb_id)
@@ -194,6 +234,22 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
         summary = _wb_summary(obj)
 
     return summary
+
+
+def _ingest_alarms(df: pd.DataFrame, wb_id: str, user_id: int, created: str,
+                   city: Optional[str] = None, operator: Optional[str] = None) -> Dict[str, Any]:
+    """网管历史告警 → station_alarm_rows；缺必填列显式报错并列出缺失项。"""
+    cols, missing = map_alarm_columns(list(df.columns))
+    if missing:
+        raise ValueError("告警文件缺少必要列：" + "、".join(
+            "/".join(ALARM_COLUMNS[f]) for f in missing))
+    rows, stats = build_alarm_rows(df, cols, wb_id=wb_id, user_id=user_id, created=created,
+                                   city=city, operator=operator)
+    if not rows:
+        raise ValueError("告警文件没有可解析的记录（告警对象名称与发生时间均须有值）")
+    for start in range(0, len(rows), _BATCH):
+        _bulk_insert(StationAlarmRow, rows[start:start + _BATCH])
+    return {"fields": list(df.columns), **stats}
 
 
 def _ingest_params(df: pd.DataFrame, col: Dict[str, Optional[str]],
@@ -297,13 +353,13 @@ def _wb_summary(wb: Workbook) -> Dict[str, Any]:
 
 
 def list_datasets(user=None) -> List[Dict[str, Any]]:
-    """列出基站参数/指标数据集（网优助手用），按（地市+运营商）组过滤。
+    """列出基站参数/指标/告警数据集（网优助手用），按（地市+运营商）组过滤。
 
     所有用户（含管理员）仅见同组数据集；组信息缺失用户不可见。
     """
     from app.services.data_group import group_sql_filter
     with SessionLocal() as db:
-        q = db.query(Workbook).filter(Workbook.file_type.in_([PARAM_TYPE, METRIC_TYPE]))
+        q = db.query(Workbook).filter(Workbook.file_type.in_(DATASET_TYPES))
         f = group_sql_filter(Workbook.city, Workbook.operator, user)
         if f is not None:
             q = q.filter(f)
@@ -320,10 +376,11 @@ def delete_dataset(workbook_id: str, user=None) -> bool:
         if f is not None:
             q = q.filter(f)
         wb = q.first()
-        if not wb or wb.file_type not in (PARAM_TYPE, METRIC_TYPE):
+        if not wb or wb.file_type not in DATASET_TYPES:
             return False
         db.execute(delete(StationParamRow).where(StationParamRow.workbook_id == workbook_id))
         db.execute(delete(StationMetricRow).where(StationMetricRow.workbook_id == workbook_id))
+        db.execute(delete(StationAlarmRow).where(StationAlarmRow.workbook_id == workbook_id))
         if wb.original_path:
             p = Path(wb.original_path)
             if p.exists():

@@ -100,7 +100,10 @@ cd frontend && npm run build:vite
 
 ## 8. 明确不做
 
-- 不让模型生成 SQL 文本；不做文档 RAG；不做"AI 洞察"式无出处长文；
+> 本节中"不做文档 RAG / 不做 AI 洞察"已由 `docs/plans/2026-12-01-assistant-agent-spec.md` supersede：
+> 新增受控知识库与证据链诊断报告；"不让模型生成 SQL 文本、不做无出处长文"仍然有效。
+
+- 不让模型生成 SQL 文本；不做文档 RAG（已 supersede）；不做"AI 洞察"式无出处长文（诊断结论已改为证据守卫）；
 - 不做用户自定义公式；不引预聚合表（除非性能基准证明必要）；
 - 不新建 profile 表（复用 `Workbook.metadata_json`）。
 

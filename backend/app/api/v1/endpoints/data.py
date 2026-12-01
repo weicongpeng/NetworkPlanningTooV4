@@ -891,7 +891,7 @@ async def list_data(
     page: int = 1, page_size: int = 50,
     current_user=Depends(get_current_user),
 ) -> Dict[str, Any]:
-    """获取数据列表（支持分页，按（地市+运营商）组隔离；含网优助手基站参数/指标）"""
+    """获取数据列表（支持分页，按（地市+运营商）组隔离；含网优助手基站参数/指标/告警）"""
     try:
         from app.services.assistant import ingest_service as _ingest
         assistant_items = _ingest.list_datasets(current_user)

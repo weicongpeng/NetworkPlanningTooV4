@@ -1,6 +1,6 @@
 """网优助手 API
 
-- POST   /assistant/datasets/upload  上传基站参数/指标文件（后台解析入库）
+- POST   /assistant/datasets/upload  上传基站参数/指标/告警文件（后台解析入库；支持单文件 zip）
 - GET    /assistant/datasets         数据集列表
 - DELETE /assistant/datasets/{id}    删除数据集（含行数据与文件）
 - POST   /assistant/chat             对话（function calling）
@@ -16,7 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.core.security import require_assistant
-from app.services.assistant import chat_service, ingest_service, llm_client, llm_config
+from app.services.assistant import chat_service, diagnosis, ingest_service, llm_client, llm_config
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -59,15 +59,17 @@ async def test_config(current_user=Depends(require_assistant)) -> Dict[str, Any]
 @router.post("/datasets/upload")
 async def upload_dataset(
     file: UploadFile = File(...),
-    data_type: str = Form(...),  # station_params / station_metrics
+    data_type: str = Form(...),  # station_params / station_metrics / station_alarms
     current_user=Depends(require_assistant),
 ):
-    if data_type not in (ingest_service.PARAM_TYPE, ingest_service.METRIC_TYPE):
-        raise HTTPException(status_code=400, detail="data_type 必须是 station_params 或 station_metrics")
+    if data_type not in ingest_service.DATASET_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail="data_type 必须是 " + " / ".join(ingest_service.DATASET_TYPES))
 
     suffix = Path(file.filename or "").suffix.lower()
-    if suffix not in (".xlsx", ".xls", ".csv", ".txt"):
-        raise HTTPException(status_code=400, detail="仅支持 .xlsx/.xls/.csv/.txt 文件")
+    if suffix not in (".xlsx", ".xls", ".csv", ".txt", ".zip"):
+        raise HTTPException(status_code=400, detail="仅支持 .xlsx/.xls/.csv/.txt/.zip 文件")
 
     # 落临时文件，后台线程解析
     tmp = Path(tempfile.mkdtemp(dir=str(settings.UPLOAD_DIR))) / f"raw{suffix}"
@@ -81,7 +83,7 @@ async def upload_dataset(
         try:
             result = await run_in_threadpool(
                 ingest_service.ingest_file, str(tmp), file.filename, uid,
-                current_user.city, current_user.operator)
+                current_user.city, current_user.operator, data_type)
             _UPLOAD_STATUS[poll_key] = {"status": "ready", "result": result}
         except Exception as e:
             logger.exception("assistant ingest failed")
@@ -118,6 +120,47 @@ async def delete_dataset(dataset_id: str, current_user=Depends(require_assistant
     if not ok:
         raise HTTPException(status_code=404, detail="数据集不存在或类型不匹配")
     return {"success": True}
+
+
+@router.post("/diagnose")
+async def diagnose(payload: Dict[str, Any], current_user=Depends(require_assistant)) -> Dict[str, Any]:
+    """生成小区诊断报告（确定性取数 + 规则评估；结论段按需调用大模型）。"""
+    cell_name = str(payload.get("cell_name") or "").strip()
+    if not cell_name:
+        raise HTTPException(status_code=400, detail="缺少小区名称")
+    try:
+        report = await run_in_threadpool(
+            diagnosis.service.build_report, cell_name, current_user,
+            payload.get("start"), payload.get("end"))
+    except Exception as e:
+        logger.exception("assistant diagnose failed")
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"success": bool(report.get("ok")), **report}
+
+
+@router.get("/reports")
+async def list_reports(cell_name: str | None = None,
+                       current_user=Depends(require_assistant)) -> Dict[str, Any]:
+    items = diagnosis.service.list_reports(current_user, cell_name)
+    return {"success": True, "data": items, "total": len(items)}
+
+
+@router.get("/reports/{report_id}")
+async def get_report(report_id: int, current_user=Depends(require_assistant)) -> Dict[str, Any]:
+    report = diagnosis.service.get_report(report_id, current_user)
+    if report is None:
+        raise HTTPException(status_code=404, detail="报告不存在或不属于当前数据组")
+    return {"success": True, **report}
+
+
+@router.get("/reports/{report_id}/markdown")
+async def report_markdown(report_id: int,
+                          current_user=Depends(require_assistant)) -> Dict[str, Any]:
+    report = diagnosis.service.get_report(report_id, current_user)
+    if report is None:
+        raise HTTPException(status_code=404, detail="报告不存在或不属于当前数据组")
+    return {"success": True,
+            "markdown": diagnosis.report_schema.to_markdown(report)}
 
 
 @router.post("/chat")

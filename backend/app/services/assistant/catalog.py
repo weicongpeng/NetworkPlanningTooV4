@@ -16,6 +16,7 @@ from app.models.database import (
 )
 from app.services.data_group import group_sql_filter
 
+from .alarm_query import alarm_coverage
 from .ingest_service import METRIC_TYPE, PARAM_TYPE
 from .semantic import field_catalog, metric_registry
 
@@ -27,15 +28,45 @@ def _group(model, user):
     return group_sql_filter(model.city, model.operator, user)
 
 
+def _visible_metric_workbooks(db, user=None):
+    q = db.query(Workbook).filter(Workbook.file_type == METRIC_TYPE)
+    f = _group(Workbook, user)
+    if f is not None:
+        q = q.filter(f)
+    return q.all()
+
+
+def fields_by_metric_id(user=None) -> Dict[str, List[str]]:
+    """从可见数据集的真实表头反推 metric_id -> 列名列表（覆盖历史无 metric_id 的行）。"""
+    out: Dict[str, List[str]] = {}
+    with SessionLocal() as db:
+        for wb in _visible_metric_workbooks(db, user):
+            try:
+                fields = json.loads(wb.metadata_json or "{}").get("fields") or []
+            except Exception:
+                continue
+            for field in fields:
+                mid = metric_registry.resolve_column(field)
+                if mid:
+                    out.setdefault(mid, []).append(field)
+    return {mid: sorted(set(names)) for mid, names in out.items()}
+
+
 def available_metric_ids(user=None) -> Set[str]:
-    """数据里真实存在的 metric_id 集合（用于比率分子分母可用性判断）。"""
+    """数据里可用的 metric_id：行上已盖章的 + 由真实表头解析出的（历史行无 ID 也能用）。"""
     with SessionLocal() as db:
         q = db.query(StationMetricRow.metric_id).filter(
             StationMetricRow.metric_id.isnot(None)).distinct()
         f = _group(StationMetricRow, user)
         if f is not None:
             q = q.filter(f)
-        return {row[0] for row in q.all() if row[0]}
+        ids = {row[0] for row in q.all() if row[0]}
+    return ids | set(fields_by_metric_id(user))
+
+
+def column_names_for_metric(metric_id: str, user=None) -> List[str]:
+    """某口径在可见数据集里的真实列名（编译期回退用）。"""
+    return fields_by_metric_id(user).get(metric_id, [])
 
 
 def _metric_scope(user) -> Dict[str, Any]:
@@ -131,6 +162,12 @@ def _param_scope(user) -> Dict[str, Any]:
             "param_keys": keys[:_MAX_PARAM_KEYS]}
 
 
+def _alarm_scope(user) -> Optional[Dict[str, Any]]:
+    """告警数据覆盖范围（只读数据集元数据）。无告警数据返回 None。"""
+    with SessionLocal() as db:
+        return alarm_coverage(db, user)
+
+
 def build_catalog(user=None) -> Dict[str, Any]:
     metrics = _metric_scope(user)
     ids = available_metric_ids(user)
@@ -141,12 +178,20 @@ def build_catalog(user=None) -> Dict[str, Any]:
         "metrics": metrics,
         "sectors": _sector_scope(user),
         "params": _param_scope(user),
+        "alarms": _alarm_scope(user),
         "fields": {ds: field_catalog.fields_of(ds) for ds in field_catalog.DATASETS},
     }
 
 
+_CATEGORY_LABELS = {
+    "access": "接入", "drop": "掉线", "handover": "切换", "coverage": "覆盖",
+    "uplink": "上行干扰", "capacity": "容量", "quality": "质量", "traffic": "流量",
+    "voice": "语音", "availability": "可用率", "other": "其他",
+}
+
+
 def render_prompt(cat: Dict[str, Any]) -> str:
-    """把目录压成提示词片段（控长度：字段 30 个、指标列名 40 个）。"""
+    """把目录压成短提示词（按类别计数 + 每类 3 个例子，完整清单按需调 catalog）。"""
     lines: List[str] = []
     sec = cat.get("sectors") or {}
     lines.append(
@@ -161,16 +206,30 @@ def render_prompt(cat: Dict[str, Any]) -> str:
 
     defs = met.get("definitions") or []
     if defs:
-        lines.append("【已定义口径】" + "；".join(
-            f"{d['name']}({d['metric_id']},{d['aggregation']})" for d in defs[:20]))
+        by_category: Dict[str, List[str]] = {}
+        for item in defs:
+            by_category.setdefault(item.get("category") or "other", []).append(item["name"])
+        summary = "；".join(
+            f"{_CATEGORY_LABELS.get(category, category)} {len(names)} 个：{'、'.join(names[:3])}"
+            for category, names in by_category.items())
+        lines.append(f"【口径目录】共 {len(defs)} 条，{summary}")
     names = met.get("column_names") or []
     if names:
-        lines.append("【指标列名】" + "、".join(names[:40]))
+        lines.append(f"【指标列名】共 {len(names)} 列，示例：{'、'.join(names[:10])}；"
+                     "完整清单与口径 ID 用 catalog 工具获取")
+    lines.append("【查询约束】聚合/趋势/TopN 必须走 analyze(QueryPlan)；口径冲突时先用 metric_id 消歧")
 
     par = cat.get("params") or {}
     if par.get("row_count"):
         lines.append(f"【无线参数】{par.get('row_count')} 行，"
                      f"参数项 {par.get('param_keys') or '无'}")
+
+    alm = cat.get("alarms")
+    if alm:
+        span = alm.get("time_range") or ["无", "无"]
+        lines.append(f"【历史告警】{alm.get('datasets')} 个数据集，{alm.get('row_count')} 条，"
+                     f"覆盖 {alm.get('cell_count')} 个小区，时间 {span[0]} ~ {span[1]}；"
+                     f"告警问题调 query_cell_alarms")
 
     fields = cat.get("fields") or {}
     for ds in ("metrics", "sectors"):

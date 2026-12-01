@@ -661,6 +661,94 @@ class StationMetricRow(Base):
     )
 
 
+class StationAlarmRow(Base):
+    """网优助手-历史告警（网管导出，一行一条告警）
+
+    小区身份：仅小区级告警（object_type=CELL）填 cell_name；站点/BBU/单板级告警 cell_name 为空，
+    查询时经 ne_id 与全量工参站点关联到小区（LTE 用 sites.managed_element_id，NR 用 sites.site_id）。
+    """
+    __tablename__ = "station_alarm_rows"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    workbook_id = Column(String(36), ForeignKey("workbooks.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    # 数据所属组（地市+运营商）归属快照；NULL=存量数据，仅管理员可见
+    city = Column(String(100), nullable=True)
+    operator = Column(String(50), nullable=True)
+    cell_name = Column(String(255), nullable=True)
+    # LTE / NR / NBIOT；平台与 BBU 公共告警为空
+    network_type = Column(String(10), nullable=True)
+    # 告警对象类型：CELL / RU / SDR / ITBBU / PHUB
+    object_type = Column(String(20), nullable=True)
+    object_name = Column(String(255), nullable=True)
+    # 网元 ID（eNBId / gNBId），站点级告警靠它关联工参站点
+    ne_id = Column(String(100), nullable=True)
+    ne_name = Column(String(255), nullable=True)
+    alarm_name = Column(String(255), nullable=False)
+    alarm_code = Column(String(64), nullable=True)
+    # 1=严重 2=主要 3=次要 4=警告；无法识别为空（原文在 extra_json.severity_raw）
+    severity = Column(Integer, nullable=True)
+    occur_time = Column(DateTime, nullable=False)
+    clear_time = Column(DateTime, nullable=True)
+    duration_min = Column(Integer, nullable=True)
+    fault_l1 = Column(String(100), nullable=True)
+    fault_l2 = Column(String(100), nullable=True)
+    # 根因分析结果 / 站点名称(局向) / 定位信息 / DN / 资源类型 等原文
+    extra_json = Column(Text, nullable=True)
+    created_at = Column(String(30), nullable=False)
+
+    __table_args__ = (
+        Index("idx_alarm_rows_cell", "city", "operator", "cell_name", "occur_time"),
+        Index("idx_alarm_rows_ne", "city", "operator", "ne_id", "occur_time"),
+    )
+
+
+class AssistantReport(Base):
+    """网优助手诊断报告（按地市+运营商组隔离，作为历史案例库）。"""
+    __tablename__ = "assistant_reports"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    username = Column(String(50), nullable=True)
+    city = Column(String(100), nullable=True, index=True)
+    operator = Column(String(50), nullable=True)
+    cell_name = Column(String(255), nullable=False, index=True)
+    network_type = Column(String(10), nullable=True)
+    window_start = Column(String(30), nullable=True)
+    window_end = Column(String(30), nullable=True)
+    report_json = Column(Text, nullable=False)
+    rule_ids_json = Column(Text, nullable=True)
+    model = Column(String(100), nullable=True)
+    created_at = Column(String(30), nullable=False)
+
+    __table_args__ = (
+        Index("idx_assistant_reports_group_cell", "city", "operator", "cell_name"),
+    )
+
+
+class AssistantCallLog(Base):
+    """网优助手调用日志（审计与评测集积累；按地市+运营商组隔离）。"""
+    __tablename__ = "assistant_call_logs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    username = Column(String(50), nullable=True)
+    city = Column(String(100), nullable=True, index=True)
+    operator = Column(String(50), nullable=True)
+    kind = Column(String(20), nullable=False)          # chat / diagnose
+    question = Column(Text, nullable=True)
+    tools_json = Column(Text, nullable=True)
+    report_id = Column(Integer, nullable=True)
+    model = Column(String(100), nullable=True)
+    elapsed_ms = Column(Integer, nullable=True)
+    error = Column(Text, nullable=True)
+    created_at = Column(String(30), nullable=False)
+
+    __table_args__ = (
+        Index("idx_assistant_call_logs_group", "city", "operator", "created_at"),
+    )
+
+
 def _utcnow_iso() -> str:
     """协作沟通模块统一时间格式（与业务表 String(30) 约定一致）。"""
     return datetime.now(timezone.utc).isoformat()

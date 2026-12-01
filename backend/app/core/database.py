@@ -95,7 +95,8 @@ def init_db():
         User, UserSession, Workbook, Site, Sector, GeoFile, Layer, UserSettings, TaskResult,
         TaskResultRow, TaskResultSourceGroup, DatasetRevision, SystemSetting,
         ImConversation, ImConversationMember, ImAttachment, ImMessage, ImMessageMention,
-        ImMessageHidden, ImGroupMeta,
+        ImMessageHidden, ImGroupMeta, StationParamRow, StationMetricRow, StationAlarmRow,
+        AssistantReport, AssistantCallLog,
     )  # noqa: F401
     Base.metadata.create_all(bind=engine)
 
@@ -249,7 +250,7 @@ def init_db():
         # 存量行保持 NULL = 仅管理员可见；新数据写入时由上传者/工参所属组盖章
         for table in (
             "workbooks", "sites", "sectors", "geo_files", "layers",
-            "station_param_rows", "station_metric_rows", "task_results",
+            "station_param_rows", "station_metric_rows", "station_alarm_rows", "task_results",
         ):
             table_cols = [row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()]
             if not table_cols:
@@ -367,7 +368,7 @@ def _migrate_legacy_data_groups():
         with engine.begin() as conn:
             for table in (
                 "workbooks", "sites", "sectors", "geo_files", "layers",
-                "station_param_rows", "station_metric_rows", "task_results",
+                "station_param_rows", "station_metric_rows", "station_alarm_rows", "task_results",
             ):
                 result = conn.exec_driver_sql(
                     f"UPDATE {table} SET city = ?, operator = ? WHERE city IS NULL",

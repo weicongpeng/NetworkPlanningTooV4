@@ -13,6 +13,7 @@
 - GDAL 栈由 pyogrio wheel 提供，收集逻辑见 hooks/hook-pyogrio.py
 """
 import os
+from PyInstaller.utils.hooks import collect_data_files
 
 DESKTOP_DIR = SPECPATH  # noqa: F821 - PyInstaller 注入的 spec 所在目录
 ROOT_DIR = os.path.dirname(DESKTOP_DIR)
@@ -27,6 +28,9 @@ datas = [
     (FRONTEND_DIST, "frontend/dist-renderer"),
     (TEMPLATE_DIR, "template"),
 ]
+# 网优助手的内置指标口径 / 知识库数据文件（PyInstaller 不会自动收集包内 json/md）
+datas += collect_data_files("app.services.assistant",
+                            includes=["*.json", "*.md", "**/*.json", "**/*.md"])
 
 # 版本文件（CI 在 PyInstaller 前生成；本地缺失时跳过）
 _VERSION_FILE = os.path.join(DESKTOP_DIR, "version.json")

@@ -123,7 +123,8 @@ def assistant_db(tmp_path, monkeypatch):
     from app.core.config import settings
     from app.models.database import Base
     from app.services.assistant import catalog as catalog_module
-    from app.services.assistant import ingest_service, query_service
+    from app.services.assistant import alarm_query, ingest_service, query_service
+    from app.services.assistant.diagnosis import service as diagnosis_service
     from app.services.assistant.semantic import metric_registry
 
     # 文件名必须是 data.db：助手只读执行器按 settings.DATA_DIR/"data.db" 打开
@@ -135,7 +136,7 @@ def assistant_db(tmp_path, monkeypatch):
 
     monkeypatch.setattr(db_module, "engine", engine)
     monkeypatch.setattr(db_module, "SessionLocal", factory)
-    for mod in (query_service, catalog_module, ingest_service):
+    for mod in (query_service, catalog_module, ingest_service, alarm_query, diagnosis_service):
         monkeypatch.setattr(mod, "SessionLocal", factory, raising=False)
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path, raising=False)
     monkeypatch.setattr(settings, "UPLOAD_DIR", tmp_path / "uploads", raising=False)
