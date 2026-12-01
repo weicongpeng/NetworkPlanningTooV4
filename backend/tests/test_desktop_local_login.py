@@ -761,6 +761,38 @@ def test_known_license_denial_blocks_offline_relogin(local_env):
     assert "禁用" in resp.json()["detail"]
 
 
+def test_admin_license_denial_blocks_offline_relogin(local_env):
+    """管理员被禁用授权后，不能凭本机镜像账号绕过已知的授权拒绝。"""
+    (local_env.settings.LICENSE_DIR / "license.nptlic").write_text(
+        local_env.make_license(), encoding="utf-8"
+    )
+    db = local_env.session_factory()
+    try:
+        db.add(User(
+            username="admin",
+            password_hash=auth_service.hash_password("pwd123"),
+            is_active=True,
+            is_admin=True,
+            desktop_run_mode="standalone",
+        ))
+        db.commit()
+    finally:
+        db.close()
+    local_env.cloud.save_state(license_error="该账号的单机授权已被禁用，请联系管理员")
+
+    def offline(*args, **kwargs):
+        raise local_env.cloud.CloudError(0, "无法连接授权服务器")
+
+    local_env.monkeypatch.setattr(local_env.cloud, "login", offline)
+    resp = local_env.client.post(
+        "/api/v1/desktop/login",
+        json={"username": "admin", "password": "pwd123", "mode": "standalone"},
+    )
+
+    assert resp.status_code == 403
+    assert "禁用" in resp.json()["detail"]
+
+
 def test_verify_pending_license_once_skips_offline_issued(local_env):
     """离线导入的许可无法在线续期：直接清除标记，不误报授权异常。"""
     (local_env.settings.LICENSE_DIR / "license.nptlic").write_text(

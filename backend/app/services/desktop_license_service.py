@@ -412,6 +412,7 @@ class DesktopLicenseService:
             return record
         self._bump_credential(record)
         record.status = "disabled"
+        record.review_note = "该授权已被管理员禁用，请联系管理员重新启用"
         record.disabled_at = _iso()
         record.updated_at = _iso()
         db.commit()

@@ -496,13 +496,21 @@ def _local_offline_login(db: Session, username: str, password: str, mode: str):
     而不是笼统的"无法连接服务器"。
 
     2026-10-09 调整：
-    - 管理员完全免授权：本机镜像管理员账号 + 密码即可离线登录，不要求本机许可；
+    - 管理员完全免授权：本机镜像管理员账号 + 密码即可离线登录，不要求本机许可
+      （已有明确授权拒绝时仍按拒绝处理）；
     - 普通用户完成过一次授权后，本机许可无论是共享还是单机模式都可用于离线登录
       （不再要求"必须单机许可"，否则共享模式转单机离线时会被拦下）。
     2026-10-17：共享模式同样适用——本机许可有效时，授权服务器 TLS 握手超时不应
     把用户挡在门外；共享模式离线进入后数据同步暂停，联网后由后台循环自动恢复。
     """
     from app.models.database import User as UserModel
+
+    # 服务器的终态授权拒绝（禁用/解绑/凭证轮换）对所有账号一视同仁：管理员免授权
+    # 只免审批与许可文件校验，不能覆盖已记录的拒绝。否则被禁用者仍能凭本机镜像
+    # 账号直接登录，只能等服务器探测迟到后再静默踢下线。
+    known_denial = str(cloud.load_state().get("license_error") or "").strip()
+    if known_denial and not re.fullmatch(r"HTTP\s?5\d{2}", known_denial):
+        return None, known_denial
 
     row = db.query(UserModel).filter(UserModel.username == username).first()
     local_admin = bool(row is not None and row.is_active and row.is_admin)
@@ -513,10 +521,6 @@ def _local_offline_login(db: Session, username: str, password: str, mode: str):
         row.desktop_run_mode = mode
         db.commit()
         return row, ""
-
-    known_denial = str(cloud.load_state().get("license_error") or "").strip()
-    if known_denial and not re.fullmatch(r"HTTP\s?5\d{2}", known_denial):
-        return None, known_denial
 
     info = license_service.desktop_license_info()
     if not info:

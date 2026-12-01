@@ -2449,7 +2449,7 @@
     "unbind": "解绑换机",
     "unbindConfirm": "确定解绑「{{name}}」的机器？解绑后原机器将无法续期，可在新机器重新激活。",
     "unbindSuccess": "已解绑，可在新机器重新激活",
-    "disableSuccess": "已禁用（该机器续期将失败）",
+    "disableSuccess": "已禁用：该账号桌面端将在下次授权校验时退出登录，重新启用后方可登录",
     "enableSuccess": "已恢复",
     "rejectSuccess": "已拒绝该申请",
     "actionFailed": "操作失败",

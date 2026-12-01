@@ -2442,7 +2442,7 @@
     "unbind": "Unbind",
     "unbindConfirm": "Unbind the machine for \"{{name}}\"? The old machine will stop renewing; activate again on the new one.",
     "unbindSuccess": "Unbound; activation is possible on a new machine",
-    "disableSuccess": "Disabled (renewal from that machine will fail)",
+    "disableSuccess": "Disabled: the desktop client will sign out at the next license check; re-enable it before logging in again",
     "enableSuccess": "Enabled",
     "rejectSuccess": "Request rejected",
     "actionFailed": "Action failed",
