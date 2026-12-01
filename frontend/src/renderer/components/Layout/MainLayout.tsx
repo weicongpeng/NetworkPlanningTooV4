@@ -99,6 +99,8 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
   // 用户手动收起的分组（即使子项被选中也不自动展开）；路由切换时清空
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set())
+  // 侧栏收起（隐藏标签）态：点击分组图标时弹出二级菜单浮层，不展开整个侧栏
+  const [navFlyout, setNavFlyout] = useState<{ group: string; top: number } | null>(null)
   const location = useLocation()
   const { user, isAuthenticated, logout } = useAuthStore()
   const desktopMode = useAuthStore((s) => s.desktopMode)
@@ -239,14 +241,40 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
     setCollapsedGroups(new Set())
   }, [location.pathname])
 
-  // 点击分组主菜单：折叠态→展开侧边栏并展开该组；展开态→切换子菜单展开/收起
-  const handleGroupClick = (group: NavGroup) => {
+  // 路由切换、侧栏展开时收起二级菜单浮层
+  useEffect(() => {
+    setNavFlyout(null)
+  }, [location.pathname, sidebarOpen])
+
+  // 点击浮层外或按 Esc 关闭浮层
+  useEffect(() => {
+    if (!navFlyout) return
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement).closest('[data-nav-flyout], [data-nav-group]')) {
+        setNavFlyout(null)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNavFlyout(null)
+    }
+    document.addEventListener('mousedown', onDocMouseDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onDocMouseDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [navFlyout])
+
+  // 点击分组主菜单：收起态→在图标旁弹出二级菜单（不展开侧栏）；展开态→切换子菜单展开/收起
+  const handleGroupClick = (group: NavGroup, button?: HTMLButtonElement) => {
     if (!sidebarOpen) {
-      setSidebarOpen(true)
-      setExpandedGroups(prev => { const n = new Set(prev); n.add(group.name); return n })
-      setCollapsedGroups(prev => { const n = new Set(prev); n.delete(group.name); return n })
+      setNavFlyout(prev => {
+        if (prev?.group === group.name) return null
+        return { group: group.name, top: button?.getBoundingClientRect().top ?? 0 }
+      })
       return
     }
+    setNavFlyout(null)
     const expanded = isGroupExpanded(group)
     const nextCollapsed = new Set(collapsedGroups)
     const nextExpanded = new Set(expandedGroups)
@@ -445,8 +473,9 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
                   <div key={item.name}>
                     {/* 分组标题 */}
                     <button
-                      onClick={() => handleGroupClick(item)}
+                      onClick={(e) => handleGroupClick(item, e.currentTarget)}
                       title={!sidebarOpen ? item.name : undefined}
+                      data-nav-group
                       className="flex items-center h-[42px] w-full rounded-lg transition-colors"
                       style={{
                         paddingLeft: '6px',
@@ -749,6 +778,53 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
           </div>
 
         </aside>
+
+        {/* 收起态分组二级菜单：贴在图标右侧弹出，点击子项直接跳转，侧栏保持收起 */}
+        {!sidebarOpen && navFlyout && (() => {
+          const group = navigation.find(
+            (item): item is NavGroup => item.type === 'group' && item.name === navFlyout.group
+          )
+          if (!group) return null
+          return (
+            <div
+              data-nav-flyout
+              role="menu"
+              onClick={(e) => e.stopPropagation()}
+              className="fixed z-[3000] min-w-[180px] rounded-lg border border-border bg-card py-1 shadow-lg"
+              style={{
+                left: SIDEBAR_COLLAPSED_WIDTH,
+                top: navFlyout.top,
+                maxHeight: '70vh',
+                overflowY: 'auto',
+              }}
+            >
+              <div className="px-3 py-1.5 text-xs text-muted-foreground whitespace-nowrap">
+                {group.name}
+              </div>
+              {group.children.map(child => {
+                const isChildActive = location.pathname === child.href
+                return (
+                  <Link
+                    key={child.name}
+                    to={child.href}
+                    role="menuitem"
+                    onClick={() => setNavFlyout(null)}
+                    onMouseEnter={() => prefetchPage(child.href)}
+                    className={`flex items-center h-[38px] mx-1 px-3 rounded-md text-sm whitespace-nowrap transition-colors ${
+                      isChildActive ? '' : 'hover:bg-muted'
+                    }`}
+                    style={isChildActive ? {
+                      backgroundColor: 'hsl(var(--primary))',
+                      color: 'hsl(var(--primary-foreground))',
+                    } : undefined}
+                  >
+                    {child.name}
+                  </Link>
+                )
+              })}
+            </div>
+          )
+        })()}
       </div>
 
       {/* 应用下载悬浮图标（仅网页端：桌面端入口已迁到自绘标题栏 WindowTitleBar）：
