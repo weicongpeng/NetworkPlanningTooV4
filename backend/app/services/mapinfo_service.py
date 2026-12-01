@@ -2159,40 +2159,26 @@ def get_layer_data(data_id: str, layer_id: str, data_dir: Path) -> Optional[Dict
             print(f"[MapInfo] 补写 gz 缓存失败: {e}")
         return disk_cache
 
-    # 4. 缓存未命中，解析文件
+    # 4. 缓存未命中，解析文件。
+    # 源文件 mtime 必须在解析【前】采样：大图层 parse+convert 可达数十秒，期间图层保存
+    # （删除要素后 Ctrl+S）会改写源文件并清缓存；若解析后再取 mtime，解析出的旧内容会
+    # 冒用新 mtime 写入缓存 → 删掉的要素随缓存"复活"且 mtime 校验永远通过。
+    # 解析期间 mtime 变化 → 丢弃旧结果重试一次；仍变化则按本次采样 mtime 入缓存
+    # （与最终 mtime 不等，下次请求自动重解析，不会污染）。
     result = None
-    _t_parse = time.time()
+    parsed_mtime = None
+    for _attempt in range(2):
+        parsed_mtime = _source_mtime(source_path)
+        result = _parse_layer_source(data_dir, layer_id, target_layer_info, source_path, cache_key)
+        if result is None or parsed_mtime is None or _source_mtime(source_path) == parsed_mtime:
+            break
+        print(f"[MapInfo] 解析期间源文件已改写，丢弃旧结果重新解析: {cache_key}")
 
-    if target_layer_info and source_path:
-        try:
-            layer = MapInfoParser.parse_file(source_path)
-            layer.id = layer_id
-            result = _convert_to_geojson(layer)
-            print(f"[MapInfo] 图层 {cache_key} parse+convert 耗时 {time.time()-_t_parse:.1f}s")
-        except Exception as e:
-            print(f"[MapInfo] 解析源文件失败 {source_path}: {e}")
-
-    # 5. 回退：遍历目录（已知图层名时按名过滤，避免命中同目录的其它图层）
-    if result is None:
-        print(f"[MapInfo] 未在 layers.json 中找到图层 {layer_id}，尝试遍历目录")
-        want_name = (target_layer_info or {}).get('name')
-        for file_path in [f for f in data_dir.rglob('*')
-                          if f.is_file() and f.suffix.lower() in LAYER_SOURCE_EXTS]:
-            if want_name and file_path.stem != want_name:
-                continue
-            try:
-                layer = MapInfoParser.parse_file(file_path)
-                result = _convert_to_geojson(layer)
-                break
-            except Exception as e:
-                print(f"[MapInfo] 解析失败 {file_path}: {e}")
-                continue
-
-    # 6. 写入缓存（内存 + 落盘）
-    if result is not None and source_path:
+    # 6. 写入缓存（内存 + 落盘），时间戳一律用解析前采样的 mtime
+    if result is not None and source_path and parsed_mtime is not None:
         try:
             _layer_cache[cache_key] = result
-            _layer_cache_mtime[cache_key] = source_path.stat().st_mtime
+            _layer_cache_mtime[cache_key] = parsed_mtime
 
             # 落盘缓存：后续请求直接读文件，避免重复 parse+convert
             try:
@@ -2210,13 +2196,69 @@ def get_layer_data(data_id: str, layer_id: str, data_dir: Path) -> Optional[Dict
                 except Exception as e:
                     print(f"[MapInfo] 写 gz 缓存失败: {e}")
                 with open(cache_dir / f"{layer_id}.mtime", 'w', encoding='utf-8') as f:
-                    f.write(str(source_path.stat().st_mtime))
+                    f.write(str(parsed_mtime))
             except Exception as e:
                 print(f"[MapInfo] 写落盘缓存失败: {e}")
         except Exception:
             pass
 
     return result
+
+
+def _source_mtime(source_path: Optional[Path]) -> Optional[float]:
+    """源文件 mtime；路径为空或已不存在（数据集被删）返回 None。"""
+    if not source_path:
+        return None
+    try:
+        return source_path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def _parse_layer_source(data_dir: Path, layer_id: str, target_layer_info: Optional[Dict],
+                        source_path: Optional[Path], cache_key: str) -> Optional[Dict]:
+    """解析图层源文件为 GeoJSON：先按 layers.json 记录的源文件，失败再遍历目录回退。"""
+    _t_parse = time.time()
+
+    if target_layer_info and source_path:
+        try:
+            layer = MapInfoParser.parse_file(source_path)
+            layer.id = layer_id
+            result = _convert_to_geojson(layer)
+            print(f"[MapInfo] 图层 {cache_key} parse+convert 耗时 {time.time()-_t_parse:.1f}s")
+            return result
+        except Exception as e:
+            print(f"[MapInfo] 解析源文件失败 {source_path}: {e}")
+
+    # 回退：遍历目录（已知图层名时按名过滤，避免命中同目录的其它图层）
+    print(f"[MapInfo] 未在 layers.json 中找到图层 {layer_id}，尝试遍历目录")
+    want_name = (target_layer_info or {}).get('name')
+    for file_path in [f for f in data_dir.rglob('*')
+                      if f.is_file() and f.suffix.lower() in LAYER_SOURCE_EXTS]:
+        if want_name and file_path.stem != want_name:
+            continue
+        try:
+            layer = MapInfoParser.parse_file(file_path)
+            return _convert_to_geojson(layer)
+        except Exception as e:
+            print(f"[MapInfo] 解析失败 {file_path}: {e}")
+            continue
+    return None
+
+
+def _resolve_layer_source_path(data_dir: Path, layer_id: str) -> Optional[Path]:
+    """按 layers.json 解析图层源文件路径（记录路径跨端不可达时回退本机同名文件）；找不到返回 None。"""
+    layers_file = data_dir / "layers.json"
+    if not layers_file.exists():
+        return None
+    try:
+        with open(layers_file, 'r', encoding='utf-8') as f:
+            for layer in json.load(f):
+                if layer.get('id') == layer_id:
+                    return resolve_layer_source_path(data_dir, layer)
+    except Exception:
+        pass
+    return None
 
 
 def get_layer_data_gz_bytes(data_id: str, layer_id: str, data_dir: Path) -> Optional[bytes]:
@@ -2229,18 +2271,7 @@ def get_layer_data_gz_bytes(data_id: str, layer_id: str, data_dir: Path) -> Opti
         预压缩的 gzip 字节；数据不存在或 gz 生成失败时返回 None。
     """
     # 解析源文件路径（与 get_layer_data 逻辑一致，用于 mtime 校验）
-    source_path = None
-    layers_file = data_dir / "layers.json"
-    if layers_file.exists():
-        try:
-            import json as _json
-            with open(layers_file, 'r', encoding='utf-8') as f:
-                for layer in _json.load(f):
-                    if layer.get('id') == layer_id:
-                        source_path = resolve_layer_source_path(data_dir, layer)
-                        break
-        except Exception:
-            pass
+    source_path = _resolve_layer_source_path(data_dir, layer_id)
 
     cache_dir = layer_cache_dir(data_dir)
     gz_path = cache_dir / f"{layer_id}.geojson.gz"
@@ -2318,18 +2349,15 @@ def layer_cache_dir(data_dir: Path) -> Path:
 def layer_version_etag(data_dir: Path, layer_id: str) -> Optional[str]:
     """图层版本指纹 ETag（"<layer_id>-<源文件 mtime>"，与保存接口返回的 version 同构）。
 
-    以缓存目录中的 .mtime 标记为基准；标记不存在（尚未生成缓存）时返回 None，
+    直接取源文件 mtime，而不是缓存目录里的 .mtime 标记：标记在保存后可能因文件占用
+    残留（Windows 并发读句柄），若以标记为准，浏览器带着旧 ETag 请求会被判 304，
+    一直复用删改前的旧内容。源文件解析不到（数据集已删）时返回 None，
     调用方应视为"无版本信息"（前端据此回退整层保存）。
     """
     if layer_id is None:
         return None
-    try:
-        mtime_file = layer_cache_dir(data_dir) / f"{layer_id}.mtime"
-        if mtime_file.exists():
-            return f'"{layer_id}-{mtime_file.read_text().strip()}"'
-    except Exception:
-        pass
-    return None
+    mtime = _source_mtime(_resolve_layer_source_path(data_dir, layer_id))
+    return f'"{layer_id}-{mtime}"' if mtime is not None else None
 
 
 def _transform_layer_coordinates(features: List[MapInfoFeature]) -> None:

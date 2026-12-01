@@ -58,6 +58,7 @@ import { CapturePointPanel } from '../CapturePointPanel'
 import { CesiumLabelOverlay } from './CesiumLabelOverlay'
 import { createCameraMoveProbe } from './cesiumCameraProbe'
 import { useLayerEditStore } from '../../../store/layerEditStore'
+import { useFeatureSelectionStore } from '../../../store/featureSelectionStore'
 import { useMapDataCacheStore } from '../../../store/mapDataCacheStore'
 import {
   amapTileUrl,
@@ -1598,7 +1599,11 @@ export const CesiumMap = forwardRef<OnlineMapRef, CesiumMapProps>((props, ref) =
             selectionIdsRef.current = ids.size > 0 ? ids : null
             syncAll()
           },
-          onSelectionChange: (count) => setSelectedCount(count),
+          onSelectionChange: (count, properties) => {
+            setSelectedCount(count)
+            // 顶部工具栏「∑」与 2D 共用同一选区快照
+            useFeatureSelectionStore.getState().setFeatures(count > 0 ? properties : [])
+          },
           onTip: (tip) => setSelectionTip(tip),
           t: (key, opts) => t(key, opts) as string,
         }, selectionOverlayRef.current)
@@ -2343,6 +2348,10 @@ export const CesiumMap = forwardRef<OnlineMapRef, CesiumMapProps>((props, ref) =
         editSessionRef.current?.clearSelection()
         selectionRef.current?.clearShape()
       },
+      // 3D 编辑会话只渲染单部件几何（点/线/面），多部件要素不出图：要素合并/拆分仅 2D 提供，
+      // 与同菜单的"节点合并"口径一致
+      mergeSelectedFeatures: () => ({ ok: false, reason: 'unsupported3d' }),
+      splitSelectedFeatures: () => ({ ok: false, reason: 'unsupported3d' }),
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready])

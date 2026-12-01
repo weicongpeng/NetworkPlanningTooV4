@@ -1059,9 +1059,9 @@ async def get_layer_data(data_id: str, layer_id: str, request: Request, response
         from fastapi.concurrency import run_in_threadpool
         gz_bytes = await run_in_threadpool(get_layer_data_gz_bytes, data_id, layer_id, data_dir)
         if gz_bytes is not None:
-            # 🔧 重算 etag：首次请求在 get_layer_data_gz_bytes 内生成了 .mtime 文件
-            if etag is None:
-                etag = layer_version_etag(data_dir, layer_id)
+            # 🔧 重算 etag：get_layer_data_gz_bytes 内可能刚重建缓存并写入新的 .mtime，
+            # 入口处算出的旧值与本次返回内容不对应（前端会把它当基底指纹发起增量保存）
+            etag = layer_version_etag(data_dir, layer_id)
             gz_response = Response(
                 content=gz_bytes,
                 media_type="application/json",

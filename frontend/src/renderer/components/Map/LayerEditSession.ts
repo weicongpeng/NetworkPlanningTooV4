@@ -16,7 +16,7 @@
  */
 import L from 'leaflet'
 import i18n from '../../i18n'
-import { useLayerEditStore, type CopiedFeature } from '../../store/layerEditStore'
+import { useLayerEditStore, type CopiedFeature, type FeatureMergeResult, type FeatureSplitResult } from '../../store/layerEditStore'
 import { useMapStore } from '../../store/mapStore'
 import type { DrawTool } from '@shared/types'
 import { resolvePointShape } from './MapInfoLayer'
@@ -788,6 +788,11 @@ export class LayerEditSession {
       // 拖动不选中：在图形上按住拖动（位移超阈值）后浏览器仍补发 click，
       // 该手势视为拖动，不选中要素（选中只由"点击"触发）
       if (this.isDragGesture(e)) return
+      // Shift+点击：加入/移出多选集合（"要素合并/拆分"的选区，与圈选共用），不动单选把手
+      if (editId && e.originalEvent?.shiftKey) {
+        this.toggleShapeSelected(editId)
+        return
+      }
       this.select(editId, realLeaf)
     })
     // 按住左键拖动整体移位（编辑态 + "选择"工具激活 + 非绘制 + 非手形工具）。
@@ -1764,6 +1769,66 @@ export class LayerEditSession {
   clearShapeSelection() {
     this.shapeSelectedIds.clear()
     this.clearShapeSelectLayer()
+  }
+
+  /** 多选集合变化回调（OnlineMap 据此同步底部提示条的计数/删除按钮） */
+  onShapeSelectionChange: ((items: CopiedFeature[]) => void) | null = null
+
+  /** 多选集合中的要素（按工作集顺序） */
+  private shapeSelectedFeatures(): any[] {
+    if (!this.layerId) return []
+    const ws = useLayerEditStore.getState().getWorkspace(this.layerId)
+    if (!ws) return []
+    return (ws.features as any[]).filter((f: any) => this.shapeSelectedIds.has(f.properties?._editId))
+  }
+
+  /** Shift+点击切换某要素的多选成员资格，并重画高亮、通知外部计数。 */
+  private toggleShapeSelected(editId: string) {
+    if (this.shapeSelectedIds.has(editId)) this.shapeSelectedIds.delete(editId)
+    else this.shapeSelectedIds.add(editId)
+    const hits = this.shapeSelectedFeatures()
+    this.showShapeSelectionHighlight(hits)
+    this.onShapeSelectionChange?.(hits.map((f: any) => ({ geometry: f.geometry, properties: f.properties || {} })))
+  }
+
+  /**
+   * "要素合并/拆分"的选区：多选集合（圈选 / Shift+点击）∪ 当前单选要素，按工作集顺序。
+   * 单选要素计入是为了"点选一个 + Shift 点选另一个"这类混用选法也能凑齐 2 个。
+   */
+  getSelectedEditIds(): string[] {
+    if (!this.layerId) return []
+    const ws = useLayerEditStore.getState().getWorkspace(this.layerId)
+    if (!ws) return []
+    const ids = new Set(this.shapeSelectedIds)
+    if (this.selectedEditId) ids.add(this.selectedEditId)
+    return (ws.features as any[])
+      .map((f: any) => f.properties?._editId as string)
+      .filter((id: string) => !!id && ids.has(id))
+  }
+
+  /** 要素合并：选中要素拼成一个多部件要素。成功后清空选区与单选。 */
+  mergeSelectedFeatures(): FeatureMergeResult | null {
+    if (!this.layerId) return null
+    const r = useLayerEditStore.getState().mergeFeatures(this.layerId, this.getSelectedEditIds())
+    if (r.ok) this.afterMergeSplit()
+    return r
+  }
+
+  /** 要素拆分（合并的逆操作）：选中多部件要素按部件拆回独立要素。 */
+  splitSelectedFeatures(): FeatureSplitResult | null {
+    if (!this.layerId) return null
+    const r = useLayerEditStore.getState().splitFeatures(this.layerId, this.getSelectedEditIds())
+    if (r.ok) this.afterMergeSplit()
+    return r
+  }
+
+  /** 合并/拆分成功后的会话收尾：保留要素的 _editId 可能不在原选区，整体清空选中态。 */
+  private afterMergeSplit() {
+    this.deselect()
+    this.clearShapeSelection()
+    this.onShapeSelectionChange?.([])
+    // store 写入已触发一次 rebuild；此处再建一次保证选中样式/把手/高亮全部清除
+    this.rebuild()
   }
 
   /** 仅移除圈选高亮图层（保留选中集合）——showShapeSelectionHighlight 重画前用。 */

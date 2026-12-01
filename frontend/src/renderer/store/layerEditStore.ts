@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { DrawGeometryType, DrawTool } from '@shared/types'
+import { mergeGeometries, splitGeometry, type MergeFailReason } from '../components/Map/featureMergeGeometry'
 
 /** 装饰图层固定标识（无后端文件，数据持久化在 mapStore/localStorage） */
 export const DECORATION_LAYER_ID = 'decoration-layer'
@@ -105,6 +106,25 @@ export interface CopiedFeature {
   sourceLayerName?: string
 }
 
+/** 要素合并失败原因（UI 层翻译；unsupported3d 由 3D 地图句柄返回，3D 编辑会话不渲染多部件几何） */
+export type FeatureMergeFail = 'noWorkspace' | 'unsupported3d' | MergeFailReason
+export interface FeatureMergeResult {
+  ok: boolean
+  /** 合并的要素个数（成功时） */
+  merged?: number
+  reason?: FeatureMergeFail
+}
+
+/** 要素拆分失败原因（UI 层翻译） */
+export type FeatureSplitFail = 'noWorkspace' | 'unsupported3d' | 'noSelection' | 'notMultipart'
+export interface FeatureSplitResult {
+  ok: boolean
+  /** 被拆分的要素个数 / 拆出的部件总数（成功时） */
+  split?: number
+  parts?: number
+  reason?: FeatureSplitFail
+}
+
 interface LayerEditState {
   editableLayerId: string | null
   drawTool: DrawTool
@@ -177,6 +197,18 @@ interface LayerEditState {
   deleteFeature: (layerId: string, editId: string) => void
   /** 批量删除：一次写入、一份历史快照（边界选择批量删除用，避免逐个删除 O(N²) 重建）。返回实际删除数 */
   deleteFeatures: (layerId: string, editIds: string[]) => number
+  /**
+   * 要素合并：把选中的同类（线/面）要素拼成一个多部件要素（部件坐标原样保留）。
+   * 以工作集中最靠前的选中要素为保留要素（沿用其 _editId/属性/样式/行号，仅几何替换），
+   * 其余要素移除——增量保存即 1 条 upsert + N-1 条 delete。一次操作压一条历史。
+   */
+  mergeFeatures: (layerId: string, editIds: string[]) => FeatureMergeResult
+  /**
+   * 要素拆分（合并的逆操作）：把选中的多部件要素按部件拆回独立要素。
+   * 第一个部件留在原要素（保留行号与 _editId），其余部件追加为新要素并继承属性。
+   * 一次操作压一条历史；任一要素可拆即生效，非多部件的要素原样跳过。
+   */
+  splitFeatures: (layerId: string, editIds: string[]) => FeatureSplitResult
   updateFeatureGeometry: (layerId: string, editId: string, geometry: EditFeature['geometry']) => void
   /** 写入单个要素的风格（properties._editStyle，与 MapInfo 自带 _style 区分），仅编辑态要素可用 */
   updateFeatureStyle: (layerId: string, editId: string, style: Record<string, any>) => void
@@ -582,6 +614,92 @@ export const useLayerEditStore = create<LayerEditState>((set, get) => ({
       }
     })
     return removed
+  },
+
+  mergeFeatures: (layerId, editIds) => {
+    const ws = get().workspaces[layerId]
+    if (!ws) return { ok: false, reason: 'noWorkspace' }
+    const idSet = new Set(editIds)
+    // 按工作集顺序取选中要素：最靠前者为保留要素（行号稳定，增量保存不乱序）
+    const picked = ws.features.filter((f) => idSet.has(f.properties?._editId))
+    if (picked.length < 2) return { ok: false, reason: 'tooFew' }
+    const res = mergeGeometries(picked.map((f) => f.geometry))
+    if (!res.ok) return res
+    const keepId = picked[0].properties._editId as string
+    const dropIds = new Set(picked.slice(1).map((f) => f.properties?._editId))
+    // 圆/椭圆元数据只对单部件面成立，合并为多部件后失效（坐标已含在部件里）
+    const keepProps: Record<string, any> = { ...picked[0].properties }
+    delete keepProps._shape
+    delete keepProps._ellipse
+    const features = ws.features
+      .filter((f) => !dropIds.has(f.properties?._editId))
+      .map((f) => (f.properties?._editId === keepId
+        ? { ...f, properties: keepProps, geometry: res.geometry }
+        : f))
+    set({
+      workspaces: {
+        ...get().workspaces,
+        [layerId]: {
+          ...ws,
+          features,
+          dirty: true,
+          changeCount: ws.changeCount + picked.length,
+          history: pushHistory(ws),
+          changedIds: markChanged(ws, keepId),
+        },
+      },
+    })
+    return { ok: true, merged: picked.length }
+  },
+
+  splitFeatures: (layerId, editIds) => {
+    const ws = get().workspaces[layerId]
+    if (!ws) return { ok: false, reason: 'noWorkspace' }
+    const idSet = new Set(editIds)
+    const plans = ws.features
+      .filter((f) => idSet.has(f.properties?._editId))
+      .map((f) => ({ feature: f, parts: splitGeometry(f.geometry) }))
+      .filter((p): p is { feature: EditFeature; parts: Array<{ type: string; coordinates: any }> } => !!p.parts)
+    if (plans.length === 0) {
+      return { ok: false, reason: idSet.size === 0 ? 'noSelection' : 'notMultipart' }
+    }
+    const partsById = new Map(plans.map((p) => [p.feature.properties._editId as string, p.parts]))
+    const addedRows: Record<string, null> = {}
+    const addedChanges: Record<string, true> = {}
+    const changedIds = { ...ws.changedIds }
+    let totalParts = 0
+    const features = ws.features.flatMap((f) => {
+      const editId = f.properties?._editId as string
+      const parts = partsById.get(editId)
+      if (!parts) return [f]
+      totalParts += parts.length
+      changedIds[editId] = true
+      // 首部件留原要素（保行号），其余部件继承属性后作为新要素追加
+      return parts.map((geometry, i) => {
+        if (i === 0) return { ...f, geometry }
+        const newId = genEditId()
+        addedRows[newId] = null
+        addedChanges[newId] = true
+        const props: Record<string, any> = { ...f.properties }
+        delete props._editId
+        return { type: 'Feature' as const, properties: { ...props, _editId: newId }, geometry }
+      })
+    })
+    set({
+      workspaces: {
+        ...get().workspaces,
+        [layerId]: {
+          ...ws,
+          features,
+          dirty: true,
+          changeCount: ws.changeCount + totalParts,
+          history: pushHistory(ws),
+          baseRows: { ...ws.baseRows, ...addedRows },
+          changedIds: { ...changedIds, ...addedChanges },
+        },
+      },
+    })
+    return { ok: true, split: plans.length, parts: totalParts }
   },
 
   updateFeatureGeometry: (layerId, editId, geometry) =>

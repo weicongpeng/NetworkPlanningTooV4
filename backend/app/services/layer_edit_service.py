@@ -580,12 +580,19 @@ def _upsert_layer_metadata(layer_id: str, name: str, file_path: str,
 
 
 def _remove_disk_cache(data_dir: Path, layer_id: str) -> None:
+    """删除该图层的落盘缓存文件（.geojson/.gz/.mtime）。
+
+    单个文件删除失败（Windows 下并发读句柄占用）只记日志不抛：源文件已改写成功，
+    残留缓存的 mtime 与新源文件不等，读取时会被判定失效并重建，不能让保存报失败。
+    """
     cache_dir = layer_cache_dir(data_dir)
     for pat in (f"{layer_id}.geojson", f"{layer_id}.geojson.gz",
                 f"{layer_id}.geojson.gz.tmp", f"{layer_id}.mtime"):
         p = cache_dir / pat
-        if p.exists():
+        try:
             p.unlink(missing_ok=True)
+        except OSError as e:
+            print(f"[LayerEdit] 删除图层缓存失败（读取时按 mtime 自动失效）{p}: {e}")
 
 
 def _resolve_layer_target(data_id: str, layer_id: str) -> tuple:

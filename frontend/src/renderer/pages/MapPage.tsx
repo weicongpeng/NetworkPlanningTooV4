@@ -11,7 +11,7 @@
  */
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Loader2, Search, X, MapPin, AlertTriangle, Database, Trash2, MousePointer2, Circle as CircleIcon, Pentagon, Hand, Map as MapIcon, Satellite, Globe, Square, Check, Settings, Move, Shrink, FilePlus2, Save, Download, Hexagon, Spline, Palette, PenLine, Undo2, BoxSelect, ClipboardPaste, Magnet, Combine, Filter, ChevronRight, ChevronsRight, Table2 } from 'lucide-react'
+import { Loader2, Search, X, MapPin, AlertTriangle, Database, Trash2, MousePointer2, Circle as CircleIcon, Pentagon, Hand, Map as MapIcon, Satellite, Globe, Square, Check, Settings, Move, Shrink, FilePlus2, Save, Download, Hexagon, Spline, Palette, PenLine, Undo2, BoxSelect, ClipboardPaste, Magnet, Combine, Merge, Split, Filter, ChevronRight, ChevronsRight, Table2 } from 'lucide-react'
 import { OnlineMap, OnlineMapRef, CustomLayerOption } from '../components/Map/OnlineMap'
 import {
   MAP_SOURCE_OPTIONS,
@@ -32,11 +32,13 @@ import { useDataStore, DATA_REFRESH_EVENT, triggerDataRefresh } from '../store/d
 import { useMapStore } from '../store/mapStore'
 import type { LayerCategory } from '../store/mapStore'
 import { useMapDataCacheStore } from '../store/mapDataCacheStore'
+import { useFeatureSelectionStore } from '../store/featureSelectionStore'
 import { useLayerEditStore, selectDirtyLayerIds, buildSavePlan } from '../store/layerEditStore'
-import type { EditFeature } from '../store/layerEditStore'
+import type { EditFeature, FeatureMergeFail, FeatureSplitFail } from '../store/layerEditStore'
 import NewLayerDialog from '../components/Map/NewLayerDialog'
 import AttributeJoinDialog from '../components/Map/AttributeJoinDialog'
 import BufferDialog from '../components/Map/BufferDialog'
+import FeatureSumDialog from '../components/Map/FeatureSumDialog'
 import SaveLayersDialog, { type DirtyLayerItem } from '../components/Map/SaveLayersDialog'
 import MapExportDialog from '../components/Map/MapExportDialog'
 import UpdateTableDialog from '../components/Map/UpdateTableDialog'
@@ -172,7 +174,7 @@ function layerFileFormat(sourceFile?: string): string {
 /* 全屏按钮不在此列：已迁到地图内右上角的悬浮图标（见地图内容区域） */
 const TOOLBAR_ITEM_IDS = [
   'save', 'export', 'new', 'table', 'undo', 'capture', 'paste', 'measure',
-  'drag', 'select', 'marquee', 'draw', 'style', 'nodesnap', 'nodemerge',
+  'drag', 'select', 'marquee', 'sum', 'draw', 'style', 'nodesnap', 'nodemerge',
   'maptype',
 ] as const
 type ToolbarItemId = (typeof TOOLBAR_ITEM_IDS)[number]
@@ -243,8 +245,8 @@ interface ToolbarMoreEntry {
   disabled?: boolean
   /** 直接执行的动作；带 submenu 的复合按钮改用子项列表 */
   onSelect?: () => void
-  /** 复合按钮（新建/圈选/绘制）的下拉项 */
-  submenu?: Array<{ icon: ReactNode; label: string; onSelect: () => void }>
+  /** 复合按钮（新建/圈选/绘制/合并拆分）的下拉项 */
+  submenu?: Array<{ icon: ReactNode; label: string; title?: string; active?: boolean; onSelect: () => void }>
 }
 
 /**
@@ -1033,15 +1035,19 @@ export function MapPage() {
   const [joinDialogOpen, setJoinDialogOpen] = useState(false)
   const [updateTableDialogOpen, setUpdateTableDialogOpen] = useState(false)
   const [bufferDialogOpen, setBufferDialogOpen] = useState(false)
+  const [sumDialogOpen, setSumDialogOpen] = useState(false)
+  /** 打开弹窗时冻结选区快照，避免弹窗期间选区变化导致结果跳动 */
+  const [sumFeatures, setSumFeatures] = useState<Array<Record<string, any>>>([])
   const [saveDialogOpen, setSaveDialogOpen] = useState(false)
   const [exportDialogOpen, setExportDialogOpen] = useState(false)
   const [styleModalTab, setStyleModalTab] = useState<DrawGeometryType | null>(null)
-  // 工具栏下拉菜单：'new' 新建 / 'draw' 绘制 / 'table' 表 / null 关闭
-  const [openMenu, setOpenMenu] = useState<'new' | 'draw' | 'table' | null>(null)
+  // 工具栏下拉菜单：'new' 新建 / 'draw' 绘制 / 'table' 表 / 'merge' 合并拆分 / null 关闭
+  const [openMenu, setOpenMenu] = useState<'new' | 'draw' | 'table' | 'merge' | null>(null)
   const [savingLayers, setSavingLayers] = useState(false)
   const newMenuRef = useRef<HTMLDivElement>(null)
   const drawMenuRef = useRef<HTMLDivElement>(null)
   const tableMenuRef = useRef<HTMLDivElement>(null)
+  const mergeMenuRef = useRef<HTMLDivElement>(null)
 
   // ===== 工具栏个性化：右键菜单设置标签显隐、拖动调整按钮顺序（按用户持久化） =====
   const [toolbarPrefs, setToolbarPrefs] = useState<ToolbarPrefs>(loadToolbarPrefs)
@@ -1161,6 +1167,16 @@ export function MapPage() {
   const inspectFeature = useLayerEditStore((s) => s.inspectFeature)
   const editWorkspaces = useLayerEditStore((s) => s.workspaces)
   const clipboardItems = useLayerEditStore((s) => s.clipboard)
+  // 工具栏「∑」高亮：与地图选区共用同一 store（只读布尔，选区数量变化不触发本页重渲染）
+  const hasSelectedFeatures = useFeatureSelectionStore((s) => s.features.length > 0)
+
+  // 求和：打开弹窗时取一份选区快照
+  const handleSumFeatures = useCallback(() => {
+    const features = useFeatureSelectionStore.getState().features
+    if (features.length === 0) return
+    setSumFeatures([...features])
+    setSumDialogOpen(true)
+  }, [])
   // 装饰图层不参与后端保存（自动落 localStorage），从"未保存图层"列表中排除：
   // 避免 Ctrl+S 弹窗/保存角标出现一个点保存无效果的条目
   const dirtyLayerIds = selectDirtyLayerIds(editWorkspaces).filter(id => id !== 'decoration-layer')
@@ -1199,7 +1215,8 @@ export function MapPage() {
       if (
         !newMenuRef.current?.contains(t) &&
         !drawMenuRef.current?.contains(t) &&
-        !tableMenuRef.current?.contains(t)
+        !tableMenuRef.current?.contains(t) &&
+        !mergeMenuRef.current?.contains(t)
       ) {
         setOpenMenu(null)
       }
@@ -1312,6 +1329,47 @@ export function MapPage() {
     setSelectionMode('none')
     setMapDragTool(false)
   }, [t])
+
+  // 合并/拆分失败原因 → 提示文案（成功提示由地图底部提示条给出）
+  const mergeSplitFailText = useCallback((reason: FeatureMergeFail | FeatureSplitFail): string => {
+    switch (reason) {
+      case 'unsupported3d':
+        return t('map.featureMerge3dUnsupported') || '3D 地图暂不支持要素合并/拆分，请切换到 2D 地图后操作'
+      case 'tooFew':
+      case 'noSelection':
+        return t('map.featureMergeTooFew') || '请先使用选择（Shift+点击可多选）或圈选工具选中图层中2个以上要素后再执行'
+      case 'mixedKinds':
+        return t('map.featureMergeMixedKinds') || '只能合并同一类型的要素（线与线、面与面），请重新选择'
+      case 'pointsUnsupported':
+        return t('map.featureMergePointsUnsupported') || '点要素暂不支持合并（TAB/SHP 格式无法保存多点要素）'
+      case 'notMultipart':
+        return t('map.featureSplitNotMultipart') || '选中的要素不是多部件要素（非合并得到或导入的多线/多面），无需拆分'
+      case 'unsupportedGeometry':
+        return t('map.featureMergeUnsupportedGeometry') || '选中的要素含不支持的几何类型或空几何，无法合并'
+      default:
+        return t('map.featureMergeNeedEditable') || '请先在图层控制面板打开一个图层的"编辑"开关，再使用要素合并/拆分'
+    }
+  }, [t])
+
+  // 要素合并：选中的同类要素（选择 Shift+点击 / 圈选）拼成一个多部件要素，部件坐标原样保留
+  const handleMergeFeatures = useCallback(() => {
+    if (!useLayerEditStore.getState().editableLayerId) {
+      alert(mergeSplitFailText('noWorkspace'))
+      return
+    }
+    const r = onlineMapRef.current?.mergeSelectedFeatures?.()
+    if (r && !r.ok) alert(mergeSplitFailText(r.reason ?? 'noWorkspace'))
+  }, [mergeSplitFailText])
+
+  // 要素拆分：合并的逆操作，选中的多部件要素按部件拆回独立要素
+  const handleSplitFeatures = useCallback(() => {
+    if (!useLayerEditStore.getState().editableLayerId) {
+      alert(mergeSplitFailText('noWorkspace'))
+      return
+    }
+    const r = onlineMapRef.current?.splitSelectedFeatures?.()
+    if (r && !r.ok) alert(mergeSplitFailText(r.reason ?? 'noWorkspace'))
+  }, [mergeSplitFailText])
 
   // 保存勾选的未保存图层
   // 把勾选图层的工作集保存落盘（返回 {name, ok, error}[]；成功图层清脏）
@@ -3134,6 +3192,23 @@ export function MapPage() {
       </div>
     ),
 
+    /* 求和：选中图层要素后高亮，点击弹窗展示点/线/面统计结果 */
+    sum: (
+      <button
+        className={`px-2 py-1.5 text-xs rounded transition-colors flex items-center gap-1 ${
+          hasSelectedFeatures
+            ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+            : 'text-muted-foreground/40 cursor-not-allowed'
+        }`}
+        disabled={!hasSelectedFeatures}
+        onClick={handleSumFeatures}
+        title={t('map.sumToolHint') || '求和：统计当前选中的点/线/面图层要素（需先选中要素）'}
+      >
+        <span className="text-base leading-none">∑</span>
+        <span className="toolbar-label">{t('map.sumTool') || '求和'}</span>
+      </button>
+    ),
+
     /* 新建图层菜单 */
     new: (
       <div className="relative" ref={newMenuRef}>
@@ -3277,22 +3352,58 @@ export function MapPage() {
       </button>
     ),
 
-    /* 节点合并：拖框把可编辑边框对齐到不可编辑参考图形边框（节点少补多删） */
+    /* 合并拆分下拉：节点合并（拖框对齐边框）/ 要素合并（选中要素拼成多部件整体）/ 拆分（逆操作） */
     nodemerge: (
-      <button
-        className={`px-2 py-1.5 text-xs rounded transition-colors flex items-center gap-1 ${
-          nodeMergeMode
-            ? 'bg-primary text-primary-foreground hover:bg-primary/90'
-            : 'text-foreground hover:bg-muted hover:text-primary'
-        }`}
-        onClick={handleToggleNodeMerge}
-        title={nodeMergeMode
-          ? (t('map.nodeMergeOnHint') || '节点合并已开启（点击关闭）：左键拖框选择相邻边框')
-          : (t('map.nodeMergeHint') || '节点合并：开启编辑图层后，拖框把可编辑边框吸附对齐到参考图层边框')}
-      >
-        <Combine size={14} />
-        <span className="toolbar-label">{t('map.nodeMerge') || '节点合并'}</span>
-      </button>
+      <div className="relative" ref={mergeMenuRef}>
+        <button
+          className={`px-2 py-1.5 text-xs rounded transition-colors flex items-center gap-1 ${
+            openMenu === 'merge' || nodeMergeMode
+              ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+              : 'text-foreground hover:bg-muted hover:text-primary'
+          }`}
+          onClick={() => setOpenMenu(openMenu === 'merge' ? null : 'merge')}
+          title={t('map.mergeSplitHint') || '节点合并 / 要素合并 / 拆分（需先打开图层"编辑"开关）'}
+        >
+          <Combine size={14} />
+          {/* 节点合并激活时标签切换为"节点合并"（与绘制按钮按激活工具改标签同口径） */}
+          <span className="toolbar-label">{nodeMergeMode ? (t('map.nodeMerge') || '节点合并') : (t('map.mergeSplit') || '合并拆分')}</span>
+          <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="ml-0.5 opacity-60">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </button>
+        {openMenu === 'merge' && (
+          <div className="absolute top-full left-0 mt-1 z-[3000] bg-card border border-border rounded-lg shadow-lg w-32 overflow-hidden">
+            <button
+              onClick={() => { setOpenMenu(null); handleToggleNodeMerge() }}
+              className={`w-full text-left px-2 py-1.5 text-xs transition-colors flex items-center gap-1.5 ${
+                nodeMergeMode ? 'bg-primary/10 text-primary' : 'text-foreground hover:bg-muted hover:text-primary'
+              }`}
+              title={nodeMergeMode
+                ? (t('map.nodeMergeOnHint') || '节点合并已开启（点击关闭）：左键拖框选择相邻边框')
+                : (t('map.nodeMergeHint') || '节点合并：开启编辑图层后，拖框把可编辑边框吸附对齐到参考图层边框')}
+            >
+              <Combine size={12} />
+              {t('map.nodeMerge') || '节点合并'}
+            </button>
+            <button
+              onClick={() => { setOpenMenu(null); handleMergeFeatures() }}
+              className="w-full text-left px-2 py-1.5 text-xs text-foreground hover:bg-muted hover:text-primary transition-colors flex items-center gap-1.5"
+              title={t('map.featureMergeHint') || '先使用选择或圈选工具选中图层中2个以上要素后执行合并'}
+            >
+              <Merge size={12} />
+              {t('map.featureMerge') || '要素合并'}
+            </button>
+            <button
+              onClick={() => { setOpenMenu(null); handleSplitFeatures() }}
+              className="w-full text-left px-2 py-1.5 text-xs text-foreground hover:bg-muted hover:text-primary transition-colors flex items-center gap-1.5"
+              title={t('map.featureSplitHint') || '先使用选择或圈选工具选中多部件要素（合并得到或导入的多线/多面）后执行拆分'}
+            >
+              <Split size={12} />
+              {t('map.featureSplit') || '拆分'}
+            </button>
+          </div>
+        )}
+      </div>
     ),
 
     /* 粘贴按钮：把圈选复制的要素粘贴到当前编辑图层（目标图层需勾选可见） */
@@ -3421,6 +3532,13 @@ export function MapPage() {
         { icon: <Table2 size={12} />, label: t('map.updateTable') || '更新表', onSelect: () => setUpdateTableDialogOpen(true) },
       ],
     },
+    sum: {
+      icon: <span className="text-sm leading-none">∑</span>,
+      label: t('map.sumTool') || '求和',
+      title: t('map.sumToolHint') || '求和：统计当前选中的点/线/面图层要素（需先选中要素）',
+      disabled: !hasSelectedFeatures,
+      onSelect: handleSumFeatures,
+    },
     undo: {
       icon: <Undo2 size={14} />,
       label: t('map.undo') || '撤销',
@@ -3494,9 +3612,32 @@ export function MapPage() {
     },
     nodemerge: {
       icon: <Combine size={14} />,
-      label: t('map.nodeMerge') || '节点合并',
+      label: nodeMergeMode ? (t('map.nodeMerge') || '节点合并') : (t('map.mergeSplit') || '合并拆分'),
       active: nodeMergeMode,
-      onSelect: handleToggleNodeMerge,
+      title: t('map.mergeSplitHint') || '节点合并 / 要素合并 / 拆分（需先打开图层"编辑"开关）',
+      submenu: [
+        {
+          icon: <Combine size={12} />,
+          label: t('map.nodeMerge') || '节点合并',
+          title: nodeMergeMode
+            ? (t('map.nodeMergeOnHint') || '节点合并已开启（点击关闭）：左键拖框选择相邻边框')
+            : (t('map.nodeMergeHint') || '节点合并：开启编辑图层后，拖框把可编辑边框吸附对齐到参考图层边框'),
+          active: nodeMergeMode,
+          onSelect: handleToggleNodeMerge,
+        },
+        {
+          icon: <Merge size={12} />,
+          label: t('map.featureMerge') || '要素合并',
+          title: t('map.featureMergeHint') || '先使用选择或圈选工具选中图层中2个以上要素后执行合并',
+          onSelect: handleMergeFeatures,
+        },
+        {
+          icon: <Split size={12} />,
+          label: t('map.featureSplit') || '拆分',
+          title: t('map.featureSplitHint') || '先使用选择或圈选工具选中多部件要素（合并得到或导入的多线/多面）后执行拆分',
+          onSelect: handleSplitFeatures,
+        },
+      ],
     },
     maptype: {
       icon: mapSourceIcon[mapSource],
@@ -3795,12 +3936,15 @@ export function MapPage() {
                       {entry.submenu && submenuOpen && entry.submenu.map((sub) => (
                         <button
                           key={sub.label}
+                          title={sub.title}
                           onClick={() => {
                             sub.onSelect()
                             setToolbarMoreOpen(false)
                             setToolbarMoreSubmenu(null)
                           }}
-                          className="w-full text-left pl-8 pr-3 py-1.5 text-xs flex items-center gap-2 text-foreground hover:bg-muted hover:text-primary transition-colors"
+                          className={`w-full text-left pl-8 pr-3 py-1.5 text-xs flex items-center gap-2 transition-colors ${
+                            sub.active ? 'bg-primary/10 text-primary' : 'text-foreground hover:bg-muted hover:text-primary'
+                          }`}
                         >
                           {sub.icon}
                           <span className="truncate">{sub.label}</span>
@@ -4049,6 +4193,13 @@ export function MapPage() {
           onSaved={handleBufferSaved}
         />
       )}
+
+      {/* 求和弹窗：点/线/面/混合选中要素的长度、面积、节点数等统计（2D/3D 共用） */}
+      <FeatureSumDialog
+        open={sumDialogOpen}
+        features={sumFeatures}
+        onClose={() => setSumDialogOpen(false)}
+      />
 
       {/* 保存图层弹窗（Ctrl+S）：列出未保存编辑的图层供勾选 */}
       {viewMode === 'online' && (
