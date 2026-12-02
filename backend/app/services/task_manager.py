@@ -3790,6 +3790,14 @@ class TaskManager:
                         pass
             finally:
                 db.close()
+            # 桌面端共享模式：任务完成即触发上行，不等 sync_loop 的 1 分钟兜底轮询。
+            # schedule_sync 内部有 NPT_DESKTOP + is_shared 守卫，服务器部署调用无副作用。
+            if safe_result is not None:
+                try:
+                    from app.services import desktop_sync_service as sync
+                    sync.schedule_sync(0)
+                except Exception:  # noqa: BLE001
+                    pass  # 旁路同步，绝不能影响任务落库
         except Exception as e:
             logger.error(f"[TaskManager] 保存任务结果到 SQLite 失败: {e}")
 
