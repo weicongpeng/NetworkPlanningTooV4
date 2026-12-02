@@ -729,6 +729,7 @@
     "stationParseFailed": "{{label}}解析失败：{{error}}",
     "stationImported": "{{label}}导入成功：{{name}}",
     "stationUploadFailed": "{{label}}上传失败：{{error}}",
+    "stationPollFailed": "轮询上传状态失败",
     "searchFiles": "搜索文件",
     "noMatchingFiles": "没有匹配的文件"
   },

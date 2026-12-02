@@ -164,6 +164,27 @@ export function groupDataItems(items: DataItem[]): Map<DataGroupKey, DataItem[]>
   return groups
 }
 
+const STATION_POLL_FAILED = 'data.stationPollFailed'
+
+/** 等待网优助手上传解析结束；unknown 视为失败，避免批量导入卡住。 */
+async function waitStationUpload(pollKey: string): Promise<{ status: string; error?: string }> {
+  let status = ''
+  let pollFailures = 0
+  while (status !== 'ready' && status !== 'error' && status !== 'unknown') {
+    try {
+      const st: any = await assistantApi.uploadStatus(pollKey)
+      pollFailures = 0
+      if (st.status === 'ready' || st.status === 'error' || st.status === 'unknown') return st
+      status = st.status
+    } catch {
+      pollFailures += 1
+      if (pollFailures >= 3) return { status: 'error', error: STATION_POLL_FAILED }
+    }
+    await new Promise(resolve => setTimeout(resolve, 1500))
+  }
+  return { status }
+}
+
 export function DataPage() {
   const { t } = useTranslation()
   // 细粒度权限：管理员自动拥有全部权限
@@ -359,48 +380,52 @@ export function DataPage() {
 
   const [stationBusy, setStationBusy] = useState('')
 
-  // 网优助手基站参数/指标导入（独立端点，后台解析后刷新列表）
+  // 网优助手基站参数/指标/告警导入（独立端点，后台解析后刷新列表）
   const handleStationUpload = async (e: React.ChangeEvent<HTMLInputElement>, dataType: StationDatasetType) => {
-    const file = e.target.files?.[0]
+    const files = Array.from(e.target.files || [])
     e.target.value = ''
-    if (!file) return
+    if (!files.length) return
     const label = t(STATION_DATASET_LABEL_KEY[dataType])
-    addLog('upload', t('data.stationUploadStart', { label, name: file.name }),
-      'running', undefined, `upload:${file.name}`)
+    const fileNames = files.map(f => f.name).join(', ')
+    addLog('upload', t('data.stationUploadStart', { label, name: fileNames }),
+      'running', undefined, `upload:${dataType}:${fileNames}`)
     setStationBusy(dataType)
     setUploadStatus(prev => ({ ...prev, [dataType]: 'idle' }))
-    try {
-      const res: any = await assistantApi.uploadDataset(file, dataType)
-      const pollKey = res.pollKey || file.name
-      const timer = setInterval(async () => {
-        const st: any = await assistantApi.uploadStatus(pollKey)
-        if (st.status === 'ready' || st.status === 'error') {
-          clearInterval(timer)
-          setStationBusy('')
-          if (st.status === 'error') {
-            setUploadStatus(prev => ({ ...prev, [dataType]: 'error' }))
-            const failure = t('data.stationParseFailed', { label, error: st.error })
-            addLog('upload', failure, 'error', undefined, `upload:${file.name}`)
-            alert(failure)
-          } else {
-            setUploadStatus(prev => ({ ...prev, [dataType]: 'success' }))
-            setTimeout(() => setUploadStatus(prev => ({ ...prev, [dataType]: 'idle' })), 3000)
-            addLog('upload', t('data.stationImported', { label, name: file.name }),
-              'success', undefined, `upload:${file.name}`)
-          }
-          await indexedDBService.delete('data_list_cache')
-          fetchList(1, 50, true)
-          triggerDataRefresh()
+    let allSuccess = true
+    const failures: string[] = []
+    for (const [index, file] of files.entries()) {
+      const opKey = `upload:${dataType}:${index}:${file.name}`
+      try {
+        const res: any = await assistantApi.uploadDataset(file, dataType)
+        const st = await waitStationUpload(res.pollKey || file.name)
+        if (st.status === 'ready') {
+          addLog('upload', t('data.stationImported', { label, name: file.name }), 'success', undefined, opKey)
+        } else {
+          allSuccess = false
+          const rawError = st.error || st.status
+          const error = rawError === STATION_POLL_FAILED ? t(rawError) : rawError
+          const failure = t('data.stationParseFailed', { label, error: `${file.name}: ${error}` })
+          failures.push(failure)
+          addLog('upload', failure, 'error', undefined, opKey)
         }
-      }, 1500)
-    } catch (err: any) {
-      setStationBusy('')
-      setUploadStatus(prev => ({ ...prev, [dataType]: 'error' }))
-      const detail = err?.response?.data?.detail || err.message
-      const failure = t('data.stationUploadFailed', { label, error: detail })
-      addLog('upload', failure, 'error', undefined, `upload:${file.name}`)
-      alert(failure)
+      } catch (err: any) {
+        allSuccess = false
+        const detail = err?.response?.data?.detail || err.message
+        const failure = t('data.stationUploadFailed', { label, error: `${file.name}: ${detail}` })
+        failures.push(failure)
+        addLog('upload', failure, 'error', undefined, opKey)
+      }
     }
+    setStationBusy('')
+    setUploadStatus(prev => ({ ...prev, [dataType]: allSuccess ? 'success' : 'error' }))
+    if (allSuccess) {
+      setTimeout(() => setUploadStatus(prev => ({ ...prev, [dataType]: 'idle' })), 3000)
+    } else {
+      alert(failures.join('\n'))
+    }
+    await indexedDBService.delete('data_list_cache')
+    fetchList(1, 50, true)
+    triggerDataRefresh()
   }
 
   const handleDownloadTemplate = async (templateType: 'full_params' | 'target_cells' | 'geo_data') => {
@@ -1251,6 +1276,7 @@ export function DataPage() {
                             accept=".xlsx,.xls,.csv,.txt"
                             onUpload={(e) => handleStationUpload(e, 'station_params')}
                             loading={stationBusy === 'station_params'}
+                            multiple={true}
                             icon={<DataIcon kind={UPLOAD_ICON_KIND.station_params} size={20} />}
                             description={t('data.stationParamsDesc') || '网管小区无线参数，供网优助手对话查询'}
                             inline={true}
@@ -1267,6 +1293,7 @@ export function DataPage() {
                             accept=".xlsx,.xls,.csv,.txt"
                             onUpload={(e) => handleStationUpload(e, 'station_metrics')}
                             loading={stationBusy === 'station_metrics'}
+                            multiple={true}
                             icon={<DataIcon kind={UPLOAD_ICON_KIND.station_metrics} size={20} />}
                             description={t('data.stationMetricsDesc') || '中兴指标(月/天/小时/忙时)，含小区名与时间列'}
                             inline={true}

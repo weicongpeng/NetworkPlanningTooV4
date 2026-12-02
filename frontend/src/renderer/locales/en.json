@@ -800,6 +800,7 @@
     "stationParseFailed": "Failed to parse {{label}}: {{error}}",
     "stationImported": "{{label}} imported: {{name}}",
     "stationUploadFailed": "{{label}} upload failed: {{error}}",
+    "stationPollFailed": "Failed to poll upload status",
     "searchFiles": "Search files",
     "noMatchingFiles": "No matching files"
   },
