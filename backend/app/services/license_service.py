@@ -303,19 +303,33 @@ class LicenseService:
         return True, f"授权文件已导入，有效期至 {payload.get('expire_date', '')}"
 
     def _mirror_desktop_license_expiry(self, expire_date: Optional[str]) -> None:
-        """桌面模式：把授权到期日镜像到所有本地用户。
+        """桌面模式：把授权文件到期日兜底写入「没有服务器下发期限」的本地账号。
 
         前端门禁（licenseStore.setFromUser）基于 user.license_expiry：
         null 会被视为"无限期已授权"，因此未激活/无效时必须写入一个过去日期。
         失败不影响授权本身（授权校验始终以签名文件为准）。
+
+        **只补缺、不覆盖**：`license_expiry_source == "server"` 的行是「用户管理」
+        下发的真实期限（登录/心跳镜像而来），授权文件只是本机快照 —— 管理员事后在
+        网页端把期限改短时文件不会跟着变，用它覆盖会让桌面端拿到更宽的日期，表现
+        为「网页端提示已过期、桌面端照常能用」。
         """
         try:
+            from sqlalchemy import or_
             from app.models.database import User
 
             value = datetime.strptime(expire_date, "%Y-%m-%d") if expire_date else None
             db = self._get_db()
             try:
-                db.query(User).update({User.license_expiry: value})
+                db.query(User).filter(
+                    or_(
+                        User.license_expiry_source.is_(None),
+                        User.license_expiry_source != "server",
+                    )
+                ).update(
+                    {User.license_expiry: value, User.license_expiry_source: "license_file"},
+                    synchronize_session=False,
+                )
                 db.commit()
             finally:
                 db.close()
@@ -383,7 +397,11 @@ class LicenseService:
         }
 
     def sync_desktop_admin_expiry(self) -> None:
-        """桌面模式启动时调用：让所有本地用户的 license_expiry 与授权文件保持一致。"""
+        """桌面模式启动时调用：用授权文件给「没有服务器期限」的本地账号兜底。
+
+        不能覆盖 `license_expiry_source == "server"` 的账号：那是「用户管理」下发的
+        真实期限，每次启动都用文件日期覆写会让管理员改短的期限在桌面端失效。
+        """
         if not settings.NPT_DESKTOP:
             return
         expiry = self.desktop_expiry_datetime()
@@ -492,18 +510,34 @@ class LicenseService:
             return {}, f"许可证验证失败: {str(e)}"
 
     def _check_time_anomaly(self) -> tuple[bool, str]:
+        """检测时间回拨：一次时钟校正自愈，短时间内连续回拨才锁定。
+
+        旧实现把任何回退都当恶意并永久锁定，NTP / 时区 / 双系统 RTC 把时间
+        校正回来后用户再也无法登录。这里用观察文件区分：首次回退（或距上次
+        超过一天）视为时钟校正，接受当前时间并重置基线；24h 内再次回退才锁定。
+        """
         try:
             time_file = settings.LICENSE_DIR / ".last_time.dat"
+            anomaly_file = settings.LICENSE_DIR / ".time_anomaly.json"
             current_time = datetime.now()
+
+            last_time = None
             if time_file.exists():
                 try:
                     with open(time_file, "r") as f:
-                        last_time_str = f.read().strip()
-                        last_time = datetime.fromisoformat(last_time_str)
-                    if current_time < last_time - timedelta(minutes=5):
-                        return False, "检测到系统时间异常回退，许可证已锁定，请联系管理员"
+                        last_time = datetime.fromisoformat(f.read().strip())
                 except Exception as e:
                     print(f"读取时间校验文件失败: {e}")
+
+            seen_at = self._read_anomaly_seen_at(anomaly_file)
+            if last_time is not None and current_time < last_time - timedelta(minutes=5):
+                if seen_at is not None and current_time - seen_at < timedelta(days=1):
+                    return False, (
+                        "检测到系统时间持续异常回退，许可证已锁定；请校正系统时间后重试，"
+                        "若仍无法登录，删除本机 licenses/.time_anomaly.json 后再试或联系管理员"
+                    )
+                self._write_anomaly(anomaly_file, current_time)
+
             settings.LICENSE_DIR.mkdir(parents=True, exist_ok=True)
             with open(time_file, "w") as f:
                 f.write(current_time.isoformat())
@@ -511,6 +545,22 @@ class LicenseService:
         except Exception as e:
             print(f"时间异常检测执行失败: {e}")
             return True, ""
+
+    @staticmethod
+    def _read_anomaly_seen_at(path) -> Optional[datetime]:
+        try:
+            value = json.loads(path.read_text(encoding="utf-8")).get("seen_at")
+            return datetime.fromisoformat(value) if isinstance(value, str) else None
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    @staticmethod
+    def _write_anomaly(path, seen_at: datetime) -> None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"seen_at": seen_at.isoformat()}), encoding="utf-8")
+        except OSError:
+            pass
 
     def _validate_license_data(self, license_data: Dict[str, Any]) -> tuple[bool, str]:
         try:

@@ -213,8 +213,9 @@ import { neighborDataSyncService } from '../../services/neighborDataSyncService'
 import { tacDataSyncService } from '../../services/tacDataSyncService'
 import { useMapDataCacheStore } from '../../store/mapDataCacheStore'
 import { useMapStore, loadUserDecorations, getCurrentMapStorageKey } from '../../store/mapStore'
-import { useLayerEditStore } from '../../store/layerEditStore'
-import type { AttributeErrorCode } from '../../store/layerEditStore'
+import { useLayerEditStore, type CopiedFeature } from '../../store/layerEditStore'
+import type { AttributeErrorCode, FeatureMergeResult, FeatureSplitResult } from '../../store/layerEditStore'
+import { useFeatureSelectionStore } from '../../store/featureSelectionStore'
 import { LayerEditSession, type MergeReferenceSource } from './LayerEditSession'
 // TACLegend 已移除，各个页面自己管理对应的图例组件
 
@@ -508,6 +509,10 @@ export interface OnlineMapRef {
   clearCaptureMarkers: () => void
   /** 清除编辑态圈选选中高亮与计数（不改变任何工具激活状态） */
   clearShapeSelection: () => void
+  /** 要素合并：编辑态多选（圈选 / Shift+点击）∪ 单选要素拼成一个多部件要素（未打开编辑返回 null） */
+  mergeSelectedFeatures: () => FeatureMergeResult | null
+  /** 要素拆分（合并的逆操作）：选中的多部件要素按部件拆回独立要素（未打开编辑返回 null） */
+  splitSelectedFeatures: () => FeatureSplitResult | null
 }
 
 export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
@@ -589,7 +594,14 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
   const [selectionTip, setSelectionTip] = useState<string>('') // 框选提示信息
   // 编辑态圈选命中的要素数（底部提示条"删除"按钮的显隐与删除数量）
   const [shapeSelectedCount, setShapeSelectedCount] = useState(0)
-  const [selectedFeatureCount, setSelectedFeatureCount] = useState(0) // 当前选中要素数（控制导出按钮）
+  const [selectedFeatureCount, setSelectedFeatureCountState] = useState(0) // 当前选中要素数（控制导出按钮）
+  // 工具栏「∑」高亮与取数同源：所有 setSelectedFeatureCount 调用点都在写完 selectedFeaturesRef 之后
+  const setSelectedFeatureCount = useCallback((count: number) => {
+    setSelectedFeatureCountState(count)
+    useFeatureSelectionStore.getState().setFeatures(
+      count > 0 ? (selectedFeaturesRef.current as Array<Record<string, any>>) : [],
+    )
+  }, [])
   // 底部提示条"复制"按钮的"已复制"反馈：每次点击都刷新，
   // 否则连续点击时 selectionTip 被设成相同值、界面无变化，会被误认为"点击无效"
   const [selectionCopied, setSelectionCopied] = useState(false)
@@ -640,6 +652,30 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
 
   // ===== 图层编辑会话（新建 TAB / 绘制点线面 / 顶点编辑）=====
   const editSessionRef = useRef<LayerEditSession | null>(null)
+
+  /**
+   * 编辑态多选结果 → 剪贴板 + 底部提示条（圈选 / Shift+点击多选共用）：
+   * 同步"复制/导出/删除"按钮的数据源与计数；空集合即复位。
+   */
+  const applyShapeSelection = useCallback((items: CopiedFeature[], tip?: string) => {
+    // 保留完整属性（含 _editStyle/_shape/_ellipse 等内部键，保证复制→粘贴后样式/圆形态不丢），
+    // 内部键不会进入 Excel 表（featuresToAoa 排除 _ 前缀键）
+    selectedFeaturesRef.current = items.map(it => ({
+      ...it.properties,
+      _geometry: it.geometry,
+      _geoDataName: it.sourceLayerName,
+    }))
+    setSelectedFeatureCount(items.length)
+    setShapeSelectedCount(items.length)
+    if (items.length === 0) {
+      useLayerEditStore.getState().clearClipboard()
+      setSelectionTip('')
+      return
+    }
+    useLayerEditStore.getState().copyToClipboard(items)
+    setSelectionTip(tip || t('map.copiedHint', { count: items.length })
+      || `已复制 ${items.length} 个要素：打开目标图层"编辑"开关后点击工具栏"粘贴"`)
+  }, [t])
 
   // 会话挂在地图实例上（地图跨页面缓存复用，避免重复绑定监听）
   const getEditSession = useCallback((): LayerEditSession | null => {
@@ -843,6 +879,20 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
     })
     return () => { unsubEdit(); unsubStyle() }
   }, [getEditSession, ensureWorkspace, t])
+
+  // 会话内多选集合变化（Shift+点击加/减选）→ 同步底部提示条计数与剪贴板
+  useEffect(() => {
+    const session = getEditSession()
+    if (!session) return
+    session.onShapeSelectionChange = (items) => applyShapeSelection(
+      items,
+      items.length > 0
+        ? (t('map.shapeSelectedHint', { count: items.length })
+          || `已选中 ${items.length} 个要素（Shift+点击可增减），可在「合并拆分」中执行要素合并/拆分`)
+        : undefined,
+    )
+    return () => { session.onShapeSelectionChange = null }
+  }, [getEditSession, applyShapeSelection, t])
 
   // 工具互斥：测距/打点/圈选/手形 任一激活时退出节点合并
   //（store 变化经上方订阅联动会话清理矩形/高亮；反向已由 store.setDrawTool/setSelectMode 覆盖）
@@ -2857,6 +2907,29 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
       const session = (mapInstanceRef.current as any)?.__nptEditSession as LayerEditSession | undefined
       session?.clearShapeSelection?.()
       setShapeSelectedCount(0)
+    },
+
+    mergeSelectedFeatures: () => {
+      const session = (mapInstanceRef.current as any)?.__nptEditSession as LayerEditSession | undefined
+      if (!session?.isEditing()) return null
+      const r = session.mergeSelectedFeatures()
+      // 成功后选区已清空（提示条被复位），这里补一条结果提示
+      if (r?.ok) {
+        setSelectionTip(t('map.featureMergeDone', { count: r.merged ?? 0 })
+          || `已合并 ${r.merged} 个要素为一个整体（Ctrl+Z 可撤销）`)
+      }
+      return r
+    },
+
+    splitSelectedFeatures: () => {
+      const session = (mapInstanceRef.current as any)?.__nptEditSession as LayerEditSession | undefined
+      if (!session?.isEditing()) return null
+      const r = session.splitSelectedFeatures()
+      if (r?.ok) {
+        setSelectionTip(t('map.featureSplitDone', { count: r.split ?? 0, parts: r.parts ?? 0 })
+          || `已把 ${r.split} 个要素拆分为 ${r.parts} 个要素（Ctrl+Z 可撤销）`)
+      }
+      return r
     }
     }
     selfHandleRef.current = handle
@@ -6948,23 +7021,9 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
     if (!session || !session.isEditing()) return
     const items = session.selectInShape(shape)
     if (items.length === 0) return
-    useLayerEditStore.getState().copyToClipboard(items)
-    // 同步到底部提示条的数据源：让"复制"/"导出"按钮与"删除"按钮一并显示
-    // 保留完整属性（含 _editStyle/_shape/_ellipse 等内部键，保证复制→粘贴后样式/圆形态不丢），
-    // 内部键不会进入 Excel 表（featuresToAoa 排除 _ 前缀键）
-    selectedFeaturesRef.current = items.map(it => ({
-      ...it.properties,
-      _geometry: it.geometry,
-      _geoDataName: it.sourceLayerName,
-    }))
-    setSelectedFeatureCount(items.length)
-    setShapeSelectedCount(items.length)
-    setSelectionTip(
-      t('map.copiedHint', { count: items.length })
-        || `已复制 ${items.length} 个要素：打开目标图层"编辑"开关后点击工具栏"粘贴"`,
-    )
+    applyShapeSelection(items)
     console.log('[OnlineMap] 编辑态圈选已复制到剪贴板:', items.length)
-  }, [t])
+  }, [applyShapeSelection])
 
   /**
    * 删除编辑态圈选选中的要素（底部提示条"删除"按钮，Delete/Backspace 同效）

@@ -2,10 +2,10 @@
  * APK 下载服务
  *
  * 优化策略：
- *  - 优先走 Tailscale 地址（https://armbian.tail362392.ts.net）绕过 Cloudflare Tunnel 单连接限速
+ *  - 优先使用当前生效后端地址，避免不可达的备用域名造成长超时
+ *  - Tailscale 地址（https://armbian.tail362392.ts.net）仅作为兜底
  *  - 使用 createDownloadResumable 流式下载到磁盘，避免大文件 OOM
  *  - 提供进度回调，UI 可实时显示下载百分比
- *  - Tailscale 不可达时自动回退到原始 URL，保证可用性
  *  - 下载完成后通过 expo-sharing 调起系统 APK 安装器
  *
  * 注：未采用「Range 请求分块并行下载」方案，原因：
@@ -24,7 +24,6 @@ const TAILSCALE_BASE = 'https://armbian.tail362392.ts.net';
 /** 已知的服务器域名，用于 URL 替换 */
 const KNOWN_HOSTS = [
   'https://app.pengwc.asia',
-  'https://apk.pengwc.asia',
 ];
 
 /** 下载进度信息 */
@@ -57,29 +56,14 @@ export function buildTailscaleUrl(downloadUrl: string): string | null {
 
 /**
  * 构造下载候选 URL 列表
- * 顺序：Tailscale 优先 → 原始 URL 兜底
+ * 顺序：当前生效后端（下载 URL 本身）→ Tailscale 兜底
  */
-function buildCandidateUrls(downloadUrl: string, currentBaseUrl: string): string[] {
-  const urls: string[] = [];
+function buildCandidateUrls(downloadUrl: string, _currentBaseUrl: string): string[] {
+  const urls: string[] = [downloadUrl];
 
-  // 1) 优先 Tailscale
   const tailscaleUrl = buildTailscaleUrl(downloadUrl);
-  if (tailscaleUrl && tailscaleUrl !== downloadUrl) {
+  if (tailscaleUrl && tailscaleUrl !== downloadUrl && !urls.includes(tailscaleUrl)) {
     urls.push(tailscaleUrl);
-  }
-
-  // 2) 若下载 URL 基于当前 baseUrl，且当前 baseUrl 非 Tailscale，也尝试 Tailscale + 当前路径
-  if (currentBaseUrl && downloadUrl.startsWith(currentBaseUrl)) {
-    const path = downloadUrl.substring(currentBaseUrl.length);
-    const tsViaCurrent = TAILSCALE_BASE + path;
-    if (!urls.includes(tsViaCurrent)) {
-      urls.push(tsViaCurrent);
-    }
-  }
-
-  // 3) 原始 URL 兜底
-  if (!urls.includes(downloadUrl)) {
-    urls.push(downloadUrl);
   }
 
   return urls;

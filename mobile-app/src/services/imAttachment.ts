@@ -1,0 +1,277 @@
+/** IM 附件：拍照/相册/文件选择、分片上传、图片直链与 Bearer 回退下载。 */
+import * as FileSystem from 'expo-file-system';
+import * as DocumentPicker from 'expo-document-picker';
+import * as Sharing from 'expo-sharing';
+
+import { imApi } from './imApi';
+import { getToken } from './auth';
+import type { ImAttachmentBrief, PendingAttachment } from '../types/im';
+
+/**
+ * expo-image-picker 是新增的原生模块：旧 APK 里没有编译进 ExponentImagePicker，
+ * 顶层 import 会让整个 App 启动崩溃。这里改成可失败加载，缺模块时拍照给出提示、
+ * 相册降级到已存在的文档选择器，重新出包后自动恢复完整能力。
+ */
+type ImagePickerModule = typeof import('expo-image-picker');
+let ImagePicker: ImagePickerModule | null = null;
+try {
+  ImagePicker = require('expo-image-picker') as ImagePickerModule;
+} catch {
+  ImagePicker = null;
+}
+
+const CHUNK_SIZE = 2 * 1024 * 1024;
+const MIME_BY_EXT: Record<string, string> = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
+  pdf: 'application/pdf', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  xls: 'application/vnd.ms-excel', csv: 'text/csv', doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  txt: 'text/plain', zip: 'application/zip',
+};
+
+export function newClientMsgId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function mimeOf(name: string, fallback?: string | null): string {
+  if (fallback) return fallback;
+  const ext = name.split('.').pop()?.toLowerCase() || '';
+  return MIME_BY_EXT[ext] || 'application/octet-stream';
+}
+
+async function infoOf(uri: string): Promise<number> {
+  const info = await FileSystem.getInfoAsync(uri);
+  return info.exists && typeof info.size === 'number' ? info.size : 0;
+}
+
+/** 拍照：拒绝权限时返回 null，由 UI 提示用户改用相册。 */
+export async function pickFromCamera(square = false): Promise<PendingAttachment | null> {
+  if (!ImagePicker) {
+    throw new Error('当前安装包未包含相机模块，请重新安装新版 APK；也可先用「件」从文件里选图片');
+  }
+  const permission = await ImagePicker.requestCameraPermissionsAsync();
+  if (!permission.granted) throw new Error('未获得相机权限，请在系统设置中开启');
+  const result = await ImagePicker.launchCameraAsync({
+    quality: square ? 0.5 : 0.6,
+    allowsEditing: square,
+    ...(square ? { aspect: [1, 1] as [number, number] } : {}),
+  });
+  if (result.canceled || !result.assets?.[0]) return null;
+  const asset = result.assets[0];
+  const name = asset.fileName || `photo-${Date.now()}.jpg`;
+  return {
+    uri: asset.uri, name,
+    mime: mimeOf(name, asset.mimeType),
+    size: typeof asset.fileSize === 'number' ? asset.fileSize : await infoOf(asset.uri),
+  };
+}
+
+export async function pickFromLibrary(square = false): Promise<PendingAttachment | null> {
+  if (!ImagePicker) return pickFromFile();
+  const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+  if (!permission.granted) throw new Error('未获得相册权限，请在系统设置中开启');
+  const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ['images'],
+    quality: square ? 0.5 : 0.6,
+    allowsEditing: square,
+    ...(square ? { aspect: [1, 1] as [number, number] } : {}),
+  });
+  if (result.canceled || !result.assets?.[0]) return null;
+  const asset = result.assets[0];
+  const name = asset.fileName || `image-${Date.now()}.jpg`;
+  return {
+    uri: asset.uri, name,
+    mime: mimeOf(name, asset.mimeType),
+    size: typeof asset.fileSize === 'number' ? asset.fileSize : await infoOf(asset.uri),
+  };
+}
+
+export async function pickFromFile(): Promise<PendingAttachment | null> {
+  const result = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
+  if (result.canceled) return null;
+  const asset = (result as any).assets?.[0] || (result as any);
+  if (!asset?.uri) return null;
+  const name = asset.name || `file-${Date.now()}`;
+  return {
+    uri: asset.uri, name,
+    mime: mimeOf(name, asset.mimeType),
+    size: typeof asset.size === 'number' ? asset.size : await infoOf(asset.uri),
+  };
+}
+
+/** 三步分片上传；取消时清掉服务端临时分片。 */
+export async function uploadAttachment(
+  conversationId: number,
+  attachment: PendingAttachment,
+  onProgress?: (percent: number) => void,
+  isCancelled?: () => boolean,
+): Promise<ImAttachmentBrief> {
+  const size = await infoOf(attachment.uri) || attachment.size;
+  if (!size) throw new Error('文件为空或无法读取');
+  const started = await imApi.attachmentStart(conversationId, attachment.name, attachment.mime, size);
+  const chunkSize = started.chunk_size > 0 ? started.chunk_size : CHUNK_SIZE;
+  const uploadId = started.upload_id;
+  const total = started.total_chunks;
+  try {
+    // 后端 write_chunk 带锁按 offset 写入，分片顺序无关；并发 3 片把公网 RTT 叠加去掉
+    let nextIndex = 0;
+    let done = 0;
+    const worker = async () => {
+      for (;;) {
+        const index = nextIndex;
+        nextIndex += 1;
+        if (index >= total) return;
+        if (isCancelled?.()) throw new Error('上传已取消');
+        const position = index * chunkSize;
+        const length = Math.min(chunkSize, size - position);
+        const dataB64 = await FileSystem.readAsStringAsync(attachment.uri, {
+          encoding: FileSystem.EncodingType.Base64, position, length,
+        });
+        await imApi.attachmentChunk(uploadId, index, dataB64);
+        done += 1;
+        onProgress?.(Math.round((done / total) * 100));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, total) }, () => worker()));
+    return await imApi.attachmentComplete(uploadId);
+  } catch (error) {
+    if (isCancelled?.()) await imApi.attachmentCancel(uploadId);
+    throw error;
+  }
+}
+
+const imageCacheDir = `${FileSystem.cacheDirectory}im/`;
+type MediaVariant = 'thumb' | 'full' | 'video';
+
+/** 本次启动已落盘的媒体，供画廊相邻页同步命中，不必等签名请求。 */
+const localMedia = new Map<string, string>();
+const variantKey = (id: number, variant: MediaVariant) => `${id}-${variant}`;
+
+export function peekCachedMediaUri(attachmentId: number, variant: MediaVariant): string | null {
+  return localMedia.get(variantKey(attachmentId, variant)) ?? null;
+}
+
+async function ensureCacheDir(): Promise<void> {
+  const info = await FileSystem.getInfoAsync(imageCacheDir);
+  if (!info.exists) await FileSystem.makeDirectoryAsync(imageCacheDir, { intermediates: true });
+}
+
+async function cachedOrDownload(
+  attachmentId: number,
+  variant: MediaVariant,
+  thumb: boolean,
+  target: string,
+): Promise<string> {
+  const key = variantKey(attachmentId, variant);
+  const hit = localMedia.get(key);
+  if (hit) {
+    const info = await FileSystem.getInfoAsync(hit);
+    if (info.exists && info.size > 0) return hit;
+    localMedia.delete(key);
+  }
+  const cached = await FileSystem.getInfoAsync(target);
+  if (cached.exists && cached.size > 0) {
+    localMedia.set(key, target);
+    return target;
+  }
+  // 有文件但为空说明上次下载中断，先清掉再重下，避免坏缓存被当成有效图片
+  if (cached.exists) await FileSystem.deleteAsync(target, { idempotent: true });
+  const temp = `${target}.tmp`;
+  const signed = await imApi.signedImageUrl(attachmentId, thumb);
+  if (signed) {
+    await FileSystem.downloadAsync(signed, temp);
+  } else {
+    const token = await getToken();
+    const url = await imApi.attachmentDownloadPath(attachmentId, thumb);
+    await FileSystem.downloadAsync(url, temp, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+  }
+  await FileSystem.moveAsync({ from: temp, to: target });
+  localMedia.set(key, target);
+  return target;
+}
+
+/** 图片缩略图/全图都落本地；打开过的图再次浏览直接读手机文件。 */
+export async function resolveImageUri(attachmentId: number, thumb: boolean): Promise<string> {
+  await ensureCacheDir();
+  const variant = thumb ? 'thumb' : 'full';
+  return cachedOrDownload(attachmentId, variant, thumb, `${imageCacheDir}${attachmentId}-${variant}`);
+}
+
+/** 视频首次用签名直链边下边播，同时后台落盘；再次打开直接读本地文件。 */
+export function resolveVideoUri(attachmentId: number): Promise<string> {
+  const hit = peekCachedMediaUri(attachmentId, 'video');
+  if (hit) return Promise.resolve(hit);
+  void cacheVideo(attachmentId);
+  return imApi.signedImageUrl(attachmentId, true).then((signed) => signed || '');
+}
+
+async function cacheVideo(attachmentId: number): Promise<void> {
+  try {
+    await ensureCacheDir();
+    await cachedOrDownload(attachmentId, 'video', false, `${imageCacheDir}${attachmentId}-video.mp4`);
+  } catch (e) {
+    console.warn('[imAttachment] cacheVideo failed', attachmentId, e);
+  }
+}
+
+/** 媒体缓存占用（含缩略图、全图和视频）。 */
+export async function getMediaCacheSize(): Promise<number> {
+  await ensureCacheDir();
+  const files = await FileSystem.readDirectoryAsync(imageCacheDir);
+  let total = 0;
+  for (const file of files) {
+    const info = await FileSystem.getInfoAsync(`${imageCacheDir}${file}`);
+    if (info.exists && info.size) total += info.size;
+  }
+  return total;
+}
+
+export async function clearMediaCache(): Promise<void> {
+  await FileSystem.deleteAsync(imageCacheDir, { idempotent: true });
+  localMedia.clear();
+}
+
+export async function downloadAndShare(attachmentId: number, filename: string): Promise<void> {
+  await ensureCacheDir();
+  const target = `${imageCacheDir}${Date.now()}-${filename.replace(/[^\w.\-]/g, '_')}`;
+  const token = await getToken();
+  const url = await imApi.attachmentDownloadPath(attachmentId, false);
+  await FileSystem.downloadAsync(url, target, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!(await Sharing.isAvailableAsync())) throw new Error('当前设备不支持分享文件');
+  await Sharing.shareAsync(target, { dialogTitle: filename });
+}
+
+/** 后端 normalize_avatar 只接受 png/jpeg/webp/gif 的 data URL，且不超过 256KB。 */
+export const AVATAR_MAX_BYTES = 256 * 1024;
+const AVATAR_MIME_BY_EXT: Record<string, string> = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
+  webp: 'image/webp', gif: 'image/gif',
+};
+
+function normalizedAvatarMime(mime: string, name: string): string {
+  const normalized = mime.toLowerCase() === 'image/jpg' ? 'image/jpeg' : mime.toLowerCase();
+  if (Object.values(AVATAR_MIME_BY_EXT).includes(normalized)) return normalized;
+  const ext = name.split('.').pop()?.toLowerCase() || '';
+  const fallback = AVATAR_MIME_BY_EXT[ext];
+  if (!fallback) throw new Error('头像仅支持 PNG / JPG / WEBP / GIF 图片');
+  return fallback;
+}
+
+export interface AvatarImageData {
+  mime: string
+  base64: string
+  bytes: number
+}
+
+/** 读取头像原始内容；超大图片交给 AvatarCompressor 自动压缩，不再直接拦截。 */
+export async function readAvatarData(attachment: PendingAttachment): Promise<AvatarImageData> {
+  const mime = normalizedAvatarMime(attachment.mime, attachment.name);
+  const base64 = await FileSystem.readAsStringAsync(attachment.uri, {
+    encoding: FileSystem.EncodingType.Base64,
+  });
+  return { mime, base64, bytes: Math.floor(base64.length * 3 / 4) };
+}

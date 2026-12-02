@@ -579,6 +579,13 @@ async def zte_update_and_merge(
             if entry is None or not index_entry_visible(entry, current_user):
                 raise HTTPException(status_code=404, detail="数据不存在")
 
+        # 场景图层按组隔离校验；空串表示用户主动选择不加载
+        scene_layer_id = request.sceneLayerId
+        if scene_layer_id:
+            entry = data_service.index.get(scene_layer_id)
+            if entry is None or not index_entry_visible(entry, current_user):
+                raise HTTPException(status_code=404, detail="场景图层不存在")
+
         from app.services.task_manager import task_manager
         task_id = await task_manager.create_zte_update_and_merge_task(
             request.fullParamId, request.currentParamId,
@@ -587,6 +594,7 @@ async def zte_update_and_merge(
             city=getattr(current_user, "city", None),
             operator=getattr(current_user, "operator", None),
             output_all_columns=request.outputAllColumns,
+            scene_layer_id=scene_layer_id,
         )
         return {
             "success": True,
@@ -883,10 +891,13 @@ async def list_data(
     page: int = 1, page_size: int = 50,
     current_user=Depends(get_current_user),
 ) -> Dict[str, Any]:
-    """获取数据列表（支持分页，按（地市+运营商）组隔离；含网优助手基站参数/指标）"""
+    """获取数据列表（支持分页，按（地市+运营商）组隔离；含网优助手基站参数/指标/告警）"""
     try:
         from app.services.assistant import ingest_service as _ingest
-        assistant_items = _ingest.list_datasets(current_user)
+        # 助手数据集已登记进统一索引（桌面同步需要），列表里只补索引尚未覆盖的存量条目
+        indexed_ids = set(data_service.index)
+        assistant_items = [item for item in _ingest.list_datasets(current_user)
+                           if item["id"] not in indexed_ids]
 
         # 主路径：使用内存索引（由 index.json 支持，传统文件处理逻辑）
         items = data_service.list_data(page=page, page_size=page_size, user=current_user)
@@ -905,16 +916,12 @@ async def list_data(
             workbooks = None
 
         if workbooks:
-            from app.services.assistant import ingest_service as _ingest
-            assistant_items = _ingest.list_datasets(current_user)
             merged = list(workbooks) + assistant_items
             total = len(merged)
             start = (page - 1) * page_size
             paginated = merged[start:start + page_size]
             return {"success": True, "data": paginated, "total": total, "page": page, "page_size": page_size}
 
-        from app.services.assistant import ingest_service as _ingest
-        assistant_items = _ingest.list_datasets(current_user)
         return {"success": True, "data": assistant_items,
                 "total": len(assistant_items), "page": page, "page_size": page_size}
     except Exception as e:
@@ -1051,9 +1058,9 @@ async def get_layer_data(data_id: str, layer_id: str, request: Request, response
         from fastapi.concurrency import run_in_threadpool
         gz_bytes = await run_in_threadpool(get_layer_data_gz_bytes, data_id, layer_id, data_dir)
         if gz_bytes is not None:
-            # 🔧 重算 etag：首次请求在 get_layer_data_gz_bytes 内生成了 .mtime 文件
-            if etag is None:
-                etag = layer_version_etag(data_dir, layer_id)
+            # 🔧 重算 etag：get_layer_data_gz_bytes 内可能刚重建缓存并写入新的 .mtime，
+            # 入口处算出的旧值与本次返回内容不对应（前端会把它当基底指纹发起增量保存）
+            etag = layer_version_etag(data_dir, layer_id)
             gz_response = Response(
                 content=gz_bytes,
                 media_type="application/json",

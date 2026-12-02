@@ -10,6 +10,7 @@ import base64
 import logging
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -24,11 +25,15 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app import desktop_bridge
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.database import User
-from app.services import im_attachment_service, im_desktop_proxy, im_ops, im_service
+from app.services import (
+    desktop_im_storage, im_attachment_service, im_desktop_proxy, im_download_jobs,
+    im_ops, im_service,
+)
 
 router = APIRouter(tags=["协作沟通"])
 logger = logging.getLogger(__name__)
@@ -120,6 +125,12 @@ class AttachmentIdRequest(BaseModel):
     upload_id: str
 
 
+class AttachmentCacheRequest(BaseModel):
+    attachment_id: int = Field(..., gt=0)
+    filename: str = Field("", max_length=255)
+    reveal: bool = False
+
+
 class AttachmentUrlItem(BaseModel):
     attachment_id: int = Field(..., gt=0)
     thumb: bool = False
@@ -127,6 +138,10 @@ class AttachmentUrlItem(BaseModel):
 
 class AttachmentUrlsRequest(BaseModel):
     items: List[AttachmentUrlItem] = Field(default_factory=list)
+
+
+class AttachmentRevealRequest(BaseModel):
+    filename: str = Field("", max_length=255)
 
 
 @router.get("/conversations")
@@ -261,12 +276,19 @@ def list_messages(conversation_id: int,
                   after_id: Optional[int] = Query(None),
                   before_id: Optional[int] = Query(None),
                   limit: Optional[int] = Query(None, ge=1, le=100),
+                  ids: Optional[str] = Query(None, description="逗号分隔的消息 id，用于撤回状态对账"),
                   db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     if after_id is not None and before_id is not None:
         raise HTTPException(status_code=400, detail="IM_INVALID_MESSAGE")
+    parsed_ids: Optional[List[int]] = None
+    if ids:
+        parts = [part.strip() for part in ids.split(',') if part.strip()]
+        if not parts or len(parts) > 100 or any(not re.fullmatch(r'\d+', part) for part in parts):
+            raise HTTPException(status_code=400, detail="IM_INVALID_MESSAGE")
+        parsed_ids = [int(part) for part in parts]
     return _ok(_run("list_messages", {
         "conversation_id": conversation_id, "after_id": after_id,
-        "before_id": before_id, "limit": limit,
+        "before_id": before_id, "limit": limit, "ids": parsed_ids,
     }, db, user, limit=120))
 
 
@@ -294,6 +316,15 @@ def delete_message(conversation_id: int, message_id: int,
                    db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """隐藏单条自己发出的历史消息（仅对操作者生效，对方无感）。"""
     return _ok(_run("delete_message", {
+        "conversation_id": conversation_id, "message_id": message_id,
+    }, db, user, limit=30))
+
+
+@router.post("/conversations/{conversation_id}/messages/{message_id}/recall")
+def recall_message(conversation_id: int, message_id: int,
+                   db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """撤回自己 5 分钟内发出的消息：原文仅自己可见，其他成员看到撤回占位。"""
+    return _ok(_run("recall_message", {
         "conversation_id": conversation_id, "message_id": message_id,
     }, db, user, limit=30))
 
@@ -353,29 +384,23 @@ def attachment_urls(payload: AttachmentUrlsRequest, db: Session = Depends(get_db
         {"attachment_id": item.attachment_id, "thumb": item.thumb}
         for item in payload.items
     ]
+    if im_desktop_proxy.is_shared_desktop():
+        # 连控制请求都不必发：前端据此走本机 /im/attachments/{id}，由本机后端
+        # 决定是否真的需要向云端取字节。老版本桌面端收到空 tokens 也会自动回退。
+        return _ok({"tokens": {}})
     data = _run("attachment_urls", {"items": items}, db, user, limit=600)
     tokens = dict((data or {}).get("tokens") or {})
-    if im_desktop_proxy.is_shared_desktop():
-        from app.services.desktop_cloud_client import server_url
-
-        base = server_url()
-        if base:
-            for info in tokens.values():
-                thumb = 1 if info.get("thumb") else 0
-                info["url"] = (
-                    f"{base.rstrip('/')}{info['path']}"
-                    f"?token={urllib.parse.quote(str(info['token']), safe='')}"
-                    f"&thumb={thumb}"
-                )
+    # 桌面共享模式特意不下发云端直链：本机 /im/attachments/{id} 会先读本地
+    # remote-cache，命中时不走公网；只有 miss 才由本机后端向云端取一次并落盘。
+    # 前端见不到 url 后也会跳过这条控制请求，历史图片零公网往返。
     return _ok({"tokens": tokens})
 
 
 @router.post("/attachments/start")
 def attachment_start(payload: AttachmentStartRequest, db: Session = Depends(get_db),
                      user: User = Depends(get_current_user)):
-    # 桌面共享同样走与网页端一致的上限：分片已是 512KB，base64 单片约 683KB，
-    # 原来的 5MB 硬上限会把手机拍照的 3~8MB 图片直接判失败（用户表现为
-    # 「附件发送失败，已放回待发送列表」）。真正限制慢请求的是独立 relay 槽池。
+    # 桌面共享同样走与网页端一致的上限：分片已是 2MB，base64 单片约 2.7MB，
+    # 默认上限 512MB；生产可通过 NPT_IM_MAX_FILE_MB 调整。真正限制慢请求的是独立 relay 槽池。
     if im_desktop_proxy.is_shared_desktop() \
             and payload.size_bytes > settings.NPT_IM_MAX_FILE_MB * 1024 * 1024:
         raise HTTPException(status_code=400, detail="IM_ATTACHMENT_TOO_LARGE")
@@ -419,7 +444,12 @@ def open_attachment(attachment_id: int, db: Session = Depends(get_db),
     """
     if not settings.NPT_DESKTOP:
         raise HTTPException(status_code=404, detail="Not Found")
-    if im_desktop_proxy.is_shared_desktop():
+    local = im_download_jobs.cached_source(int(user.id), attachment_id)
+    content: Optional[bytes] = None
+    if local is not None:
+        # 下载目录 / remote-cache 已有副本：本机复制一次即可，不再访问云端
+        source, filename = local
+    elif im_desktop_proxy.is_shared_desktop():
         content, _, filename = _shared_attachment_bytes(
             attachment_id, False, db, user)
     else:
@@ -432,7 +462,10 @@ def open_attachment(attachment_id: int, db: Session = Depends(get_db),
     out_dir.mkdir(parents=True, exist_ok=True)
     safe_name = im_attachment_service.clean_filename(filename)
     target = out_dir / safe_name
-    target.write_bytes(content)
+    if content is not None:
+        target.write_bytes(content)
+    elif source.resolve() != target.resolve():
+        shutil.copyfile(source, target)
     try:
         if os.name == "nt":
             os.startfile(str(target))  # type: ignore[attr-defined]
@@ -444,6 +477,45 @@ def open_attachment(attachment_id: int, db: Session = Depends(get_db),
     except (OSError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=f"IM_OPEN_UNSUPPORTED: {exc}")
     return _ok({"opened": True, "path": str(target)})
+
+
+@router.post("/attachments/cache")
+def start_attachment_cache(payload: AttachmentCacheRequest,
+                           user: User = Depends(get_current_user)):
+    """桌面端：后台缓存附件到本机下载目录（已下载过的附件直接复用本机文件）。"""
+    if not settings.NPT_DESKTOP:
+        raise HTTPException(status_code=404, detail="Not Found")
+    return _ok(im_download_jobs.start(
+        int(user.id), payload.attachment_id, payload.filename, payload.reveal))
+
+
+@router.get("/attachments/{attachment_id}/cache")
+def attachment_cache_status(attachment_id: int,
+                            user: User = Depends(get_current_user)):
+    """桌面端：查询后台缓存进度，供前端显示进度条。"""
+    if not settings.NPT_DESKTOP:
+        raise HTTPException(status_code=404, detail="Not Found")
+    return _ok(im_download_jobs.status(int(user.id), attachment_id))
+
+
+@router.post("/attachments/{attachment_id}/reveal")
+def reveal_attachment(attachment_id: int, payload: Optional[AttachmentRevealRequest] = None,
+                      user: User = Depends(get_current_user)):
+    """桌面端：本地已缓存则直接定位；否则后台下载，完成后定位一次。
+
+    返回 ``status=done`` 表示这是本地命中，前端不应再显示下载进度。
+    """
+    if not settings.NPT_DESKTOP:
+        raise HTTPException(status_code=404, detail="Not Found")
+    try:
+        return _ok({**im_download_jobs.reveal_cached(int(user.id), attachment_id),
+                    "status": "done", "cached": True})
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+    filename = (payload.filename if payload else "") or f"attachment-{attachment_id}"
+    return _ok({**im_download_jobs.start(
+        int(user.id), attachment_id, filename, reveal=True), "cached": False})
 
 
 def _attachment_headers(filename: str, thumb: bool) -> Dict[str, str]:
@@ -463,13 +535,18 @@ def _shared_attachment_bytes(attachment_id: int, thumb: bool,
     回退是为了兼容「新桌面端 + 未升级的生产后端」——旧 relay 不认识 attachment_urls
     会返回 404；回退后功能不变，只是暂时没有性能收益。限流 429 不回退，避免叠加。
     """
+    cached = im_attachment_service.read_remote_cache(attachment_id, thumb)
+    if cached is not None:
+        return cached
     try:
         data = _run("attachment_urls", {
             "items": [{"attachment_id": attachment_id, "thumb": thumb}],
         }, db, user, limit=120)
         info = (data or {}).get("tokens", {}).get(f"{attachment_id}:{int(thumb)}")
         if info:
-            return im_desktop_proxy.fetch_signed_attachment(info)
+            result = im_desktop_proxy.fetch_signed_attachment(info)
+            im_attachment_service.write_remote_cache(attachment_id, thumb, *result)
+            return result
     except HTTPException as exc:
         if exc.status_code == 429:
             raise
@@ -482,13 +559,22 @@ def _shared_attachment_bytes(attachment_id: int, thumb: bool,
         "attachment_id": attachment_id, "thumb": thumb,
     }, db, user, limit=60)
     content = base64.b64decode(payload["content_b64"])
-    return (content,
-            payload.get("mime") or "application/octet-stream",
-            payload.get("filename") or "attachment")
+    result = (content,
+              payload.get("mime") or "application/octet-stream",
+              payload.get("filename") or "attachment")
+    im_attachment_service.write_remote_cache(attachment_id, thumb, *result)
+    return result
 
 
 def _download(attachment_id: int, thumb: bool, db: Session, user: User) -> Response:
     if im_desktop_proxy.is_shared_desktop():
+        # 本地优先：已有只读副本时直接流式返回，不发任何云端请求、
+        # 也不把整份文件读进内存（103MB 安装包曾因此占满工作线程内存）。
+        cached = im_attachment_service.remote_cache_info(attachment_id, thumb)
+        if cached is not None:
+            path, mime, filename = cached
+            return FileResponse(path=str(path), media_type=mime,
+                                headers=_attachment_headers(filename, thumb))
         content, mime, filename = _shared_attachment_bytes(
             attachment_id, thumb, db, user)
         return Response(content=content, media_type=mime,

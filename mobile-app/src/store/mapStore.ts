@@ -47,6 +47,8 @@ export interface SearchMarker {
   lat: number;
   lng: number;
   name: string;
+  /** true 表示坐标已是 GCJ-02（高德 POI），无需再转换；false/缺省表示 WGS-84（工参/用户输入） */
+  isGcj?: boolean;
 }
 
 /** 导航轨迹条目（用户记录） */
@@ -62,8 +64,10 @@ export interface NavTrackItem {
 
 /** 应用个性化设置（用户设置） */
 export interface AppSettings {
-  autoSync: boolean;   // 启动时自动同步工参
-  ttsEnabled: boolean; // 导航语音播报
+  autoSync: boolean;          // 启动时自动同步工参
+  ttsEnabled: boolean;        // 导航语音播报
+  notificationEnabled: boolean; // 新消息系统通知推送
+  messageSoundEnabled: boolean; // 新消息提示音（与电脑端一致）
 }
 
 function calculateTotalDistance(points: MeasurePoint[]): number {
@@ -120,7 +124,7 @@ interface MapState {
   cacheAvailable: boolean;
   cacheUpdatedAt: string | null;
   cacheLoading: boolean;
-  addMarker: (lat: number, lng: number, name?: string) => void;
+  addMarker: (lat: number, lng: number, name?: string, id?: string) => void;
   removeMarker: (id: string) => void;
   clearMarkers: () => void;
   updateMarkerName: (id: string, name: string) => void;
@@ -208,14 +212,19 @@ export const useMapStore = create<MapState>()(
       // 深色模式
       darkMode: false,
       // 用户个性化设置 + 记录
-      appSettings: { autoSync: true, ttsEnabled: true },
+      appSettings: {
+        autoSync: true,
+        ttsEnabled: true,
+        notificationEnabled: true,
+        messageSoundEnabled: false,
+      },
       navTracks: [],
       // 缓存状态
       cacheAvailable: false,
       cacheUpdatedAt: null,
       cacheLoading: false,
-      addMarker: (lat, lng, name = '') => set((state) => ({
-        markers: [...state.markers, { id: `marker-${Date.now()}`, lat, lng, name, createdAt: Date.now() }]
+      addMarker: (lat, lng, name = '', id) => set((state) => ({
+        markers: [...state.markers, { id: id || `marker-${Date.now()}`, lat, lng, name, createdAt: Date.now() }]
       })),
       removeMarker: (id) => set((state) => ({
         markers: state.markers.filter(m => m.id !== id)

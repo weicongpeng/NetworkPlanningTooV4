@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react'
-import { Upload, FileSpreadsheet, Trash2, Download, Loader2, AlertCircle, RefreshCw, CheckCircle2, Layers, FileDown, MapPin, Navigation, CheckSquare, Square, ScrollText, Maximize2, Minimize2, RadioTower, BarChart3, Antenna, Search, Database, ChevronDown, ChevronRight } from 'lucide-react'
+import { Upload, FileSpreadsheet, Trash2, Download, Loader2, AlertCircle, RefreshCw, CheckCircle2, Layers, FileDown, MapPin, Navigation, CheckSquare, Square, ScrollText, Maximize2, Minimize2, RadioTower, BarChart3, Antenna, Search, Database, ChevronDown, ChevronRight, BellRing } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useDataStore } from '../store/dataStore'
 import { dataApi, assistantApi, getStoredAuthToken } from '../services/api'
@@ -11,7 +11,7 @@ import { indexedDBService } from '../services/indexedDBService'
 import { CellParamsTable } from '../components/DataTable/CellParamsTable'
 import { CellQueryUpdateContent } from '../components/DataTable/CellQueryUpdateCard'
 import { cellDedupKey } from '../utils/cellDedup'
-import { formatImportWarning, formatImportWarningTitle } from '../utils/importWarnings'
+import { formatIdRangeSample, formatImportWarning, formatImportWarningTitle } from '../utils/importWarnings'
 import type { ImportWarning } from '../utils/importWarnings'
 import { useDownloadStore } from '../store/downloadStore'
 import { useTranslation } from 'react-i18next'
@@ -19,10 +19,20 @@ import { useAuthStore } from '../store/authStore'
 
 // ===== 数据图标（导入区与已导入列表共用同一份映射，保证同类文件图标完全一致） =====
 
+/** 网优助手数据集类型（与后端 ingest_service.DATASET_TYPES 一致） */
+type StationDatasetType = 'station_params' | 'station_metrics' | 'station_alarms'
+
+const STATION_DATASET_LABEL_KEY: Record<StationDatasetType, string> = {
+  station_params: 'data.stationParamsLabel',
+  station_metrics: 'data.stationMetricsLabel',
+  station_alarms: 'data.stationAlarmsLabel',
+}
+
 /** 图标种类：按数据条目形态归类 */
 type DataIconKind =
   | 'station_params'   // 基站参数
   | 'station_metrics'  // 基站指标
+  | 'station_alarms'   // 历史告警（网管导出）
   | 'geo_point'        // 地理化数据（点）
   | 'geo_sector'       // 地理化数据（扇区）
   | 'excel'            // Excel 类工参（全量工参/待规划/普通 Excel）
@@ -34,6 +44,7 @@ type DataIconKind =
 const DATA_ICONS: Record<DataIconKind, { Icon: LucideIcon; color: string }> = {
   station_params: { Icon: RadioTower, color: 'text-primary' },
   station_metrics: { Icon: BarChart3, color: 'text-primary' },
+  station_alarms: { Icon: BellRing, color: 'text-primary' },
   geo_point: { Icon: MapPin, color: 'text-primary' },
   geo_sector: { Icon: Navigation, color: 'text-primary' },
   excel: { Icon: FileSpreadsheet, color: 'text-primary' },
@@ -53,6 +64,7 @@ function dataItemIconKind(item: DataItem): DataIconKind {
   const fileType = item.fileType as string | undefined
   if (fileType === 'station_params') return 'station_params'
   if (fileType === 'station_metrics') return 'station_metrics'
+  if (fileType === 'station_alarms') return 'station_alarms'
   if (fileType === 'geo_data') {
     return item.geometryType === 'sector' ? 'geo_sector' : 'geo_point'
   }
@@ -79,6 +91,7 @@ const UPLOAD_ICON_KIND: Record<string, DataIconKind> = {
   geo_data: 'geo_point',
   station_params: 'station_params',
   station_metrics: 'station_metrics',
+  station_alarms: 'station_alarms',
 }
 
 /** 统一的图标渲染 */
@@ -87,9 +100,9 @@ function DataIcon({ kind, size = 16 }: { kind: DataIconKind; size?: number }) {
   return <Icon size={size} className={color} />
 }
 
-// ===== 已导入数据：按「导入数据」的六个入口分六大类 =====
+// ===== 已导入数据：按「导入数据」的各入口分类 =====
 
-/** 六大类，顺序与「导入数据」框一致 */
+/** 数据大类，顺序与「导入数据」框一致 */
 type DataGroupKey =
   | 'full_params'
   | 'current_params'
@@ -97,6 +110,7 @@ type DataGroupKey =
   | 'geo_data'
   | 'station_params'
   | 'station_metrics'
+  | 'station_alarms'
 
 interface DataGroupDef {
   key: DataGroupKey
@@ -116,12 +130,14 @@ export const DATA_GROUPS: DataGroupDef[] = [
   { key: 'geo_data', labelKey: 'data.geoData', label: '地理化数据', icon: UPLOAD_ICON_KIND.geo_data },
   { key: 'station_params', labelKey: 'data.stationParamsLabel', label: '基站参数', icon: UPLOAD_ICON_KIND.station_params },
   { key: 'station_metrics', labelKey: 'data.stationMetricsLabel', label: '基站指标', icon: UPLOAD_ICON_KIND.station_metrics },
+  { key: 'station_alarms', labelKey: 'data.stationAlarmsLabel', label: '历史告警', icon: UPLOAD_ICON_KIND.station_alarms },
 ]
 
-/** 图标种类 → 六大类（图标种类已按导入路径判定，故分组口径与其天然一致） */
+/** 图标种类 → 数据大类（图标种类已按导入路径判定，故分组口径与其天然一致） */
 const ICON_KIND_GROUP: Record<DataIconKind, DataGroupKey> = {
   station_params: 'station_params',
   station_metrics: 'station_metrics',
+  station_alarms: 'station_alarms',
   geo_point: 'geo_data',
   geo_sector: 'geo_data',
   excel: 'full_params',
@@ -148,6 +164,27 @@ export function groupDataItems(items: DataItem[]): Map<DataGroupKey, DataItem[]>
   return groups
 }
 
+const STATION_POLL_FAILED = 'data.stationPollFailed'
+
+/** 等待网优助手上传解析结束；unknown 视为失败，避免批量导入卡住。 */
+async function waitStationUpload(pollKey: string): Promise<{ status: string; error?: string }> {
+  let status = ''
+  let pollFailures = 0
+  while (status !== 'ready' && status !== 'error' && status !== 'unknown') {
+    try {
+      const st: any = await assistantApi.uploadStatus(pollKey)
+      pollFailures = 0
+      if (st.status === 'ready' || st.status === 'error' || st.status === 'unknown') return st
+      status = st.status
+    } catch {
+      pollFailures += 1
+      if (pollFailures >= 3) return { status: 'error', error: STATION_POLL_FAILED }
+    }
+    await new Promise(resolve => setTimeout(resolve, 1500))
+  }
+  return { status }
+}
+
 export function DataPage() {
   const { t } = useTranslation()
   // 细粒度权限：管理员自动拥有全部权限
@@ -171,12 +208,18 @@ export function DataPage() {
   const [selectedCurrentParamId, setSelectedCurrentParamId] = useState<string>('')
   const [updateSuccess, setUpdateSuccess] = useState<string | null>(null)
   const [outputAllColumns, setOutputAllColumns] = useState(false)
+  // 工参更新(中兴)使用的场景图层；空串表示不加载，touched 标记防止刷新列表覆盖用户选择
+  const [selectedSceneLayerId, setSelectedSceneLayerId] = useState<string>('')
+  const [sceneLayerTouched, setSceneLayerTouched] = useState(false)
 
   // 上传成功消息
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null)
 
   // 上传失败详细错误（透传后端真实原因，不再只显示"上传失败"）
   const [uploadError, setUploadError] = useState<string | null>(null)
+
+  // 号段越界提醒默认只展示前几条，点击可展开/收起全部（按文件+提醒索引记忆）
+  const [expandedIdWarnings, setExpandedIdWarnings] = useState<Set<string>>(new Set())
 
   // 各上传项的状态
   const [uploadStatus, setUploadStatus] = useState<Record<string, 'idle' | 'success' | 'error'>>({
@@ -186,6 +229,7 @@ export function DataPage() {
     geo_data: 'idle',
     station_params: 'idle',
     station_metrics: 'idle',
+    station_alarms: 'idle',
   })
 
   // 下载状态跟踪
@@ -279,6 +323,16 @@ export function DataPage() {
     updateParameters,
   } = useDataStore()
 
+  // 已导入数据中的图层（含用户自由选择的其他场景图层）；首次加载默认选中名为「场景图层」的条目
+  const sceneLayerFiles = items.filter(i => i.fileType === 'map_layer')
+  useEffect(() => {
+    if (sceneLayerTouched || selectedSceneLayerId) return
+    const files = items.filter(i => i.fileType === 'map_layer')
+    const preferred = files.find(i => i.name === '场景图层')
+      || files.find(i => i.name.includes('场景'))
+    if (preferred) setSelectedSceneLayerId(preferred.id)
+  }, [items, sceneLayerTouched, selectedSceneLayerId])
+
   // 打开数据页时刷新用户权限（感知管理员的最新权限配置）
   useEffect(() => {
     useAuthStore.getState().fetchUser()
@@ -326,50 +380,52 @@ export function DataPage() {
 
   const [stationBusy, setStationBusy] = useState('')
 
-  // 网优助手基站参数/指标导入（独立端点，后台解析后刷新列表）
-  const handleStationUpload = async (e: React.ChangeEvent<HTMLInputElement>, dataType: 'station_params' | 'station_metrics') => {
-    const file = e.target.files?.[0]
+  // 网优助手基站参数/指标/告警导入（独立端点，后台解析后刷新列表）
+  const handleStationUpload = async (e: React.ChangeEvent<HTMLInputElement>, dataType: StationDatasetType) => {
+    const files = Array.from(e.target.files || [])
     e.target.value = ''
-    if (!file) return
-    const label = dataType === 'station_params'
-      ? t('data.stationParamsLabel')
-      : t('data.stationMetricsLabel')
-    addLog('upload', t('data.stationUploadStart', { label, name: file.name }),
-      'running', undefined, `upload:${file.name}`)
+    if (!files.length) return
+    const label = t(STATION_DATASET_LABEL_KEY[dataType])
+    const fileNames = files.map(f => f.name).join(', ')
+    addLog('upload', t('data.stationUploadStart', { label, name: fileNames }),
+      'running', undefined, `upload:${dataType}:${fileNames}`)
     setStationBusy(dataType)
     setUploadStatus(prev => ({ ...prev, [dataType]: 'idle' }))
-    try {
-      const res: any = await assistantApi.uploadDataset(file, dataType)
-      const pollKey = res.pollKey || file.name
-      const timer = setInterval(async () => {
-        const st: any = await assistantApi.uploadStatus(pollKey)
-        if (st.status === 'ready' || st.status === 'error') {
-          clearInterval(timer)
-          setStationBusy('')
-          if (st.status === 'error') {
-            setUploadStatus(prev => ({ ...prev, [dataType]: 'error' }))
-            const failure = t('data.stationParseFailed', { label, error: st.error })
-            addLog('upload', failure, 'error', undefined, `upload:${file.name}`)
-            alert(failure)
-          } else {
-            setUploadStatus(prev => ({ ...prev, [dataType]: 'success' }))
-            setTimeout(() => setUploadStatus(prev => ({ ...prev, [dataType]: 'idle' })), 3000)
-            addLog('upload', t('data.stationImported', { label, name: file.name }),
-              'success', undefined, `upload:${file.name}`)
-          }
-          await indexedDBService.delete('data_list_cache')
-          fetchList(1, 50, true)
-          triggerDataRefresh()
+    let allSuccess = true
+    const failures: string[] = []
+    for (const [index, file] of files.entries()) {
+      const opKey = `upload:${dataType}:${index}:${file.name}`
+      try {
+        const res: any = await assistantApi.uploadDataset(file, dataType)
+        const st = await waitStationUpload(res.pollKey || file.name)
+        if (st.status === 'ready') {
+          addLog('upload', t('data.stationImported', { label, name: file.name }), 'success', undefined, opKey)
+        } else {
+          allSuccess = false
+          const rawError = st.error || st.status
+          const error = rawError === STATION_POLL_FAILED ? t(rawError) : rawError
+          const failure = t('data.stationParseFailed', { label, error: `${file.name}: ${error}` })
+          failures.push(failure)
+          addLog('upload', failure, 'error', undefined, opKey)
         }
-      }, 1500)
-    } catch (err: any) {
-      setStationBusy('')
-      setUploadStatus(prev => ({ ...prev, [dataType]: 'error' }))
-      const detail = err?.response?.data?.detail || err.message
-      const failure = t('data.stationUploadFailed', { label, error: detail })
-      addLog('upload', failure, 'error', undefined, `upload:${file.name}`)
-      alert(failure)
+      } catch (err: any) {
+        allSuccess = false
+        const detail = err?.response?.data?.detail || err.message
+        const failure = t('data.stationUploadFailed', { label, error: `${file.name}: ${detail}` })
+        failures.push(failure)
+        addLog('upload', failure, 'error', undefined, opKey)
+      }
     }
+    setStationBusy('')
+    setUploadStatus(prev => ({ ...prev, [dataType]: allSuccess ? 'success' : 'error' }))
+    if (allSuccess) {
+      setTimeout(() => setUploadStatus(prev => ({ ...prev, [dataType]: 'idle' })), 3000)
+    } else {
+      alert(failures.join('\n'))
+    }
+    await indexedDBService.delete('data_list_cache')
+    fetchList(1, 50, true)
+    triggerDataRefresh()
   }
 
   const handleDownloadTemplate = async (templateType: 'full_params' | 'target_cells' | 'geo_data') => {
@@ -893,7 +949,7 @@ export function DataPage() {
      let lastLogCount = 0
 
      try {
-         const result = await updateParameters(selectedFullParamId, selectedCurrentParamId, outputAllColumns)
+         const result = await updateParameters(selectedFullParamId, selectedCurrentParamId, outputAllColumns, selectedSceneLayerId)
          console.log('Update parameters result:', result);
 
          // 获取 taskId 用于轮询后端终端日志
@@ -960,6 +1016,13 @@ export function DataPage() {
              const datasetSuffix = dataset
                  ? `\n${t('data.zteMergeSuccess') || '现网工参合并完成'}：${dataset.name}${mergeSummary ? `（${mergeSummary}）` : ''}`
                  : ''
+             const sceneWarning = result?.data?.sceneLayerWarning as string | undefined
+             const sceneWarningSuffix = sceneWarning
+                 ? `\n${t('data.sceneLayerWarningPrefix') || '注意：'}${sceneWarning}`
+                 : ''
+             if (sceneWarning) {
+                 addLog('update', sceneWarning, undefined, undefined, 'update:scene-layer')
+             }
              if (savedToOriginal && newFileName) {
                  // 从列表中查找具有 originalPath 的文件以构造完整路径
                  const items = useDataStore.getState().items;
@@ -967,12 +1030,12 @@ export function DataPage() {
                  if (matchedFile?.originalPath) {
                      const originalDir = matchedFile.originalPath.substring(0, matchedFile.originalPath.lastIndexOf('\\') + 1);
                      const fullPath = `${originalDir}${newFileName}`;
-                     setUpdateSuccess(`${t('data.updateSuccess') || '更新成功'}！${t('data.savedTo') || '已保存至：'}\n${fullPath}${statsSuffix}${datasetSuffix}`)
+                     setUpdateSuccess(`${t('data.updateSuccess') || '更新成功'}！${t('data.savedTo') || '已保存至：'}\n${fullPath}${statsSuffix}${datasetSuffix}${sceneWarningSuffix}`)
                      } else {
-                     setUpdateSuccess(`${t('data.updateSuccess') || '更新成功'}！${t('data.savedToSystem') || '文件已保存在系统内，请手动下载。'}${statsSuffix}${datasetSuffix}`)
+                     setUpdateSuccess(`${t('data.updateSuccess') || '更新成功'}！${t('data.savedToSystem') || '文件已保存在系统内，请手动下载。'}${statsSuffix}${datasetSuffix}${sceneWarningSuffix}`)
                      }
                      } else {
-                     setUpdateSuccess(`${t('data.updateSuccess') || '更新成功'}！${t('data.savedToSystem') || '文件已保存在系统内，请手动下载。'}${statsSuffix}${datasetSuffix}`)
+                     setUpdateSuccess(`${t('data.updateSuccess') || '更新成功'}！${t('data.savedToSystem') || '文件已保存在系统内，请手动下载。'}${statsSuffix}${datasetSuffix}${sceneWarningSuffix}`)
                      }
 
              // 同一后端任务内已完成的 4G/5G 现网工参合并结果
@@ -1019,6 +1082,8 @@ export function DataPage() {
   // 筛选文件列表
   const fullParamFiles = items.filter(i => i.fileType === 'full_params')
   const currentParamFiles = items.filter(i => i.type === 'map')
+  // 场景匹配依赖「场景图层.zip」；未导入时仅提示，不阻断工参更新
+  const sceneLayerReady = sceneLayerFiles.length > 0
 
   return (
     <div className="p-8">
@@ -1196,7 +1261,7 @@ export function DataPage() {
                 </div>
             </div>
 
-            {/* 网优助手数据集（基站参数/指标）：独立于数据导入权限，由网优助手功能权限控制 */}
+            {/* 网优助手数据集（基站参数/指标/告警）：独立于数据导入权限，由网优助手功能权限控制 */}
             {!permAssistant && (
               <p className="text-xs text-muted-foreground mt-2 bg-muted/40 px-2 py-1 rounded">
                 {t('data.noPermission', '无权限，请联系管理员')}
@@ -1211,6 +1276,7 @@ export function DataPage() {
                             accept=".xlsx,.xls,.csv,.txt"
                             onUpload={(e) => handleStationUpload(e, 'station_params')}
                             loading={stationBusy === 'station_params'}
+                            multiple={true}
                             icon={<DataIcon kind={UPLOAD_ICON_KIND.station_params} size={20} />}
                             description={t('data.stationParamsDesc') || '网管小区无线参数，供网优助手对话查询'}
                             inline={true}
@@ -1227,10 +1293,28 @@ export function DataPage() {
                             accept=".xlsx,.xls,.csv,.txt"
                             onUpload={(e) => handleStationUpload(e, 'station_metrics')}
                             loading={stationBusy === 'station_metrics'}
+                            multiple={true}
                             icon={<DataIcon kind={UPLOAD_ICON_KIND.station_metrics} size={20} />}
                             description={t('data.stationMetricsDesc') || '中兴指标(月/天/小时/忙时)，含小区名与时间列'}
                             inline={true}
                             status={uploadStatus.station_metrics}
+                        />
+                    </div>
+                    <div className="w-24" />
+                </div>
+                {/* 网优助手：历史告警（中兴网管 fm-history 导出，zip 内单个 xlsx） */}
+                <div className="flex items-center gap-2">
+                    <div className="flex-1">
+                        <UploadArea
+                            title={t('data.stationAlarms') || '历史告警（网优助手）'}
+                            accept=".zip,.xlsx,.xls,.csv,.txt"
+                            onUpload={(e) => handleStationUpload(e, 'station_alarms')}
+                            loading={stationBusy === 'station_alarms'}
+                            multiple={true}
+                            icon={<DataIcon kind={UPLOAD_ICON_KIND.station_alarms} size={20} />}
+                            description={t('data.stationAlarmsDesc') || '中兴 fm-history 历史告警导出；zip 或 xlsx，按组隔离'}
+                            inline={true}
+                            status={uploadStatus.station_alarms}
                         />
                     </div>
                     <div className="w-24" />
@@ -1253,11 +1337,41 @@ export function DataPage() {
                         <span>{formatImportWarningTitle(item.fileType, item.name, t)}</span>
                       </div>
                       <div className="mt-1 ml-6 space-y-0.5">
-                        {warnings.map((w, i) => (
-                          <div key={i}>
-                            {formatImportWarning(w, t)}
-                          </div>
-                        ))}
+                        {warnings.map((w, i) => {
+                          if (w.code !== 'id_range' || !w.samples?.length) {
+                            return <div key={i}>{formatImportWarning(w, t)}</div>
+                          }
+                          const samples = w.samples
+                          const previewCount = 8
+                          const key = `${item.id}:${i}`
+                          const expanded = expandedIdWarnings.has(key)
+                          const shown = expanded ? samples : samples.slice(0, previewCount)
+                          return (
+                            <div key={i}>
+                              <span>{formatImportWarning({ code: 'id_range', count: w.count ?? samples.length }, t)}</span>
+                              {'，'}
+                              {shown.map((sample, si) => (
+                                <span key={si}>{si > 0 ? '，' : ''}{formatIdRangeSample(sample, t)}</span>
+                              ))}
+                              {samples.length > previewCount && (
+                                <button
+                                  type="button"
+                                  className="ml-2 underline text-primary hover:opacity-80"
+                                  onClick={() => setExpandedIdWarnings(prev => {
+                                    const next = new Set(prev)
+                                    if (next.has(key)) next.delete(key)
+                                    else next.add(key)
+                                    return next
+                                  })}
+                                >
+                                  {expanded
+                                    ? (t('data.importWarnIdRangeLess') || '收起')
+                                    : (t('data.importWarnIdRangeMore', { count: samples.length - previewCount }) || `展开其余 ${samples.length - previewCount} 条`)}
+                                </button>
+                              )}
+                            </div>
+                          )
+                        })}
                       </div>
                     </div>
                   ))}
@@ -1320,6 +1434,11 @@ export function DataPage() {
               onUpdateParameters={handleUpdateParameters}
               outputAllColumns={outputAllColumns}
               setOutputAllColumns={setOutputAllColumns}
+              sceneLayerReady={sceneLayerReady}
+              sceneLayerFiles={sceneLayerFiles}
+              selectedSceneLayerId={selectedSceneLayerId}
+              setSelectedSceneLayerId={setSelectedSceneLayerId}
+              setSceneLayerTouched={setSceneLayerTouched}
             />
         </div>
 
@@ -2438,6 +2557,11 @@ function CellToolsCard({
   onUpdateParameters,
   outputAllColumns,
   setOutputAllColumns,
+  sceneLayerReady,
+  sceneLayerFiles,
+  selectedSceneLayerId,
+  setSelectedSceneLayerId,
+  setSceneLayerTouched,
 }: {
   fullParamFiles: DataItem[]
   currentParamFiles: DataItem[]
@@ -2453,6 +2577,11 @@ function CellToolsCard({
   onUpdateParameters: () => void
   outputAllColumns: boolean
   setOutputAllColumns: (v: boolean) => void
+  sceneLayerReady: boolean
+  sceneLayerFiles: DataItem[]
+  selectedSceneLayerId: string
+  setSelectedSceneLayerId: (v: string) => void
+  setSceneLayerTouched: (v: boolean) => void
 }) {
   const { t } = useTranslation()
   const [activeTab, setActiveTab] = useState<'entry' | 'query' | 'update'>('entry')
@@ -2547,6 +2676,11 @@ function CellToolsCard({
           outputAllColumns={outputAllColumns}
           setOutputAllColumns={setOutputAllColumns}
           permUpdate={permUpdate}
+          sceneLayerReady={sceneLayerReady}
+          sceneLayerFiles={sceneLayerFiles}
+          selectedSceneLayerId={selectedSceneLayerId}
+          setSelectedSceneLayerId={setSelectedSceneLayerId}
+          setSceneLayerTouched={setSceneLayerTouched}
         />
       </div>
     </>
@@ -2594,6 +2728,11 @@ function ParamUpdatePanel({
   outputAllColumns,
   setOutputAllColumns,
   permUpdate,
+  sceneLayerReady,
+  sceneLayerFiles,
+  selectedSceneLayerId,
+  setSelectedSceneLayerId,
+  setSceneLayerTouched,
 }: {
   fullParamFiles: DataItem[]
   currentParamFiles: DataItem[]
@@ -2606,8 +2745,14 @@ function ParamUpdatePanel({
   outputAllColumns: boolean
   setOutputAllColumns: (v: boolean) => void
   permUpdate: boolean
+  sceneLayerReady: boolean
+  sceneLayerFiles: DataItem[]
+  selectedSceneLayerId: string
+  setSelectedSceneLayerId: (v: string) => void
+  setSceneLayerTouched: (v: boolean) => void
 }) {
   const { t } = useTranslation()
+  const updateProgress = useDataStore(s => s.updateProgress)
   return (
     <div className={permUpdate ? '' : 'opacity-50 pointer-events-none'}>
       {!permUpdate && (
@@ -2615,10 +2760,15 @@ function ParamUpdatePanel({
           {t('data.noPermission', '无权限，请联系管理员')}
         </p>
       )}
+      {!sceneLayerReady && (
+        <p className="text-xs text-amber-600 mb-2 bg-amber-50 dark:bg-amber-950/30 px-2 py-1 rounded">
+          {t('data.sceneLayerMissingHint') || '未检测到已导入的「场景图层.zip」：仍可更新工参，场景名称将统一填写「农村」。'}
+        </p>
+      )}
       <div className="flex items-end gap-2">
         <div className="flex-1 min-w-0">
           <select
-            className="w-full p-2 border rounded-md bg-background text-sm mb-2"
+            className={`w-full p-2 border rounded-md bg-background text-sm mb-2 ${selectedFullParamId ? '' : 'text-muted-foreground'}`}
             value={selectedFullParamId}
             onChange={(e) => setSelectedFullParamId(e.target.value)}
             title={t('data.selectFullParams') || '选择全量工参'}
@@ -2626,18 +2776,32 @@ function ParamUpdatePanel({
             <option value="" disabled>{t('data.selectFullParams') || '选择全量工参'}</option>
             {fullParamFiles.map(f => (
               <option key={f.id} value={f.id}>
-                {f.name} {f.originalPath ? '✓' : `(${t('data.noPath') || '无路径'})`}
+                {f.name}{f.originalPath ? ' ✓' : ''}
               </option>
             ))}
           </select>
           <select
-            className="w-full p-2 border rounded-md bg-background text-sm"
+            className={`w-full p-2 border rounded-md bg-background text-sm mb-2 ${selectedCurrentParamId ? '' : 'text-muted-foreground'}`}
             value={selectedCurrentParamId}
             onChange={(e) => setSelectedCurrentParamId(e.target.value)}
             title={t('data.selectCurrentParams') || '选择现网工参 (ZIP)'}
           >
             <option value="" disabled>{t('data.selectCurrentParams') || '选择现网工参 (ZIP)'}</option>
             {currentParamFiles.map(f => (
+              <option key={f.id} value={f.id}>{f.name}</option>
+            ))}
+          </select>
+          <select
+            className={`w-full p-2 border rounded-md bg-background text-sm ${selectedSceneLayerId ? '' : 'text-muted-foreground'}`}
+            value={selectedSceneLayerId}
+            onChange={(e) => {
+              setSelectedSceneLayerId(e.target.value)
+              setSceneLayerTouched(true)
+            }}
+            title={t('data.selectSceneLayer') || '选择场景图层（ZIP）'}
+          >
+            <option value="">{t('data.selectSceneLayer') || '选择场景图层（ZIP）'}</option>
+            {sceneLayerFiles.map(f => (
               <option key={f.id} value={f.id}>{f.name}</option>
             ))}
           </select>
@@ -2649,16 +2813,25 @@ function ParamUpdatePanel({
               onChange={(e) => setOutputAllColumns(e.target.checked)}
               disabled={isUpdating}
             />
-            {t('data.outputAllColumns') || '输出全部列（默认仅常用列）'}
+            {t('data.outputAllColumns') || '输出现网300工参全部列（默认仅常用列），全量工参无影响'}
           </label>
         </div>
         <button
           onClick={onUpdateParameters}
           disabled={isUpdating || !selectedFullParamId || !selectedCurrentParamId}
-          className="shrink-0 h-[calc(2.25rem*2+0.5rem)] px-3 bg-primary text-white rounded-md hover:bg-primary/100 disabled:opacity-50 disabled:cursor-not-allowed flex flex-col items-center justify-center gap-0.5 text-xs font-medium transition-colors"
+          className="shrink-0 self-center h-10 px-4 bg-primary text-white rounded-md hover:bg-primary/100 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap"
         >
-          {isUpdating ? <Loader2 className="animate-spin" size={16} /> : <RefreshCw size={16} />}
-          {isUpdating ? (t('data.updating') || '更新中') : (t('data.startUpdate') || '开始更新')}
+          {isUpdating ? (
+            <>
+              <Loader2 className="animate-spin" size={14} />
+              <span>{`${t('data.updating') || '执行中'}${updateProgress == null ? '' : ` ${updateProgress}%`}`}</span>
+            </>
+          ) : (
+            <>
+              <RefreshCw size={14} />
+              <span>{t('data.startUpdate') || '执行'}</span>
+            </>
+          )}
         </button>
       </div>
     </div>

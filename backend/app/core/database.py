@@ -95,7 +95,8 @@ def init_db():
         User, UserSession, Workbook, Site, Sector, GeoFile, Layer, UserSettings, TaskResult,
         TaskResultRow, TaskResultSourceGroup, DatasetRevision, SystemSetting,
         ImConversation, ImConversationMember, ImAttachment, ImMessage, ImMessageMention,
-        ImMessageHidden, ImGroupMeta,
+        ImMessageHidden, ImGroupMeta, StationParamRow, StationMetricRow, StationAlarmRow,
+        AssistantReport, AssistantCallLog,
     )  # noqa: F401
     Base.metadata.create_all(bind=engine)
 
@@ -118,6 +119,7 @@ def init_db():
             ("avatar", "ALTER TABLE users ADD COLUMN avatar TEXT"),
             ("nickname", "ALTER TABLE users ADD COLUMN nickname VARCHAR(64)"),
             ("im_user_id", "ALTER TABLE users ADD COLUMN im_user_id INTEGER"),
+            ("license_expiry_source", "ALTER TABLE users ADD COLUMN license_expiry_source VARCHAR(16)"),
             ("usage_accounted_at", "ALTER TABLE user_sessions ADD COLUMN usage_accounted_at DATETIME"),
         ]
         for col_name, sql in migrations:
@@ -248,7 +250,7 @@ def init_db():
         # 存量行保持 NULL = 仅管理员可见；新数据写入时由上传者/工参所属组盖章
         for table in (
             "workbooks", "sites", "sectors", "geo_files", "layers",
-            "station_param_rows", "station_metric_rows", "task_results",
+            "station_param_rows", "station_metric_rows", "station_alarm_rows", "task_results",
         ):
             table_cols = [row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()]
             if not table_cols:
@@ -267,6 +269,8 @@ def init_db():
             conn.exec_driver_sql(
                 "ALTER TABLE im_messages ADD COLUMN mention_all BOOLEAN NOT NULL DEFAULT 0"
             )
+        if im_msg_cols and "recalled_at" not in im_msg_cols:
+            conn.exec_driver_sql("ALTER TABLE im_messages ADD COLUMN recalled_at VARCHAR(30)")
         # 迁移：自建群头像（存量库补列），与 users.avatar 同为裁剪后的 base64 data URL
         im_conv_cols = [
             row[1] for row in conn.exec_driver_sql("PRAGMA table_info(im_conversations)").fetchall()
@@ -364,7 +368,7 @@ def _migrate_legacy_data_groups():
         with engine.begin() as conn:
             for table in (
                 "workbooks", "sites", "sectors", "geo_files", "layers",
-                "station_param_rows", "station_metric_rows", "task_results",
+                "station_param_rows", "station_metric_rows", "station_alarm_rows", "task_results",
             ):
                 result = conn.exec_driver_sql(
                     f"UPDATE {table} SET city = ?, operator = ? WHERE city IS NULL",

@@ -1,8 +1,7 @@
 {
   "cli": {
-    "version": ">= 3.0.0"
-    // [!code ++]
-    "appVersionSource": "remote" // [!code ++]
+    "version": ">= 3.0.0",
+    "appVersionSource": "remote"
   },
   "build": {
     "development": {
@@ -20,7 +19,7 @@
       },
       "channel": "preview",
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://apk.pengwc.asia"
+        "EXPO_PUBLIC_API_URL": "https://app.pengwc.asia"
       }
     }
   },

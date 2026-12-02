@@ -1,6 +1,7 @@
-import axios, { AxiosInstance } from 'axios';
+import axios, { AxiosInstance, AxiosRequestConfig } from 'axios';
 import { getEffectiveApiUrl, getEffectiveApiBaseUrl, setCustomApiUrl, resetCustomApiUrl, testApiConnection } from '../utils/config';
 import { getToken } from './auth';
+import { reportUnauthorized } from './sessionEvents';
 
 class ApiService {
   private client: AxiosInstance;
@@ -29,13 +30,39 @@ class ApiService {
       }
       return config;
     });
+
+    // 带 token 的请求返回 401：会话空闲超时或被注销，统一上报给根组件清理登录态
+    this.client.interceptors.response.use(
+      (response) => response,
+      (error) => {
+        const status = error?.response?.status;
+        const hadToken = !!(error?.config?.headers as any)?.Authorization;
+        // 只对受保护接口生效：公开接口（版本检查、系统信息等）偶发 401 不该清登录态、弹出登录遮罩
+        const url = String(error?.config?.url || '');
+        const protectedRequest = url.startsWith('/im/') || url === '/auth/me' || url.startsWith('/admin/');
+        if (status === 401 && hadToken && protectedRequest) {
+          const detail = error?.response?.data?.detail;
+          reportUnauthorized(typeof detail === 'string' && detail ? detail : '登录已过期，请重新登录');
+        }
+        return Promise.reject(error);
+      },
+    );
+  }
+
+  /**
+   * 通用请求：供按业务分层的服务（如 imApi）复用本实例，
+   * 动态 baseURL / JWT / X-Client 仍由上面的拦截器统一处理。
+   */
+  async request<T = any>(config: AxiosRequestConfig): Promise<T> {
+    const response = await this.client.request<T>(config);
+    return response.data;
   }
 
   // ==================== 运行时地址切换 ====================
 
   /**
    * 更新后端 API 地址（立即生效，无需重装 App）
-   * @param url 完整的后端基础地址，如 https://apk.pengwc.asia
+   * @param url 完整的后端基础地址，如 https://app.pengwc.asia
    */
   async updateApiUrl(url: string): Promise<void> {
     await setCustomApiUrl(url);
@@ -162,8 +189,8 @@ class ApiService {
 
   /**
    * 检查最新 APP 版本
-   * 后端端点: GET /api/v1/system/app-version
-   * 返回: { version, download_url, file_size_display, changelog }
+   * 后端端点: GET /api/v1/app-versions/latest（公开接口）
+   * 返回: { version, download_url, file_size_display, changelog }，无版本时返回 null
    */
   async checkAppVersion(): Promise<{
     version?: string;
@@ -171,12 +198,8 @@ class ApiService {
     file_size_display?: string;
     changelog?: string;
   } | null> {
-    try {
-      const response = await this.client.get('/system/app-version', { timeout: 10000 });
-      return response.data?.data ?? response.data ?? null;
-    } catch {
-      return null;
-    }
+    const response = await this.client.get('/app-versions/latest', { timeout: 10000 });
+    return response.data?.data ?? response.data ?? null;
   }
 }
 

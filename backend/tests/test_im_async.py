@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import base64
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -179,10 +181,160 @@ def test_shared_attachment_bytes_falls_back_to_legacy(monkeypatch):
                 "mime": "image/png", "filename": "old.png"}
 
     monkeypatch.setattr(im_endpoint, "_run", _fake_run)
+    # 本机可能已有真实缓存，隔离掉后端本地 LRU 才能验证回退链路
+    monkeypatch.setattr(
+        im_endpoint.im_attachment_service, "read_remote_cache", lambda *args: None)
+    monkeypatch.setattr(
+        im_endpoint.im_attachment_service, "write_remote_cache", lambda *args: None)
     content, mime, filename = im_endpoint._shared_attachment_bytes(
         7, False, object(), SimpleNamespace(id=3))
     assert content == b"legacy" and mime == "image/png" and filename == "old.png"
     assert calls == ["attachment_urls", "attachment_download"]
+
+
+def test_download_job_shared_mode_uses_relay(monkeypatch, tmp_path):
+    """共享模式附件在云端：后台下载必须走 relay，不能查本机 ImAttachment。"""
+    from app.core.config import settings
+    from app.services import im_download_jobs
+
+    calls = []
+
+    def _fake_forward(op, args, timeout=None):
+        calls.append(op)
+        if op == "attachment_urls":
+            return {"tokens": {"9:0": {"token": "t", "path": "/api/v1/im/attachments/signed/9"}}}
+        return {"content_b64": base64.b64encode(b"data").decode(),
+                "mime": "application/zip", "filename": "x.zip"}
+
+    def _fake_stream(info, target, on_progress):
+        target.write_bytes(b"data")
+        on_progress(100)
+        return "application/zip", "x.zip", 4
+
+    monkeypatch.setattr(settings, "DESKTOP_PROFILE", "shared")
+    monkeypatch.setattr(im_download_jobs.im_desktop_proxy, "forward", _fake_forward)
+    monkeypatch.setattr(
+        im_download_jobs.im_desktop_proxy, "stream_signed_attachment_to_file", _fake_stream)
+    monkeypatch.setattr(im_download_jobs.desktop_im_storage,
+                        "effective_attachment_dir", lambda: tmp_path / "im")
+    monkeypatch.setattr(im_download_jobs, "SessionLocal",
+                        lambda: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(im_download_jobs.desktop_bridge, "reveal_path", lambda path: True)
+
+    im_download_jobs.start(1, 9, "x.zip", reveal=True)
+    for _ in range(100):
+        result = im_download_jobs.status(1, 9)
+        if result["status"] != "running":
+            break
+        time.sleep(0.01)
+    assert result["status"] == "done"
+    assert calls[0] == "attachment_urls"
+    assert Path(result["path"]).read_bytes() == b"data"
+
+
+def test_download_job_reuses_saved_file_across_restart(monkeypatch, tmp_path):
+    """同一附件再点「在文件夹中显示」：定位上次落盘的文件，不再重复下载 -1 副本。"""
+    from app.core.config import settings
+    from app.services import im_download_jobs
+
+    calls: list = []
+    revealed: list = []
+
+    def _fake_forward(op, args, timeout=None):
+        calls.append(op)
+        return {"tokens": {"9:0": {"token": "t", "path": "/api/v1/im/attachments/signed/9"}}}
+
+    def _fake_stream(info, target, on_progress):
+        target.write_bytes(b"data")
+        on_progress(100)
+        return "application/zip", "x.zip", 4
+
+    monkeypatch.setattr(settings, "DESKTOP_PROFILE", "shared")
+    monkeypatch.setattr(im_download_jobs.im_desktop_proxy, "forward", _fake_forward)
+    monkeypatch.setattr(
+        im_download_jobs.im_desktop_proxy, "stream_signed_attachment_to_file", _fake_stream)
+    monkeypatch.setattr(im_download_jobs.desktop_im_storage,
+                        "effective_attachment_dir", lambda: tmp_path / "im")
+    monkeypatch.setattr(im_download_jobs, "SessionLocal",
+                        lambda: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(im_download_jobs.desktop_bridge, "reveal_path",
+                        lambda path: revealed.append(path) or True)
+    monkeypatch.setattr(im_download_jobs, "_jobs", {})
+    monkeypatch.setattr(im_download_jobs, "_index_cache", ("", {}))
+
+    def _wait() -> dict:
+        state = im_download_jobs.status(1, 9)
+        for _ in range(200):
+            if state["status"] != "running":
+                return state
+            time.sleep(0.01)
+            state = im_download_jobs.status(1, 9)
+        return state
+
+    im_download_jobs.start(1, 9, "x.zip")
+    first = _wait()
+    assert first["status"] == "done"
+    assert revealed == []  # /cache 不再自己弹资源管理器
+
+    # 模拟进程重启：内存任务表与索引缓存都清空，只能靠持久化索引找回
+    im_download_jobs._jobs.clear()
+    im_download_jobs._index_cache = ("", {})
+    resumed = im_download_jobs.start(1, 9, "x.zip")
+    assert resumed["status"] == "done" and resumed["path"] == first["path"]
+    assert sorted(p.name for p in (tmp_path / "downloads").iterdir()) == ["x.zip"]
+    assert calls == ["attachment_urls"]  # 第二次没有重新下载
+
+    result = im_download_jobs.reveal_cached(1, 9)
+    assert result["path"] == first["path"] and result["revealed"] is True
+    assert revealed == [first["path"]]  # 定位只发生一次
+
+
+def test_download_job_reuses_existing_same_name_file(monkeypatch, tmp_path):
+    """索引丢失（换目录/清缓存）时同名同大小的既有文件仍复用，不再多出 -1 副本。"""
+    from app.services import im_download_jobs
+
+    monkeypatch.setattr(im_download_jobs.desktop_im_storage,
+                        "effective_attachment_dir", lambda: tmp_path / "im")
+    monkeypatch.setattr(im_download_jobs, "_index_cache", ("", {}))
+
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    existing = downloads / "截图.png"
+    existing.write_bytes(b"data")
+    part = downloads / "~abc.part"
+    part.write_bytes(b"data")
+
+    assert im_download_jobs._finalize(part, existing, 9) == existing
+    assert not part.exists()
+    assert sorted(item.name for item in downloads.iterdir()) == ["截图.png"]
+
+
+def test_reveal_prefers_local_remote_cache_without_network(monkeypatch, tmp_path):
+    """历史附件的只读副本在本机：定位时直接复制，不向云端重新取字节。"""
+    from app.services import im_download_jobs
+
+    revealed: list = []
+    forwards: list = []
+    monkeypatch.setattr(im_download_jobs.desktop_im_storage,
+                        "effective_attachment_dir", lambda: tmp_path / "im")
+    monkeypatch.setattr(im_download_jobs.desktop_bridge, "reveal_path",
+                        lambda path: revealed.append(path) or True)
+    monkeypatch.setattr(im_download_jobs.im_desktop_proxy, "forward",
+                        lambda *a, **kw: forwards.append(a))
+    monkeypatch.setattr(im_download_jobs, "_jobs", {})
+    monkeypatch.setattr(im_download_jobs, "_index_cache", ("", {}))
+
+    folder = tmp_path / "im" / "remote-cache" / "9" / "full"
+    folder.mkdir(parents=True)
+    (folder / "data.bin").write_bytes(b"cached")
+    (folder / "meta.json").write_text('{"mime":"image/png","filename":"本地图.png"}')
+
+    result = im_download_jobs.reveal_cached(1, 9)
+
+    assert result["path"] == str(tmp_path / "downloads" / "本地图.png")
+    assert (tmp_path / "downloads" / "本地图.png").read_bytes() == b"cached"
+    assert revealed == [result["path"]]  # 只定位一次
+    assert forwards == []  # 零公网请求
 
 
 def test_relay_client_ip_prefers_cf_connecting_ip():

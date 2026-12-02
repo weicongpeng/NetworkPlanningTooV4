@@ -9,6 +9,7 @@
 - get_cell_workparams: 某小区全量工参（坐标/PCI/TAC/频点/方位角）
 - analyze:         QueryPlan 驱动的聚合分析（跨表、TopN、趋势、对比）→ 行 + 图 + 取数配方
 - find_nearby_sites: 周边小区（bbox 预过滤 + haversine）
+- query_cell_alarms: 某小区时间窗内告警（小区级精确 + 站点级经工参网元关联）
 """
 import json
 import math
@@ -21,6 +22,7 @@ from app.models.database import (
 from app.services.data_group import group_sql_filter
 
 from . import catalog, chart_spec, compiler, executor, provenance
+from .alarm_query import alarm_coverage, query_cell_alarms  # noqa: F401  对话工具统一从本模块分发
 from .ingest_service import list_datasets
 from .query_plan import PlanError, validate_plan
 
@@ -62,9 +64,18 @@ def get_catalog(user=None) -> Dict[str, Any]:
 # ---------------------------------------------------------------- 小区检索
 
 def _cell_candidates(db, keyword: str, user=None, limit: int = 10) -> List[str]:
+    """候选小区名：先查全量工参扇区；精确命中即返回，不再扫指标大表（LIKE '%kw%' 无法走索引）。"""
     names: List[str] = []
-    for model in (Sector, StationParamRow, StationMetricRow):
-        col = model.name if model is Sector else model.cell_name
+    sector_filter = group_sql_filter(Sector.city, Sector.operator, user)
+    sector_q = db.query(Sector.name).filter(Sector.name.like(f"%{keyword}%"))
+    if sector_filter is not None:
+        sector_q = sector_q.filter(sector_filter)
+    sector_names = sorted({n for (n,) in sector_q.distinct().limit(limit).all() if n})
+    if any(n.lower() == keyword.strip().lower() for n in sector_names):
+        return sector_names
+    names.extend(n for n in sector_names if n not in names)
+    for model in (StationParamRow, StationMetricRow):
+        col = model.cell_name
         q = db.query(col).filter(col.like(f"%{keyword}%"))
         f = group_sql_filter(model.city, model.operator, user)
         if f is not None:
