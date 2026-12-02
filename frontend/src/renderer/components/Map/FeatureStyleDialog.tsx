@@ -296,6 +296,8 @@ export default function FeatureStyleDialog({ open, data, layerName, onClose }: F
 
   useEffect(() => {
     if (!open) return
+    // dblclick 的原生选词可能在弹窗渲染后才落到标签上，打开时清一次选区兜底
+    window.getSelection()?.removeAllRanges()
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
     }

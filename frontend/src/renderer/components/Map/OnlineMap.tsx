@@ -3326,6 +3326,8 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
       const hits = collectFeatureHits(e.latlng)
       if (hits.length === 0) return
       L.DomEvent.stopPropagation(e)
+      // 阻止 dblclick 默认选词，避免选区落到同步弹出的属性框标签上
+      L.DomEvent.preventDefault(e.originalEvent || e)
       const h = hits[0]
       if (h.geometry) highlightFeature(h)
       useLayerEditStore.getState().setInspectFeature({

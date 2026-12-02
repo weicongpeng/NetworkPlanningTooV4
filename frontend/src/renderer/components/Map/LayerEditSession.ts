@@ -810,6 +810,9 @@ export class LayerEditSession {
     // 双击要素（"选择"工具激活时）弹出图形属性 + 风格配置
     target.on('dblclick', (e: any) => {
       L.DomEvent.stopPropagation(e)
+      // 阻止浏览器 dblclick 默认选词：弹窗在 handler 里同步渲染，若不清掉，
+      // 原生选区会落到新出现的属性标签上，表现为所有标签被高亮选中。
+      L.DomEvent.preventDefault(e.originalEvent || e)
       if (this.drawTool !== 'none' || !this.selectMode) return
       this.select(editId, realLeaf)
       useLayerEditStore.getState().setInspectFeature({
