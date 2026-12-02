@@ -6,6 +6,8 @@
 - map 类型：`data/<data_id>/` 下的全部图层文件（TAB 全套 + layers.json）
 - geo_data 类型（地理化数据）：`data/<data_id>/` 下的全部内容（真身是 default.json，
   源 Excel 只是解析输入）+ 源文件副本（供接收端反向 push 时再次打包）
+- station_params/station_metrics/station_alarms（网优助手）：uploads/<data_id>.<suffix>
+  源文件；接收端按原 data_id 重建 Workbook + station_*_rows，不能走工参解析管线
 
 解包落盘的硬性要求（踩过/会踩的坑）：
 - **先删后插**：`_save_to_sqlite` 只 upsert Workbook + 追加 Site/Sector，
@@ -48,6 +50,22 @@ def _is_geo_entry(entry: Dict[str, Any]) -> bool:
 def _is_merged_params_entry(entry: Dict[str, Any]) -> bool:
     """现网工参合并（中兴）产物：列结构与全量工参不同，不能走工参解析管线。"""
     return entry.get("fileType") == "merged_current_params"
+
+
+def _is_station_entry(entry: Dict[str, Any]) -> bool:
+    """网优助手数据集：基站参数/指标/历史告警。"""
+    from app.services.assistant.ingest_service import DATASET_TYPES
+
+    return entry.get("fileType") in DATASET_TYPES
+
+
+def _station_source_file(data_id: str) -> Path:
+    """助手数据集源文件固定落在 uploads/<id>.<suffix>（含 csv/txt）。"""
+    for ext in (".xlsx", ".xls", ".csv", ".txt", ".zip"):
+        candidate = settings.UPLOAD_DIR / f"{data_id}{ext}"
+        if candidate.is_file():
+            return candidate
+    raise DatasetPackageError(f"助手数据集源文件缺失：{data_id}")
 
 
 # ---------------------------------------------------------------- 内部工具
@@ -151,6 +169,7 @@ def build_package(data_id: str, *, workdir: Optional[Path] = None) -> Dict[str, 
     entry_type = entry.get("type") or "excel"
     is_geo = _is_geo_entry(entry)
     is_merged = _is_merged_params_entry(entry)
+    is_station = _is_station_entry(entry)
     # 目录型数据集：map 的图层文件、geo_data 的 default.json、合并产物 original.xlsx 都在 data/<id>/ 下
     packs_directory = entry_type == "map" or is_geo or is_merged
 
@@ -184,8 +203,9 @@ def build_package(data_id: str, *, workdir: Optional[Path] = None) -> Dict[str, 
                     if src is not None:
                         zf.write(src, f"{SOURCE_PREFIX}{src.suffix.lower()}")
             else:
-                _ensure_excel_synced(data_id, entry)
-                src = _locate_source_file(data_id, entry)
+                if not is_station:
+                    _ensure_excel_synced(data_id, entry)
+                src = _station_source_file(data_id) if is_station else _locate_source_file(data_id, entry)
                 _assert_source_intact(src)
                 zf.write(src, f"{SOURCE_PREFIX}{src.suffix.lower()}")
     except Exception:
@@ -235,6 +255,7 @@ def install_package(
     entry_type = source_entry.get("type") or "excel"
     is_geo = _is_geo_entry(source_entry)
     is_merged = _is_merged_params_entry(source_entry)
+    is_station = _is_station_entry(source_entry)
     backup: Dict[str, Any] = {}
 
     # 1. 解到临时目录并先落到 staging：校验/准备期间旧数据完全不动，
@@ -346,6 +367,22 @@ def install_package(
         else:
             # 接收端也要有 Workbook 行：否则重启对账/按组清理时这个条目会被当作残余
             _upsert_merged_workbook(data_id, new_entry, user_id, city, operator)
+    elif is_station:
+        # 助手数据集：不能走 _process_upload_sync（会当成普通工参解析并抹掉 station_*_rows）
+        new_entry["status"] = "ready"
+        new_entry.pop("errorMessage", None)
+        src = _station_source_file(data_id)
+        new_entry["originalPath"] = str(src)
+        try:
+            from app.services.assistant import ingest_service
+
+            ingest_service.restore_dataset(
+                data_id, src, new_entry, user_id, city, operator)
+        except Exception as exc:  # noqa: BLE001
+            _restore_dataset(data_id, backup)
+            raise DatasetPackageError(f"助手数据集恢复失败：{exc}") from exc
+        data_service.index[data_id] = new_entry
+        data_service._save_index()
     else:
         new_entry["status"] = "processing"
         data_service.index[data_id] = new_entry
@@ -453,9 +490,16 @@ def _restore_dataset(data_id: str, backup: Dict[str, Any]) -> None:
                 data_service._bump_revision(data_id, deleted=False)
             except Exception as exc:  # noqa: BLE001
                 logger.warning(f"[数据集解包] 回滚修订号失败 {data_id}: {exc}")
-            # 文件回来了，但 SQLite 行已被删：按原文件重新入库，否则列表/地图看到空工参
+            # 文件回来了，但 SQLite 行已被删：按原文件重新入库，否则列表/地图看到空数据
             try:
-                data_service._process_upload_sync(data_id)
+                if _is_station_entry(entry):
+                    from app.services.assistant import ingest_service
+
+                    ingest_service.restore_dataset(
+                        data_id, _station_source_file(data_id), entry,
+                        entry.get("user_id"), entry.get("city"), entry.get("operator"))
+                else:
+                    data_service._process_upload_sync(data_id)
             except Exception as exc:  # noqa: BLE001
                 logger.error(f"[数据集解包] 回滚后重建 SQLite 行失败 {data_id}: {exc}")
         logger.warning(f"[数据集解包] 安装失败，已回滚原数据集: {data_id}")

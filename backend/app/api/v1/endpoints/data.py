@@ -894,7 +894,10 @@ async def list_data(
     """获取数据列表（支持分页，按（地市+运营商）组隔离；含网优助手基站参数/指标/告警）"""
     try:
         from app.services.assistant import ingest_service as _ingest
-        assistant_items = _ingest.list_datasets(current_user)
+        # 助手数据集已登记进统一索引（桌面同步需要），列表里只补索引尚未覆盖的存量条目
+        indexed_ids = set(data_service.index)
+        assistant_items = [item for item in _ingest.list_datasets(current_user)
+                           if item["id"] not in indexed_ids]
 
         # 主路径：使用内存索引（由 index.json 支持，传统文件处理逻辑）
         items = data_service.list_data(page=page, page_size=page_size, user=current_user)
@@ -913,16 +916,12 @@ async def list_data(
             workbooks = None
 
         if workbooks:
-            from app.services.assistant import ingest_service as _ingest
-            assistant_items = _ingest.list_datasets(current_user)
             merged = list(workbooks) + assistant_items
             total = len(merged)
             start = (page - 1) * page_size
             paginated = merged[start:start + page_size]
             return {"success": True, "data": paginated, "total": total, "page": page, "page_size": page_size}
 
-        from app.services.assistant import ingest_service as _ingest
-        assistant_items = _ingest.list_datasets(current_user)
         return {"success": True, "data": assistant_items,
                 "total": len(assistant_items), "page": page, "page_size": page_size}
     except Exception as e:

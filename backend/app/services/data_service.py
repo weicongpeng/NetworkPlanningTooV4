@@ -7892,8 +7892,10 @@ class DataService:
                         data_copy["status"] = DataStatus.ERROR
                     elif data_copy["status"] == "partial":
                         data_copy["status"] = DataStatus.PARTIAL
-                # 确保必填字段存在
-                if "size" not in data_copy:
+                # 确保必填字段存在：存量 Workbook 的 size 可能是 None（旧导入路径
+                # 在 move 源文件后 stat 失败），DataItem 只接受 int，缺键的旧兜底
+                # 拦不住 None，会让整条数据集被跳过（列表里凭空消失）。
+                if data_copy.get("size") is None:
                     data_copy["size"] = 0
                 if "uploadDate" not in data_copy:
                     data_copy["uploadDate"] = datetime.now().isoformat()

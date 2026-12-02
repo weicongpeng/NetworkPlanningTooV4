@@ -167,13 +167,41 @@ def _is_metric_col(col: str, series: pd.Series) -> bool:
     return numeric.notna().mean() > 0.8
 
 
+def _register_sync_entry(wb_id: str, wb_type: str, original_name: str,
+                         meta: Dict[str, Any], saved: Path, size: Optional[int],
+                         user_id: Optional[int], city: Optional[str],
+                         operator: Optional[str], created: str) -> None:
+    """登记到统一索引：桌面共享同步的清单/指纹/打包只认 data_service.index。"""
+    from app.services.data_service import data_service
+
+    data_service.index[wb_id] = {
+        "id": wb_id,
+        "name": original_name,
+        "type": "excel",
+        "fileType": wb_type,
+        "size": size or 0,
+        "uploadDate": created,
+        "status": "ready",
+        "originalPath": str(saved),
+        "metadata": meta,
+        "user_id": user_id,
+        "city": city,
+        "operator": operator,
+    }
+    data_service._save_index()
+    data_service._bump_revision(wb_id)
+
+
 def ingest_file(file_path: str, original_name: str, user_id: int,
                 city: Optional[str] = None, operator: Optional[str] = None,
-                data_type: Optional[str] = None) -> Dict[str, Any]:
+                data_type: Optional[str] = None, *,
+                workbook_id: Optional[str] = None,
+                notify_sync: bool = True) -> Dict[str, Any]:
     """解析并入库。返回 workbook 摘要 dict。失败抛 ValueError（含中文原因）
 
     city/operator: 数据所属组（地市+运营商）归属快照，取自上传者。
     data_type: 数据集类型；参数/指标不传时按有无时间列推断，告警必须显式指定。
+    workbook_id: 同步解包时沿用服务器 data_id；notify_sync: 解包侧不重复记账。
     """
     path = Path(file_path)
     df = _read_table(path)
@@ -188,15 +216,16 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
         wb_type = data_type if data_type in (PARAM_TYPE, METRIC_TYPE) else (
             METRIC_TYPE if col["time"] else PARAM_TYPE)
 
-    wb_id = str(uuid.uuid4())
+    wb_id = workbook_id or str(uuid.uuid4())
     created = _now()
     saved = settings.UPLOAD_DIR / f"{wb_id}{path.suffix.lower()}"
-    shutil.move(str(path), str(saved))
+    if path.resolve() != saved.resolve():
+        shutil.move(str(path), str(saved))
 
     wb = Workbook(
         id=wb_id, user_id=user_id, city=city, operator=operator,
         name=original_name, file_type=wb_type,
-        status="processing", size=path.stat().st_size if path.exists() else None,
+        status="processing", size=saved.stat().st_size if saved.is_file() else None,
         original_path=str(saved), created_at=created,
     )
     # 先提交 Workbook，行数据外键才合法
@@ -223,7 +252,7 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
                         "columns": profile.profile_columns(df, fields, dim_cols)}
     except Exception:
         # 解析失败：清理半成品 Workbook，避免孤儿元数据
-        delete_dataset(wb_id)
+        delete_dataset(wb_id, notify_sync=False)
         raise
 
     with SessionLocal() as db:
@@ -233,7 +262,23 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
         db.commit()
         summary = _wb_summary(obj)
 
+    if notify_sync:
+        _register_sync_entry(wb_id, wb_type, original_name, meta, saved,
+                             summary.get("size"), user_id, city, operator, created)
     return summary
+
+
+def restore_dataset(workbook_id: str, source_path: Path, entry: Dict[str, Any],
+                    user_id: Optional[int], city: Optional[str],
+                    operator: Optional[str]) -> Dict[str, Any]:
+    """桌面同步解包：按原 data_id 重建助手数据集（不重复登记索引/修订号）。"""
+    wb_type = entry.get("fileType")
+    if wb_type not in DATASET_TYPES:
+        raise ValueError(f"不支持的助手数据集类型：{wb_type}")
+    return ingest_file(
+        str(source_path), entry.get("name") or workbook_id, user_id, city, operator,
+        wb_type, workbook_id=workbook_id, notify_sync=False,
+    )
 
 
 def _ingest_alarms(df: pd.DataFrame, wb_id: str, user_id: int, created: str,
@@ -366,7 +411,7 @@ def list_datasets(user=None) -> List[Dict[str, Any]]:
         return [_wb_summary(wb) for wb in q.order_by(Workbook.created_at.desc()).all()]
 
 
-def delete_dataset(workbook_id: str, user=None) -> bool:
+def delete_dataset(workbook_id: str, user=None, *, notify_sync: bool = True) -> bool:
     """删除助手数据集：行数据 + Workbook 元数据 + 原始文件（按数据组隔离）。"""
     from app.services.data_group import group_sql_filter
 
@@ -378,6 +423,7 @@ def delete_dataset(workbook_id: str, user=None) -> bool:
         wb = q.first()
         if not wb or wb.file_type not in DATASET_TYPES:
             return False
+        city, operator = wb.city, wb.operator
         db.execute(delete(StationParamRow).where(StationParamRow.workbook_id == workbook_id))
         db.execute(delete(StationMetricRow).where(StationMetricRow.workbook_id == workbook_id))
         db.execute(delete(StationAlarmRow).where(StationAlarmRow.workbook_id == workbook_id))
@@ -387,4 +433,11 @@ def delete_dataset(workbook_id: str, user=None) -> bool:
                 p.unlink()
         db.delete(wb)
         db.commit()
-        return True
+
+    if notify_sync:
+        from app.services.data_service import data_service
+
+        data_service.index.pop(workbook_id, None)
+        data_service._save_index()
+        data_service._bump_revision(workbook_id, deleted=True, group=(city, operator))
+    return True
