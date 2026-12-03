@@ -75,7 +75,7 @@ interface DataState {
     stats?: Record<string, { matched: number; appended: number }> | null
     dataset?: { id: string; name: string; sheets: Array<{ name: string; rows: number; matched: number }> } | null
     sceneLayerWarning?: string
-  } | null>>
+  } | null> & { taskFailed?: boolean }>
   downloadTemplate: (templateType: 'full_params' | 'target_cells') => Promise<void>
   addCell: (data: {
     networkType: 'LTE' | 'NR'
@@ -284,6 +284,8 @@ export const useDataStore = create<DataState>((set, get) => ({
 
     // 生成任务ID用于全局跟踪
     const taskId = `param_update_${fullParamId}_${currentParamId}`
+    // 后端已明确判定任务失败（区别于网关/网络瞬时错误，页面不得再靠列表推断为成功）
+    let taskFailed = false
 
     try {
       // 在全局任务store中开始任务
@@ -324,6 +326,7 @@ export const useDataStore = create<DataState>((set, get) => ({
             break
           }
           if (progressData?.status === 'failed') {
+            taskFailed = true
             taskError = progressData?.error || '工参更新失败'
           }
         } catch (pollErr: any) {
@@ -370,7 +373,7 @@ export const useDataStore = create<DataState>((set, get) => ({
       useTaskStore.getState().failTask(taskId, error.message || '工参更新失败')
 
       set({ isUpdating: false, updateProgress: null })
-      return { success: false, message: error.message || '工参更新失败', data: null }
+      return { success: false, message: error.message || '工参更新失败', data: null, taskFailed }
     }
   },
 

@@ -20,7 +20,8 @@ from app.services.data_service import data_service
 
 FULL_ID = "test-upd-full"
 CUR_ID = "test-upd-current"
-LTE_HEADER = ["eNodeB标识", "小区标识", "小区名称", "基站名称", "经度", "纬度"]
+# 含 PCI 列：解析器按列取 _pci，缺列会直接 KeyError（此前夹具缺列，靠吞异常才"通过"）
+LTE_HEADER = ["eNodeB标识", "小区标识", "小区名称", "基站名称", "经度", "纬度", "物理小区识别码"]
 
 
 @pytest.fixture()
@@ -45,9 +46,9 @@ def update_env(tmp_path, monkeypatch):
     ws.append(LTE_HEADER)
     ws.append([])  # 标题/副标题行（解析契约：数据从第 4 行开始）
     ws.append([])
-    rows = [("1001", "1", "A-1"), ("1001", "2", "A-2"), ("1002", "1", "B-1")]
-    for enb, cell, name in rows:
-        ws.append([enb, cell, name, None, 113.0, 23.0])
+    rows = [("1001", "1", "A-1", 1), ("1001", "2", "A-2", 2), ("1002", "1", "B-1", 3)]
+    for enb, cell, name, pci in rows:
+        ws.append([enb, cell, name, None, 113.0, 23.0, pci])
     wb.save(full_dir / "original.xlsx")
     wb.close()
 
@@ -137,9 +138,89 @@ def test_merge_writes_values_and_reports_stats(update_env):
 
     names = _new_excel_values(result["newFileId"], col="基站名称")
     assert names[:3] == ["现网-站1", "现网-站2", "现网-站3"]
-    # 新条目已注册、旧全量工参已替换
-    assert result["newFileId"] in data_service.index
+    # 新条目已注册且真正解析入库（其他功能靠 SQLite 数据），旧全量工参已替换
+    assert data_service.index[result["newFileId"]]["metadata"]["LTESectorCount"] == 3
+    assert data_service._workbook_persisted(result["newFileId"])
     assert FULL_ID not in data_service.index
+
+
+NR_HEADER = ["小区名称", "gNodeB标识", "小区标识", "基站名称", "基站经度", "基站纬度",
+             "移动国家码", "移动网络码", "CGI", "天线方向角", "天线挂高", "小区覆盖类型"]
+
+
+def _overwrite_with_nr_shared_cell_full_params():
+    """把夹具里的 LTE 工参换成 NR：一个共享小区拆成 MNC=01/11 两行且名称一致（可过合规检查）。"""
+    import pandas as pd
+
+    from app.core.config import settings
+
+    rows = [NR_HEADER, [], [],
+            ["N1-隆街镇南-2RRU2", 7906604, 2, "站A", 114.5, 23.6, 460, "01", "7906604-2", 30, 30, 1],
+            ["N1-隆街镇南-2RRU2", 7906604, 2, "站A", 114.5, 23.6, 460, "11", "7906604-2", 30, 30, 1]]
+    pd.DataFrame(rows).to_excel(
+        settings.DATA_DIR / FULL_ID / "original.xlsx",
+        sheet_name="NR Project Parameters", header=False, index=False,
+    )
+
+
+def _write_nr_current_csv(current_dir, rows):
+    """现网 NR CellInfo CSV（网管导出为 GBK）：rows = (gNBId, cellLocalId, plmn, CellName)。"""
+    import pandas as pd
+
+    pd.DataFrame(rows, columns=["gNBId", "cellLocalId", "plmn", "CellName"]).to_csv(
+        current_dir / "NR_CellInfo_20260101000000.csv", index=False, encoding="gbk"
+    )
+
+
+def _data_dir_ids():
+    from app.core.config import settings
+
+    return {p.name for p in settings.DATA_DIR.iterdir() if p.is_dir()}
+
+
+def test_post_update_consistency_violation_cancels_update(update_env):
+    """复现 2026-12-03 河源电联：现网 CSV 里同一共享小区两行 PLMN 的 CellName 不同，
+    工参更新按 PLMN 行逐行写回后触发「同一小区关键属性不一致」。
+
+    此前该异常被吞掉：新工参以 ready 注册但 SQLite 无数据（其他功能用不了），
+    旧工参还被删了，前端却提示更新成功。必须整体失败、保留原工参并带回检查明细。"""
+    from app.services.data_service import SessionLocal
+    from app.models.database import Workbook
+
+    _overwrite_with_nr_shared_cell_full_params()
+    _write_nr_current_csv(update_env["current_dir"], [
+        (7906604, 2, "460-01", "N1-隆街镇南-2RRU3"),
+        (7906604, 2, "460-11", "N1-隆街镇南-2RRU2"),
+    ])
+
+    with pytest.raises(ValueError, match="关键属性不一致") as exc:
+        data_service.update_parameters(FULL_ID, CUR_ID, username="u", user_id=1)
+
+    message = str(exc.value)
+    # 与导入链路一致的检查明细，外加"本次更新已取消"的上下文
+    assert "460_7906604_2（小区名称）" in message
+    assert "原全量工参保持不变" in message
+    # 原工参原封不动：没有注册"ready 但无数据"的新条目，没有落盘残留，数据库无半成品
+    assert set(data_service.index) == {FULL_ID, CUR_ID}
+    assert _data_dir_ids() == {FULL_ID, CUR_ID}
+    db = SessionLocal()
+    try:
+        assert db.query(Workbook).count() == 0
+    finally:
+        db.close()
+
+
+def test_update_fails_when_new_workbook_not_persisted(update_env, monkeypatch):
+    """_save_to_sqlite 把写入异常当"非致命"吞掉：没入库的新工参不能注册成 ready 再删掉旧工参。"""
+    _write_current_csv(update_env["current_dir"], [("1001", "1", "现网-站1")])
+    monkeypatch.setattr(data_service, "_save_to_sqlite", lambda **kwargs: None)
+
+    with pytest.raises(ValueError, match="写入数据库失败") as exc:
+        data_service.update_parameters(FULL_ID, CUR_ID, username="u", user_id=1)
+
+    assert "原全量工参保持不变" in str(exc.value)
+    assert set(data_service.index) == {FULL_ID, CUR_ID}
+    assert _data_dir_ids() == {FULL_ID, CUR_ID}
 
 
 # ---------------------------------------------------------------- 桌面端补拉

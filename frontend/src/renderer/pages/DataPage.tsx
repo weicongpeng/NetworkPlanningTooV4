@@ -947,10 +947,18 @@ export function DataPage() {
 
      // 记录上一次接收到的日志行数，避免重复
      let lastLogCount = 0
+     // 后端已明确判定任务失败（如更新后的合规性检查未通过）：必须把报错原样给用户
+     let taskFailed = false
 
      try {
          const result = await updateParameters(selectedFullParamId, selectedCurrentParamId, outputAllColumns, selectedSceneLayerId)
          console.log('Update parameters result:', result);
+
+        taskFailed = Boolean(result?.taskFailed)
+        if (taskFailed) {
+            // 没有新文件可等：不再轮询列表（白等约 7.5 秒），直接进入失败分支
+            throw new Error(result?.message || t('data.updateFailed') || '工参更新失败')
+        }
 
          // 获取 taskId 用于轮询后端终端日志
          const taskId = result?.data?.taskId;
@@ -1058,26 +1066,31 @@ export function DataPage() {
            error: err
          });
 
-         // 发生错误时也尝试刷新列表，看更新是否实际成功
-         try {
-             console.log('[工参更新] 尝试刷新列表检查实际状态...')
-             await fetchList(1, 50, true)
-             const newItems = useDataStore.getState().items
-             const hasNewFullParam = newItems.some(i => i.fileType === 'full_params' && i.id !== selectedFullParamId)
-             if (hasNewFullParam) {
-                 setUpdateSuccess(`${t('data.updateSuccess') || '更新成功'}！${t('data.savedToSystem') || '文件已保存在系统内。'}`)
-                 setSelectedFullParamId('')
-                 setSelectedCurrentParamId('')
-                 return
-             }
-         } catch {
-             // 刷新失败不影响错误提示
-         }
+        // 只有网关/网络瞬时错误才可能"后端其实已成功"，才靠刷新列表兜底；
+        // 后端已明确失败时同组若有别的全量工参，会被误判成成功而吞掉报错
+        if (!taskFailed) {
+            try {
+                console.log('[工参更新] 尝试刷新列表检查实际状态...')
+                await fetchList(1, 50, true)
+                const newItems = useDataStore.getState().items
+                const hasNewFullParam = newItems.some(i => i.fileType === 'full_params' && i.id !== selectedFullParamId)
+                if (hasNewFullParam) {
+                    setUpdateSuccess(`${t('data.updateSuccess') || '更新成功'}！${t('data.savedToSystem') || '文件已保存在系统内。'}`)
+                    setSelectedFullParamId('')
+                    setSelectedCurrentParamId('')
+                    return
+                }
+            } catch {
+                // 刷新失败不影响错误提示
+            }
+        }
 
-         setUpdateSuccess(null);
-         alert(`${t('data.updateFailed') || '工参更新失败'}: ${errorMsg}\n\n${t('data.updateFailedHint') || '提示：'} ${t('data.tryRefreshHint') || '请尝试刷新数据列表后重试。如果问题持续，请重启后端服务。'}`);
-     }
-   }
+        setUpdateSuccess(null);
+        // 后端已明确失败时报错自带处理指引；"服务重启/缓存过期"的排查提示会把用户引去重启而不是改数据
+        const hint = taskFailed ? '' : `\n\n${t('data.updateFailedHint') || '提示：'} ${t('data.tryRefreshHint') || '请尝试刷新数据列表后重试。如果问题持续，请重启后端服务。'}`;
+        alert(`${t('data.updateFailed') || '工参更新失败'}: ${errorMsg}${hint}`);
+    }
+  }
 
   // 筛选文件列表
   const fullParamFiles = items.filter(i => i.fileType === 'full_params')

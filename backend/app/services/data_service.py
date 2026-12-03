@@ -1662,7 +1662,7 @@ class DataService:
         safe_print(f"[DataService] 解析新文件并写入 SQLite...")
         metadata = {}
         # 组归属继承自目标全量工参（数据归组所有，不随操作者改变）
-        # 注意：这些值在解析失败时仍要用于注册新条目，必须在 try 外先算好
+        # 入库成功后第 9/10 步要用它们注册新条目、清理同组旧工参，必须在 try 外先算好
         user_id_val = full_info.get("user_id", 1)
         group_city = full_info.get("city")
         group_operator = full_info.get("operator")
@@ -1708,11 +1708,24 @@ class DataService:
                 city=group_city,
                 operator=group_operator,
             )
+            # _save_to_sqlite 把写入异常当"非致命"吞掉；工参更新里新工参没入库就替换旧工参，
+            # 全组就没有可用工参了，这里必须当成失败
+            if not self._workbook_persisted(new_data_id):
+                raise RuntimeError("更新后的全量工参写入数据库失败，请稍后重试")
 
         except Exception as e:
-            safe_print(f"[DataService] 解析新文件失败: {e}")
-            # 即使解析失败，文件已经生成，我们还是注册它
-            pass
+            # 更新后的工参没过合规性检查（如 NR 同一小区关键属性不一致）或入库失败时，
+            # 不能注册成"ready 但无数据"的条目：下游功能读不到数据，旧工参随后还会被删掉。
+            # 整体失败并保留原工参；已落盘的新文件必须清掉，否则启动对账会把它当孤儿数据恢复。
+            safe_print(f"[DataService] 更新后的工参无法入库，取消本次更新: {e}")
+            shutil.rmtree(new_data_dir, ignore_errors=True)
+            # 现网值是按 PLMN 行逐行写回的，共享小区各 PLMN 行取值不一致多来自现网工参本身
+            detail = str(e).rstrip("。")
+            hint = (
+                "。请核对现网工参与全量工参源文件中对应小区的取值，修正后重新上传后再次执行工参更新"
+                if isinstance(e, ValueError) else ""
+            )
+            raise ValueError(f"工参更新已取消，原全量工参保持不变。{detail}{hint}") from e
 
         # 8. 注册新文件 & 保存到原始路径（如果存在）
         # 复制一份到uploads目录以便下载（模拟上传行为）
@@ -1822,6 +1835,15 @@ class DataService:
             "stats": stats,
             "sceneLayerWarning": scene_matcher.warning if not scene_matcher.available else "",
         }
+
+    @staticmethod
+    def _workbook_persisted(data_id: str) -> bool:
+        """Workbook 行是否已入库（_save_to_sqlite 吞掉写入异常，调用方据此判定是否真写成功）。"""
+        db = SessionLocal()
+        try:
+            return db.query(Workbook.id).filter(Workbook.id == data_id).first() is not None
+        finally:
+            db.close()
 
     # === 现网工参合并（中兴网管 CellInfo） ===
     # 输出列顺序固定；值与全量工参按对应列名匹配填充（列名兼容常见别名）。
