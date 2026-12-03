@@ -14,7 +14,6 @@ from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -22,7 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from app.core.config import settings
 from app.services import desktop_screenshot_settings as screenshot_cfg
 from app.core.database import get_db
-from app.core.security import get_current_admin_user, get_current_user, security_scheme
+from app.core.security import get_current_admin_user, get_current_user
 from app.core.startup_gate import mark_login_completed
 from app import desktop_bridge
 from app.models.database import User
@@ -52,23 +51,6 @@ async def _require_desktop_fast() -> None:
     占满时，连「最小化/最大化」和 400ms 截图热键轮询都会排队几十秒。
     """
     _require_desktop()
-
-
-async def _require_desktop_window_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
-) -> None:
-    """窗口控制/状态查询专用轻量鉴权：只校验本机 JWT 签名，不碰数据库。
-
-    ``get_current_user`` 依赖同步 generator ``get_db``，Starlette 会为它申请 anyio
-    线程池 token 并在请求结束时再申请一次。桌面共享模式打开「项目沟通」后，
-    IM 的 1.5s 无节流轮询叠加最多 12s×2 的慢 relay 会把默认 40 个 token 占满，
-    连依赖注入都排不上队 —— 用户看到的就是「点最小化/最大化几十秒没反应」。
-
-    窗口动作不读写任何业务数据，验签足够；其它桌面端点（截图热键、取景等）
-    本来就无鉴权，本机后端也只绑 127.0.0.1，这里不会降低实际防护。
-    """
-    if credentials is None or auth_service.decode_token(credentials.credentials) is None:
-        raise HTTPException(status_code=401, detail="请先登录")
 
 
 def _raise_cloud_error(exc: cloud.CloudError) -> None:
@@ -1737,7 +1719,6 @@ class ImDownloadModeRequest(BaseModel):
 async def desktop_window_control(
     payload: WindowControlRequest,
     _: None = Depends(_require_desktop_fast),
-    __: None = Depends(_require_desktop_window_user),
 ) -> Dict[str, Any]:
     """frameless 窗口自绘标题栏的窗口动作：最小化/最大化还原/关闭/边缘缩放/回焦。
 
@@ -1778,7 +1759,6 @@ async def desktop_screenshot_hotkey(
 @router.get("/window-state")
 async def desktop_window_state(
     _: None = Depends(_require_desktop_fast),
-    __: None = Depends(_require_desktop_window_user),
 ) -> Dict[str, Any]:
     """查询窗口状态缓存（maximized/fullscreen），供自绘标题栏在窗口聚焦时校准按钮图标。"""
     from app import desktop_bridge

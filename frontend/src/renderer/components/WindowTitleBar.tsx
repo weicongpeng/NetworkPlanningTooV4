@@ -59,6 +59,7 @@ export function WindowTitleBar() {
   const { t } = useTranslation()
   const desktopMode = useAuthStore((s) => s.desktopMode)
   const desktopRunMode = useAuthStore((s) => s.desktopRunMode)
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
   const unreadTotal = useImStore((s) => s.unreadTotal)
   // 单机模式没有跨用户通信能力，与 ImHost 保持同一判定，按钮禁用并给出提示
   const standalone = desktopMode && desktopRunMode === 'standalone'
@@ -175,7 +176,10 @@ export function WindowTitleBar() {
 
   if (!desktopMode) return null
 
-  const title = desktopStatus?.title || t('common.appName', '网优引擎')
+  // 登录页尚未选定运行模式，状态后缀只会显示「离线模式」；登录后仍保留实时状态
+  const title = isAuthenticated
+    ? (desktopStatus?.title || t('common.appName', '网优引擎'))
+    : t('common.appName', '网优引擎')
 
   return (
     <>

@@ -47,7 +47,7 @@ describe('WindowTitleBar', () => {
   })
   afterEach(() => {
     cleanup()
-    useAuthStore.setState({ desktopMode: false, desktopRunMode: null })
+    useAuthStore.setState({ desktopMode: false, desktopRunMode: null, isAuthenticated: false })
     useImStore.setState({ open: false, unreadTotal: 0 })
   })
 
@@ -76,6 +76,22 @@ describe('WindowTitleBar', () => {
     expect(downloadSvg?.getAttribute('width')).toBe('14')
     expect(downloadSvg?.getAttribute('stroke-width')).toBe('1.5')
     await waitFor(() => expect(desktopLoginApi.windowState).toHaveBeenCalled())
+  })
+
+  it('登录页标题只显示应用名，不带「离线模式」状态后缀', () => {
+    useAuthStore.setState({ desktopMode: true, desktopRunMode: null, isAuthenticated: false })
+    const { container } = render(<WindowTitleBar />)
+    const title = container.querySelector('[data-titlebar-drag] span')?.textContent
+    expect(title).toBe(i18n.t('common.appName'))
+    expect(title).not.toContain(i18n.t('desktopSync.modeOffline'))
+  })
+
+  it('登录后标题仍带运行模式/同步状态', () => {
+    useAuthStore.setState({ desktopMode: true, desktopRunMode: 'standalone', isAuthenticated: true })
+    const { container } = render(<WindowTitleBar />)
+    const title = container.querySelector('[data-titlebar-drag] span')?.textContent
+    expect(title).toContain(i18n.t('common.appName'))
+    expect(title).toContain(i18n.t('desktopSync.modeStandalone'))
   })
 
   it('标题栏层级高于登录遮罩，登录页仍可点击关闭窗口', () => {
