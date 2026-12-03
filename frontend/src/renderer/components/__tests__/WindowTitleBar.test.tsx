@@ -78,6 +78,22 @@ describe('WindowTitleBar', () => {
     await waitFor(() => expect(desktopLoginApi.windowState).toHaveBeenCalled())
   })
 
+  it('标题栏层级高于登录遮罩，登录页仍可点击关闭窗口', () => {
+    useAuthStore.setState({ desktopMode: true })
+    const { container } = render(<WindowTitleBar />)
+    const bar = container.querySelector('[data-app-titlebar]') as HTMLElement
+    const barZ = Number(bar.className.match(/z-\[(\d+)\]/)?.[1] || 0)
+    // LoginModal / AppDownloadDialog = 9999，DesktopAuthPendingDialog = 10000
+    expect(barZ).toBeGreaterThan(10000)
+    // 顶边缩放热区同样要高于登录遮罩，否则最大化时顶边拖不动
+    const north = container.querySelector('[data-resize-dir="n"]') as HTMLElement
+    const northZ = Number(north.className.match(/z-\[(\d+)\]/)?.[1] || 0)
+    expect(northZ).toBeGreaterThan(10000)
+
+    fireEvent.click(screen.getByTitle(i18n.t('titleBar.close')))
+    expect(desktopLoginApi.windowControl).toHaveBeenCalledWith('close')
+  })
+
   it('点击项目沟通按钮切换全局窗口开关', () => {
     useAuthStore.setState({ desktopMode: true })
     useImStore.setState({ open: false })
