@@ -158,8 +158,9 @@ function computeStats(geometry: any): GeometryStats | null {
   }
 }
 
-function fmtLength(m: number, t: any): string {
-  return m >= 1000 ? `${(m / 1000).toFixed(3)} km` : `${m.toFixed(2)} ${t('map.meters') || '米'}`
+/** 长度统一千米单值展示（与周长口径一致，避免出现两个单位值并排） */
+function fmtLength(m: number): string {
+  return `${(m / 1000).toFixed(3)} km`
 }
 
 /** 周长统一千米（边界/长度类量按需求统一口径） */
@@ -282,6 +283,8 @@ interface FeatureStyleDialogProps {
   data: InspectFeature | null
   layerName?: string
   onClose: () => void
+  /** 批量模式：非空时表示要统一配置的要素；几何统计用 data（代表要素），写入用本数组 */
+  editIds?: string[]
 }
 
 /**
@@ -289,10 +292,12 @@ interface FeatureStyleDialogProps {
  * 上半部分是几何统计（类型/节点数/长度/周长/面积/中心点），
  * 下半部分是风格配置（图形类型、颜色、边框色、边框线型、线宽、点大小）。
  */
-export default function FeatureStyleDialog({ open, data, layerName, onClose }: FeatureStyleDialogProps) {
+export default function FeatureStyleDialog({ open, data, layerName, onClose, editIds }: FeatureStyleDialogProps) {
   const { t } = useTranslation()
   const drawStyleMap = useMapStore((s) => s.mapSettings.drawStyleMap)
   const updateFeatureStyle = useLayerEditStore((s) => s.updateFeatureStyle)
+  const updateFeaturesStyle = useLayerEditStore((s) => s.updateFeaturesStyle)
+  const batchCount = editIds?.length || 0
 
   useEffect(() => {
     if (!open) return
@@ -329,12 +334,13 @@ export default function FeatureStyleDialog({ open, data, layerName, onClose }: F
 
   if (!open || !data || !stats || !style) return null
 
-  const canEdit = !!data.editable && !!data.layerId && !!data.editId
+  const canEdit = !!data.editable && !!data.layerId && (batchCount > 0 || !!data.editId)
   const patch = (p: Record<string, any>) => setStyle((s) => ({ ...(s || {}), ...p }))
 
   const apply = () => {
     if (!canEdit) return
-    updateFeatureStyle(data.layerId, data.editId!, style)
+    if (batchCount > 0) updateFeaturesStyle(data.layerId!, editIds!, style)
+    else updateFeatureStyle(data.layerId!, data.editId!, style)
     onClose()
   }
 
@@ -350,12 +356,19 @@ export default function FeatureStyleDialog({ open, data, layerName, onClose }: F
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold text-foreground min-w-0">
             <Ruler size={16} className="text-primary shrink-0" />
-            <span className="truncate">{t('map.featureStyleTitle') || '图形属性'}</span>
+            <span className="truncate">
+              {batchCount > 1
+                ? t('map.batchStyleTitle', { count: batchCount }) || `批量风格配置（${batchCount} 个要素）`
+                : t('map.featureStyleTitle') || '图形属性'}
+            </span>
           </div>
           <button className="text-muted-foreground hover:text-foreground transition-colors" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
+        {batchCount > 0 ? (
+          <div className="text-xs text-muted-foreground truncate">{t('map.batchStyleHint') || '所选要素统一应用以下风格'}</div>
+        ) : null}
         {data.name || layerName || data.layerName ? (
           <div className="text-xs text-muted-foreground truncate">
             {[data.name, layerName || data.layerName].filter(Boolean).join(' · ')}
@@ -371,7 +384,7 @@ export default function FeatureStyleDialog({ open, data, layerName, onClose }: F
           {stats.lengthM !== null && (
             <>
               <span className="text-xs text-muted-foreground">{t('map.geomLength') || '长度'}</span>
-              <span className="text-xs text-foreground text-right">{fmtLength(stats.lengthM, t)}</span>
+              <span className="text-xs text-foreground text-right">{fmtLength(stats.lengthM)}</span>
             </>
           )}
           {stats.perimeterM !== null && (

@@ -196,6 +196,18 @@ const __sharedMeasureModeRef: { current: boolean } = { current: false }
 const __sharedMeasurePointsRef: { current: Array<{ lng: number; lat: number }> } = { current: [] }
 const __sharedFinishMeasurementRef: { current: (() => void) | null } = { current: null }
 const __sharedHandleMapClickRef: { current: ((event: any) => void) | null } = { current: null }
+// 批量风格右键菜单回调：map.on('contextmenu') 在地图初始化时绑定一次，闭包会冻结首版 props，
+// 必须用模块级 ref 每次渲染同步，否则 onBatchStyleMenu 恒为 undefined。
+type BatchStyleMenuPayload = {
+  x: number; y: number; layerId: string; layerName: string | null
+  editIds: string[]; geometry: any; properties: Record<string, any>
+}
+const __sharedBatchStyleMenuRef: { current: ((payload: BatchStyleMenuPayload) => void) | null } = { current: null }
+const __sharedBatchStyleMixedRef: { current: (() => void) | null } = { current: null }
+// handler 本体也放模块级 ref：地图监听器绑定在首次挂载，闭包里的组件 ref 随后失效。
+const __sharedHandleBatchContextRef: { current: ((event: any) => void) | null } = { current: null }
+// 工作集几何变更时清掉选择工具留下的旧几何副本（订阅 effect 早于 clearSelectHighlight 定义，用 ref 转发）
+const __sharedClearSelectHighlightRef: { current: (() => void) | null } = { current: null }
 // 测量预览虚线/标签：mousemove 监听器在地图首次创建时内联绑定（闭包冻结在首次组件实例），
 // 若用组件 useRef，跨页面缓存复用后新实例的 ref 为 null，ESC/切菜单/卸载时清不到旧闭包创建的预览图层，故提升为模块级共享
 const __sharedShadowLineRef: { current: any } = { current: null }
@@ -313,6 +325,18 @@ interface OnlineMapProps {
   selectionMode?: 'none' | 'point' | 'circle' | 'polygon' | 'boundary'
   /** 结束圈选模式回调 */
   onSelectionModeEnd?: () => void
+  /** 编辑态选中≥2个同类型要素时右键命中：弹出批量风格菜单 */
+  onBatchStyleMenu?: (payload: {
+    x: number
+    y: number
+    layerId: string
+    layerName: string | null
+    editIds: string[]
+    geometry: any
+    properties: Record<string, any>
+  }) => void
+  /** 圈选命中混合几何类型时的提示 */
+  onBatchStyleMixedType?: () => void
   /** 地图拖拽工具是否启用 */
   mapDragTool?: boolean
   /** 抓取坐标模式 */
@@ -529,6 +553,8 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
   labelSettingsMap = {},
   selectionMode = 'none',
   onSelectionModeEnd,
+  onBatchStyleMenu,
+  onBatchStyleMixedType,
   mapDragTool = false,
   captureMode = false,
   onCaptureCoord,
@@ -852,6 +878,8 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
         const ws = state.workspaces?.[active]
         const prevWs = prev.workspaces?.[active]
         if (ws && ws !== prevWs) {
+          // 旧几何副本（选择高亮）不随 rebuild 更新，先清掉，避免编辑后残留旧线/旧形态
+          __sharedClearSelectHighlightRef.current?.()
           session.setWorkspace(active)
           // 编辑态标签：工作集变化（增删/拖动/撤销）→ 标签候选同步重建
           const ref = mapInfoLayerRefsRef.current.get(active)
@@ -1651,8 +1679,9 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
     setMapInfoLayerVisibility: (layerId: string, visible: boolean) => {
       console.log('[OnlineMap] setMapInfoLayerVisibility called:', { layerId, visible })
 
-      // 热力替换模式：原图形保持隐藏
+      // 热力替换模式：原图形保持隐藏；编辑态原图层也隐藏（编辑副本由会话渲染）
       const wantVisible = visible && !isHeatmapReplacement(layerId)
+        && useLayerEditStore.getState().editableLayerId !== layerId
 
       // 先检查是否是 GeoDataLayer（扇区或多边形类型）
       if (geoDataLayerManagerRef.current) {
@@ -3281,6 +3310,10 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
     selectHighlightLayerIdRef.current = null
   }, [])
 
+  useEffect(() => {
+    __sharedClearSelectHighlightRef.current = clearSelectHighlight
+  }, [clearSelectHighlight])
+
   const highlightFeature = useCallback((hit: OverlappingFeature) => {
     const map = mapInstanceRef.current
     if (!map || !hit.geometry) return
@@ -3924,6 +3957,21 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
   }, [measureMode, closeMapPopups, captureMode, onCaptureCoord, showHitsAtPoint, collectFeatureHits, clearSelectHighlight, highlightFeature, snapToolLatLng, isDragGesture])
 
   /**
+   * 圈选完成后清除青色选择框反馈，但不动 selectedIdsRef / 编辑会话多选集合 ——
+   * 要素选中高亮（渲染）保持不变，仅移除圈选图形本身。
+   */
+  const clearSelectionShapeFeedback = useCallback(() => {
+    if (selectionShapeRef.current) {
+      try { mapInstanceRef.current?.removeLayer(selectionShapeRef.current) } catch { /* ignore */ }
+      selectionShapeRef.current = null
+    }
+    if (selectionRectRef.current) {
+      try { mapInstanceRef.current?.removeLayer(selectionRectRef.current) } catch { /* ignore */ }
+      selectionRectRef.current = null
+    }
+  }, [])
+
+  /**
    * 处理地图右键事件：阻止浏览器默认右键菜单；测距模式下单击右键结束当前测量
    */
   const handleMapContextMenu = useCallback((event: any) => {
@@ -3933,7 +3981,33 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
     if (__sharedMeasureModeRef.current) {
       event.originalEvent.stopPropagation()
       __sharedFinishMeasurementRef.current?.()
+      return
     }
+    const onBatchMenu = __sharedBatchStyleMenuRef.current
+    if (!onBatchMenu) return
+    const store = useLayerEditStore.getState()
+    const session = editSessionRef.current
+    // 门控：仅编辑态、非绘制/节点合并/手形工具时响应；绘制态右键仍用于结束绘制。
+    // 圈选态（selectionMode !== none）恰恰是批量入口场景，圈选完成后模式不会自动复位，
+    // 不能在此排除，否则圈选后右键完全无效。
+    if (!store.editableLayerId || !session || session.isDrawing() || session.isPanToolActive
+      || store.nodeMergeMode) return
+    const src = session.getBatchStyleSource(event.latlng)
+    if (!src) {
+      // 已选≥2个且右键命中已选要素，但类型混合 → 提示；未命中不打扰
+      if (session.getSelectedEditIds().length >= 1) __sharedBatchStyleMixedRef.current?.()
+      return
+    }
+    event.originalEvent.stopPropagation()
+    onBatchMenu({
+      x: event.originalEvent.clientX,
+      y: event.originalEvent.clientY,
+      layerId: store.editableLayerId,
+      layerName: session.getLayerName(),
+      editIds: src.editIds,
+      geometry: src.geometry,
+      properties: src.properties,
+    })
   }, [])
 
   /**
@@ -4633,8 +4707,9 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
     if (geoDataLayerManagerRef.current) {
       const existingLayer = geoDataLayerManagerRef.current.getLayer(layerFile.id)
       if (existingLayer) {
-        // 热力替换模式（显示原图层关闭）下原图形保持隐藏
+        // 热力替换模式（显示原图层关闭）下原图形保持隐藏；编辑态同样不显示原图层
         const wantVisible = layerFile.visible && !isHeatmapReplacement(layerFile.id)
+          && useLayerEditStore.getState().editableLayerId !== layerFile.id
         console.log('[OnlineMap] GeoDataLayer 已存在，直接更新可见性:', wantVisible)
         existingLayer.setVisible(mapInstanceRef.current, wantVisible)
         return
@@ -4996,8 +5071,11 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
             mapInfoLayer.setThematicOverrides(savedThematic)
           }
 
-          // 热力替换模式（启用热力且关闭"显示原图层"）下原图形保持隐藏
+          // 热力替换模式（启用热力且关闭"显示原图层"）下原图形保持隐藏。
+          // 编辑态同理：原图层必须隐藏，由 LayerEditSession 渲染编辑副本；否则任何重建
+          // （refreshData 等）都会把旧几何重新挂回，表现为"编辑后旧线残留，保存才消失"。
           const wantVisible = layerFile.visible && !isHeatmapReplacement(layerFile.id)
+            && useLayerEditStore.getState().editableLayerId !== layerFile.id
           console.log('[OnlineMap] Layer created:', layerFile.id, 'visible:', wantVisible)
 
           // 根据初始可见性决定是否添加到地图
@@ -5550,8 +5628,9 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
           __sharedHandleMapClickRef.current?.(event)
         })
 
-        // 监听地图右键事件，用于结束测量
-        map.on('contextmenu', handleMapContextMenu)
+        // 监听地图右键事件，用于结束测量 + 编辑态批量风格菜单。
+        // 用模块级 ref 转调，避免首次挂载的闭包冻结旧 props/ref。
+        map.on('contextmenu', (e: any) => __sharedHandleBatchContextRef.current?.(e))
 
         // 初始化MapInfo图层管理器（注入共享标签引擎）
         if (!mapInfoLayerManagerRef.current) {
@@ -5838,6 +5917,13 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
     __sharedFinishMeasurementRef.current = finishMeasurement
     __sharedHandleMapClickRef.current = handleMapClick
   }, [handleMapClick, measurePoints, finishMeasurement, measureMode])
+
+  // 批量风格回调同步到模块级 ref（地图监听器闭包冻结在首次挂载）
+  useEffect(() => {
+    __sharedBatchStyleMenuRef.current = onBatchStyleMenu || null
+    __sharedBatchStyleMixedRef.current = onBatchStyleMixedType || null
+    __sharedHandleBatchContextRef.current = handleMapContextMenu
+  }, [onBatchStyleMenu, onBatchStyleMixedType, handleMapContextMenu])
 
   useEffect(() => {
     if (mapInstanceRef.current) {
@@ -7237,7 +7323,9 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
     } else {
       selectionShapeRef.current = feedback
     }
-  }, [collectFeatureHits, selectFeaturesInBoundary, t])
+    // 与矩形/圆/多边形圈选一致：完成后清除选择框反馈
+    clearSelectionShapeFeedback()
+  }, [collectFeatureHits, selectFeaturesInBoundary, t, clearSelectionShapeFeedback])
 
   /**
    * 监听圈选模式变化 - 控制地图拖拽和交互
@@ -7415,7 +7503,8 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
             } else {
               selectionShapeRef.current = newPoly
             }
-            
+            clearSelectionShapeFeedback()
+
             selectionPointsRef.current = []
             setSelectionTip('多边形已闭合，可继续绘制下一个（Shift+单击起点叠加）或按 Ctrl+C 复制')
             L.DomEvent.stopPropagation(e)
@@ -7624,6 +7713,8 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
               newRect.addTo(map)
               selectionRectRef.current = newRect
             }
+            // 圈选完成后移除青色选择框，要素选中高亮保持不变
+            clearSelectionShapeFeedback()
 
             // 清除拖拽预览
             if (dragPreviewRectRef.current) {
@@ -7688,6 +7779,7 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
             selectionShapeRef.current = newCircle
             selectionShapeRef.current.addTo(map)
           }
+          clearSelectionShapeFeedback()
 
           // 清除拖拽预览
           if (dragPreviewCircleRef.current) {
@@ -7745,7 +7837,8 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
         } else {
           selectionShapeRef.current = newPolygon
         }
-        
+        clearSelectionShapeFeedback()
+
         selectionPointsRef.current = []
         setSelectionTip('多边形已闭合，可继续绘制下一个（Shift+双击叠加）或按 Ctrl+C 复制')
       } else {

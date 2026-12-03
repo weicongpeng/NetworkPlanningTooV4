@@ -212,6 +212,12 @@ interface LayerEditState {
   updateFeatureGeometry: (layerId: string, editId: string, geometry: EditFeature['geometry']) => void
   /** 写入单个要素的风格（properties._editStyle，与 MapInfo 自带 _style 区分），仅编辑态要素可用 */
   updateFeatureStyle: (layerId: string, editId: string, style: Record<string, any>) => void
+  /**
+   * 批量写入多个要素的同一风格。一次 set、一份历史快照（Ctrl+Z 整体撤销），
+   * 与 deleteFeatures/mergeFeatures 的批量口径一致。
+   * @returns 实际写入的要素数
+   */
+  updateFeaturesStyle: (layerId: string, editIds: string[], style: Record<string, any>) => number
   /** 合并写入单个要素的属性（如圆/椭圆 _shape/_ellipse 元数据），仅编辑态要素可用 */
   updateFeatureProperties: (layerId: string, editId: string, patch: Record<string, any>) => void
   /**
@@ -745,6 +751,38 @@ export const useLayerEditStore = create<LayerEditState>((set, get) => ({
         },
       }
     }),
+
+  updateFeaturesStyle: (layerId, editIds, style) => {
+    let updated = 0
+    set((s) => {
+      const ws = s.workspaces[layerId]
+      if (!ws || editIds.length === 0) return s
+      const idSet = new Set(editIds)
+      const applied = new Set<string>()
+      const features = ws.features.map((f) => {
+        const id = f.properties?._editId
+        if (!id || !idSet.has(id)) return f
+        updated += 1
+        applied.add(id)
+        return { ...f, properties: { ...(f.properties || {}), _editStyle: style } }
+      })
+      if (updated === 0) return s
+      return {
+        workspaces: {
+          ...s.workspaces,
+          [layerId]: {
+            ...ws,
+            features,
+            changedIds: { ...ws.changedIds, ...Object.fromEntries(Array.from(applied).map((id) => [id, true as const])) },
+            dirty: true,
+            changeCount: ws.changeCount + updated,
+            history: pushHistory(ws),
+          },
+        },
+      }
+    })
+    return updated
+  },
 
   updateFeatureProperties: (layerId, editId, patch) =>
     set((s) => {

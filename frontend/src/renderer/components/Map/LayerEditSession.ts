@@ -345,7 +345,11 @@ export class LayerEditSession {
     if (!sameLayer) this.stopDraw()
     // 同一图层内的要素变化（拖拽/删除/插入顶点、撤销）仅重建，保留选中与顶点把手；
     // 切换图层时才清空选中。
-    if (!sameLayer) this.deselect()
+    if (!sameLayer) {
+      this.deselect()
+      // 切换编辑层时旧层的圈选集合失效，不清会导致新层右键拿到陈旧 editId
+      this.clearShapeSelection()
+    }
     this.rebuild()
   }
 
@@ -734,6 +738,13 @@ export class LayerEditSession {
     if (this.selectedEditId) {
       const leaf = this.findLeafLayer(this.selectedEditId)
       if (leaf) this.showHandles(leaf)
+    }
+    // 圈选高亮层持有几何副本，rebuild 重画要素后旧几何会残留（移动线段见旧轨迹）。
+    // 按当前工作集几何重画，不动 shapeSelectedIds（选中集合与计数不变）。
+    if (this.shapeSelectedIds.size > 0) {
+      this.showShapeSelectionHighlight(this.shapeSelectedFeatures())
+    } else {
+      this.clearShapeSelectLayer()
     }
   }
 
@@ -1807,6 +1818,30 @@ export class LayerEditSession {
     return (ws.features as any[])
       .map((f: any) => f.properties?._editId as string)
       .filter((id: string) => !!id && ids.has(id))
+  }
+
+  /**
+   * 风格配置入口：右键需命中"已选中集合中的要素"，选中≥1个即可，几何类型须一致。
+   * 混合类型拒绝（点样式套到面上无意义），由调用方给出提示。
+   * @returns 命中时返回 editIds + 代表要素（首个选中要素），否则 null
+   */
+  getBatchStyleSource(latLng: L.LatLng): { editIds: string[]; geometry: any; properties: Record<string, any> } | null {
+    const editIds = this.getSelectedEditIds()
+    if (editIds.length < 1) return null
+    // 右键必须落在已选中要素上（弱命中 border 也算，与点选口径一致）
+    const hitIds = new Set(
+      this.getFeaturesAtPoint(latLng).map((h) => h.properties?._editId).filter(Boolean),
+    )
+    if (!editIds.some((id) => hitIds.has(id))) return null
+    if (!this.layerId) return null
+    const ws = useLayerEditStore.getState().getWorkspace(this.layerId)
+    if (!ws) return null
+    const idSet = new Set(editIds)
+    const picked = (ws.features as any[]).filter((f: any) => idSet.has(f.properties?._editId))
+    const kinds = new Set(picked.map((f: any) => geomKind(f.geometry?.type || 'Point')))
+    if (kinds.size !== 1) return null
+    const first = picked[0]
+    return { editIds, geometry: first.geometry, properties: first.properties || {} }
   }
 
   /** 要素合并：选中要素拼成一个多部件要素。成功后清空选区与单选。 */

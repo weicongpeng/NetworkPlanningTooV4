@@ -61,3 +61,26 @@ describe('FeatureStyleDialog 双击打开后的选区清理', () => {
     }
   })
 })
+
+describe('FeatureStyleDialog 长度展示', () => {
+  it('线要素长度只显示单个 km 值（不拼接"公里"重复单位）', () => {
+    render(
+      <FeatureStyleDialog
+        open
+        data={{
+          layerId: '',
+          layerName: '测试图层',
+          name: '测试线',
+          geometry: { type: 'LineString', coordinates: [[114.0596, 22.5428], [114.0696, 22.5428]] },
+          properties: {},
+          editable: false,
+        }}
+        onClose={() => {}}
+      />,
+    )
+    const label = screen.getByText('长度')
+    const value = label.nextElementSibling?.textContent || ''
+    expect(value).toMatch(/^[\d.]+ km$/)
+    expect(value).not.toContain('公里')
+  })
+})

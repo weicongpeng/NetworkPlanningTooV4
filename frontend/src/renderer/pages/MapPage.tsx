@@ -1053,6 +1053,22 @@ export function MapPage() {
   const [toolbarPrefs, setToolbarPrefs] = useState<ToolbarPrefs>(loadToolbarPrefs)
   // 右键弹出的「设置」框位置（相对地图容器）；null 表示关闭
   const [settingsMenu, setSettingsMenu] = useState<{ x: number; y: number } | null>(null)
+  // 编辑态选中多个同类型要素后右键弹出的批量风格菜单与弹窗数据
+  const [batchStyleMenu, setBatchStyleMenu] = useState<{
+    x: number; y: number; layerId: string; layerName: string | null
+    editIds: string[]; geometry: any; properties: Record<string, any>
+  } | null>(null)
+  const [batchStyleHint, setBatchStyleHint] = useState<string | null>(null)
+  const [batchStyleData, setBatchStyleData] = useState<{
+    layerId: string; layerName: string | null; editIds: string[]
+    geometry: any; properties: Record<string, any>
+  } | null>(null)
+
+  useEffect(() => {
+    if (!batchStyleHint) return
+    const timer = window.setTimeout(() => setBatchStyleHint(null), 3000)
+    return () => window.clearTimeout(timer)
+  }, [batchStyleHint])
   // 地图内容区域（设置框据此定位 / 边界钳制）
   const mapAreaRef = useRef<HTMLDivElement>(null)
   // 工具栏最右侧「设置」按钮（设置框的锚点）
@@ -4044,6 +4060,13 @@ export function MapPage() {
                   // 退出框选模式时不清除拖拽工具状态，保留已绘制的框选图形
                   // 框选模式和拖拽工具独立管理
                 }}
+                onBatchStyleMenu={(payload) => {
+                  setBatchStyleMenu(payload)
+                  setSettingsMenu(null)
+                  // 与单要素双击弹窗互斥：避免两个风格弹窗叠加
+                  useLayerEditStore.getState().setInspectFeature(null)
+                }}
+                onBatchStyleMixedType={() => setBatchStyleHint(t('map.batchStyleMixedType') || '选中的要素包含不同类型，请只选择同类型要素')}
                 mapDragTool={mapDragTool}
                 captureMode={captureMode}
                 onCaptureCoord={(lng, lat) => setCaptureCoord({ lng, lat })}
@@ -4239,6 +4262,50 @@ export function MapPage() {
           layerName={layerFiles.find((f) => f.id === inspectFeature.layerId)?.name}
           onClose={() => useLayerEditStore.getState().setInspectFeature(null)}
         />
+      )}
+
+      {/* 编辑态多选右键菜单：批量风格配置 */}
+      {batchStyleMenu && (
+        <>
+          <div className="fixed inset-0 z-[5190]" onClick={() => setBatchStyleMenu(null)} />
+          <div
+            className="fixed z-[5191] rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+            style={{ left: Math.min(batchStyleMenu.x, window.innerWidth - 170), top: Math.min(batchStyleMenu.y, window.innerHeight - 48) }}
+          >
+            <button
+              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-accent"
+              onClick={() => {
+                setBatchStyleMenu(null)
+                setBatchStyleData(batchStyleMenu)
+              }}
+            >
+              <Palette size={14} className="shrink-0" />
+              {t('map.batchStyleMenuItem') || '风格配置'}
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* 批量风格配置弹窗：editIds 非空时 FeatureStyleDialog 走批量写入 */}
+      {viewMode === 'online' && batchStyleData && (
+        <FeatureStyleDialog
+          open
+          data={{
+            layerId: batchStyleData.layerId,
+            layerName: batchStyleData.layerName || undefined,
+            geometry: batchStyleData.geometry,
+            properties: batchStyleData.properties,
+            editable: true,
+          }}
+          editIds={batchStyleData.editIds}
+          onClose={() => setBatchStyleData(null)}
+        />
+      )}
+
+      {batchStyleHint && (
+        <div className="fixed bottom-20 left-1/2 z-[10060] -translate-x-1/2 rounded-md border border-border bg-popover px-4 py-2 text-xs text-foreground shadow-lg">
+          {batchStyleHint}
+        </div>
       )}
 
       {/* 右键弹出的「设置」框：地图设置 + 工具栏设置 */}
