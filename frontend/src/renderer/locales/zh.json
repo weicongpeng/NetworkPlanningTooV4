@@ -577,7 +577,7 @@
     "stationMetricsDesc": "中兴指标(月/天/小时/忙时)，含小区名与时间列",
     "stationParamsLabel": "基站参数",
     "stationMetricsLabel": "基站指标",
-    "stationAlarms": "历史告警（网优助手）",
+    "stationAlarms": "历史告警",
     "stationAlarmsDesc": "中兴 fm-history 历史告警导出；zip 或 xlsx，按组隔离",
     "stationAlarmsLabel": "历史告警",
     "downloadTemplate": "下载模板",

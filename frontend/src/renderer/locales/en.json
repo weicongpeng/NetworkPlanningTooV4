@@ -648,7 +648,7 @@
     "stationMetricsDesc": "ZTE metrics (month/day/hour/busy-hour) with cell name and time",
     "stationParamsLabel": "Station Params",
     "stationMetricsLabel": "Station Metrics",
-    "stationAlarms": "Alarm History (Assistant)",
+    "stationAlarms": "Alarm History",
     "stationAlarmsDesc": "ZTE fm-history alarm export; zip or xlsx, group-scoped",
     "stationAlarmsLabel": "Alarm History",
     "downloadTemplate": "Download Template",

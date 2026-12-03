@@ -1319,7 +1319,7 @@ export function DataPage() {
                 <div className="flex items-center gap-2">
                     <div className="flex-1">
                         <UploadArea
-                            title={t('data.stationAlarms') || '历史告警（网优助手）'}
+                            title={t('data.stationAlarms') || '历史告警'}
                             accept=".zip,.xlsx,.xls,.csv,.txt"
                             onUpload={(e) => handleStationUpload(e, 'station_alarms')}
                             loading={stationBusy === 'station_alarms'}
