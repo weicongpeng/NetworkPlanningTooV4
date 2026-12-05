@@ -4,12 +4,14 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
+  TouchableWithoutFeedback,
   Modal,
   ScrollView,
   Clipboard,
   Alert,
   TextInput,
 } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
 import { useMapStore } from '../../store/mapStore';
 
 export default function SectorInfoPanel() {
@@ -23,9 +25,9 @@ export default function SectorInfoPanel() {
   } = useMapStore();
   const darkMode = useMapStore((s) => s.darkMode);
   const COLORS = darkMode ? DARK_COLORS : LIGHT_COLORS;
+  const navigation = useNavigation<any>();
 
   // ===== 属性过滤搜索 state(hooks 必须在 early return 之前调用) =====
-  const [showAttrSearch, setShowAttrSearch] = useState(false);
   const [attrKeyword, setAttrKeyword] = useState('');
 
   // 构建当前扇区的全部属性字段(含 extraFields),并根据关键字过滤
@@ -76,12 +78,6 @@ export default function SectorInfoPanel() {
         String(v).toLowerCase().includes(lowerKw)
     );
   }, [selectedSector, attrKeyword]);
-
-  // 关闭属性过滤搜索
-  const closeAttrSearch = () => {
-    setShowAttrSearch(false);
-    setAttrKeyword('');
-  };
 
   if (!selectedSector) return null;
 
@@ -161,6 +157,15 @@ export default function SectorInfoPanel() {
     setSelectedSector(null);
   };
 
+  const handleDiagnose = () => {
+    if (!selectedSector?.name) {
+      Alert.alert('提示', '当前小区缺少名称，无法诊断');
+      return;
+    }
+    setSelectedSector(null);
+    navigation.navigate('Diagnosis', { cellName: selectedSector.name });
+  };
+
   const renderField = (label: string, value: any) => {
     if (value === undefined || value === null || value === '') return null;
     return (
@@ -180,6 +185,10 @@ export default function SectorInfoPanel() {
       statusBarTranslucent={true}
     >
       <View style={[styles.modalOverlay, { backgroundColor: COLORS.overlayBg }]}>
+        {/* 点击弹窗外的遮罩区域收起属性框，面板本身置于其上不触发 */}
+        <TouchableWithoutFeedback onPress={() => setSelectedSector(null)}>
+          <View style={StyleSheet.absoluteFill} />
+        </TouchableWithoutFeedback>
         <View style={[styles.panel, { backgroundColor: COLORS.card }]}>
           <View style={[styles.header, { borderBottomColor: COLORS.divider }]}>
             <View style={styles.titleRow}>
@@ -195,46 +204,36 @@ export default function SectorInfoPanel() {
             </TouchableOpacity>
           </View>
 
-          {/* ===== 属性过滤搜索输入区(条件渲染在 header 与 ScrollView 之间) ===== */}
-          {showAttrSearch && (
-            <View style={styles.attrSearchContainer}>
-              <View
-                style={[
-                  styles.attrInputWrap,
-                  {
-                    backgroundColor: COLORS.attrInputBg,
-                    borderColor: COLORS.attrInputBorder,
-                  },
-                ]}
-              >
-                <TextInput
-                  style={[styles.attrInput, { color: COLORS.textPrimary }]}
-                  placeholder="输入属性名或值过滤(如 PCI、TAC、室内)..."
-                  placeholderTextColor={COLORS.attrPlaceholder}
-                  value={attrKeyword}
-                  onChangeText={setAttrKeyword}
-                  autoCorrect={false}
-                  autoCapitalize="none"
-                  autoFocus
-                />
-                {attrKeyword.length > 0 && (
-                  <TouchableOpacity
-                    onPress={() => setAttrKeyword('')}
-                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                  >
-                    <Text style={[styles.attrClearText, { color: COLORS.attrClearText }]}>×</Text>
-                  </TouchableOpacity>
-                )}
+          {/* ===== 属性过滤搜索输入区(常驻在 header 与 ScrollView 之间) ===== */}
+          <View style={styles.attrSearchContainer}>
+            <View
+              style={[
+                styles.attrInputWrap,
+                {
+                  backgroundColor: COLORS.attrInputBg,
+                  borderColor: COLORS.attrInputBorder,
+                },
+              ]}
+            >
+              <TextInput
+                style={[styles.attrInput, { color: COLORS.textPrimary }]}
+                placeholder="输入属性名或值过滤(如 PCI、TAC、室内)..."
+                placeholderTextColor={COLORS.attrPlaceholder}
+                value={attrKeyword}
+                onChangeText={setAttrKeyword}
+                autoCorrect={false}
+                autoCapitalize="none"
+              />
+              {attrKeyword.length > 0 && (
                 <TouchableOpacity
-                  onPress={closeAttrSearch}
+                  onPress={() => setAttrKeyword('')}
                   hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                  style={styles.attrCloseBtn}
                 >
-                  <Text style={[styles.attrCloseText, { color: COLORS.attrClearText }]}>关闭</Text>
+                  <Text style={[styles.attrClearText, { color: COLORS.attrClearText }]}>×</Text>
                 </TouchableOpacity>
-              </View>
+              )}
             </View>
-          )}
+          </View>
 
           <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
             {filteredFields.length > 0 ? (
@@ -247,6 +246,9 @@ export default function SectorInfoPanel() {
           </ScrollView>
 
           <View style={styles.buttonRow}>
+            <TouchableOpacity style={styles.diagnoseBtn} onPress={handleDiagnose}>
+              <Text style={styles.diagnoseBtnText}>诊断</Text>
+            </TouchableOpacity>
             <TouchableOpacity style={[styles.copyBtn, styles.copyBtnFull]} onPress={handleCopy}>
               <Text style={styles.copyBtnText}>复制</Text>
             </TouchableOpacity>
@@ -258,12 +260,6 @@ export default function SectorInfoPanel() {
               onPress={handleToggleFavorite}
             >
               <Text style={styles.actionBtnText}>{isFavorited ? '已收藏' : '收藏'}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.actionBtn, { backgroundColor: '#007AFF' }]}
-              onPress={() => setShowAttrSearch((v) => !v)}
-            >
-              <Text style={styles.actionBtnText}>搜索</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -376,6 +372,18 @@ const styles = StyleSheet.create({
     flex: 1,
     textAlign: 'right',
   },
+  diagnoseBtn: {
+    flex: 1,
+    backgroundColor: '#8E5BD6',
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  diagnoseBtnText: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '600',
+  },
   copyBtn: {
     flex: 1,
     backgroundColor: '#4CAF50',
@@ -409,7 +417,7 @@ const styles = StyleSheet.create({
     gap: 8,
     marginTop: 12,
   },
-  // ===== 新增按钮通用样式(收藏 / 搜索) =====
+  // ===== 收藏按钮样式 =====
   actionBtn: {
     flex: 1,
     paddingVertical: 12,
@@ -442,12 +450,6 @@ const styles = StyleSheet.create({
   attrClearText: {
     fontSize: 16,
     paddingHorizontal: 6,
-  },
-  attrCloseBtn: {
-    marginLeft: 4,
-  },
-  attrCloseText: {
-    fontSize: 12,
   },
   attrEmptyText: {
     paddingVertical: 16,

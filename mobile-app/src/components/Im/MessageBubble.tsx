@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
   View, Text, Image, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, Linking,
+  type GestureResponderEvent,
 } from 'react-native';
 
 import { resolveImageUri } from '../../services/imAttachment';
 import {
-  isVideoAttachment, systemNoticeText, type ImMessage,
+  isVideoAttachment, systemNoticeText, type ImMessage, type ImReplyPreview,
 } from '../../types/im';
 import { splitLinks } from '../../utils/linkify';
 import type { ImColors } from './colors';
@@ -18,7 +19,8 @@ interface Props {
   selectMode: boolean
   selected: boolean
   onPress: (message: ImMessage) => void
-  onLongPress: (message: ImMessage) => void
+  onLongPress: (message: ImMessage, pos: { x: number; y: number }) => void
+  onQuotePress?: (reply: ImReplyPreview) => void
 }
 
 function formatSize(bytes: number): string {
@@ -40,12 +42,16 @@ async function openUrl(url: string): Promise<void> {
 }
 
 export default function MessageBubble({
-  message, isSelf, colors, mentioned, selectMode, selected, onPress, onLongPress,
+  message, isSelf, colors, mentioned, selectMode, selected, onPress, onLongPress, onQuotePress,
 }: Props) {
   const [imageUri, setImageUri] = useState<string | null>(message.local_uri || null);
   const [imageFallback, setImageFallback] = useState(false);
   const attachment = message.attachment;
   const video = message.kind === 'file' && isVideoAttachment(attachment);
+
+  const emitLongPress = (e: GestureResponderEvent) => {
+    onLongPress(message, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY });
+  };
 
   useEffect(() => {
     // 乐观消息直接用本地文件预览，上传完成前不发任何网络请求
@@ -98,7 +104,7 @@ export default function MessageBubble({
       )}
       <TouchableOpacity
         style={bubbleStyle}
-        onLongPress={() => onLongPress(message)}
+        onLongPress={emitLongPress}
         onPress={() => onPress(message)}
         activeOpacity={0.9}
       >
@@ -107,21 +113,25 @@ export default function MessageBubble({
             <Text style={styles.selectedBadgeText}>✓</Text>
           </View>
         )}
-        {mentioned && (
+        {!message.recalled && mentioned && (
           <Text style={[styles.mentionTag, { color: linkColor }]}>@我</Text>
         )}
-        {message.mention_all && (
+        {!message.recalled && message.mention_all && (
           <Text style={[styles.mentionTag, { color: linkColor }]}>@所有人</Text>
         )}
-        {!!message.reply_to && (
-          <View style={styles.reply}>
+        {!message.recalled && !!message.reply_to && (
+          <TouchableOpacity
+            style={styles.reply}
+            activeOpacity={0.7}
+            onPress={() => onQuotePress?.(message.reply_to!)}
+          >
             <Text style={[styles.replyName, { color: isSelf ? '#E8F1FF' : colors.textMuted }]}>
               {message.reply_to.sender_name || '消息'}
             </Text>
             <Text style={[styles.replyText, { color: isSelf ? '#E8F1FF' : colors.textSecondary }]} numberOfLines={2}>
               {message.reply_to.preview || '[消息]'}
             </Text>
-          </View>
+          </TouchableOpacity>
         )}
         {message.recalled ? (
           <Text style={[styles.text, { color: colors.textMuted, fontStyle: 'italic' }]}>消息已撤回</Text>
@@ -151,7 +161,7 @@ export default function MessageBubble({
               <Text
                 key={index}
                 onPress={() => void openUrl(part.url!)}
-                onLongPress={() => onLongPress(message)}
+                onLongPress={emitLongPress}
                 style={[styles.link, { color: linkColor }]}
               >
                 {part.text}
@@ -161,7 +171,7 @@ export default function MessageBubble({
         )}
         {message.pending && <ActivityIndicator size="small" color={isSelf ? '#FFFFFF' : colors.accent} />}
         {message.failed && (
-          <TouchableOpacity onPress={() => onLongPress(message)}>
+          <TouchableOpacity onPress={emitLongPress}>
             <Text style={styles.failed}>发送失败</Text>
           </TouchableOpacity>
         )}

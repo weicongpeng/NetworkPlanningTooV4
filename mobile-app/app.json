@@ -2,7 +2,7 @@
   "expo": {
     "name": "网优伴侣",
     "slug": "network-planning-mobile",
-    "version": "2.0.2",
+    "version": "2.0.3",
     "platforms": [
       "android"
     ],
@@ -29,7 +29,7 @@
         "android.permission.REQUEST_INSTALL_PACKAGES",
         "android.permission.POST_NOTIFICATIONS"
       ],
-      "runtimeVersion": "2.0.2"
+      "runtimeVersion": "2.0.3"
     },
     "packagerOpts": {
       "customHostUrl": "https://app.pengwc.asia"

@@ -57,6 +57,7 @@ interface ImState {
   sendAttachment: (id: number, attachment: PendingAttachment, clientMsgId?: string) => Promise<boolean>
   cancelUpload: (clientMsgId: string) => void
   recall: (id: number, messageId: number) => Promise<void>
+  deleteMessage: (id: number, messageId: number) => Promise<boolean>
   forward: (messageIds: number[], conversationIds: number[]) => Promise<void>
   openDirect: (peerUserId: number) => Promise<number | null>
   createGroup: (name: string, memberIds: number[]) => Promise<number | null>
@@ -421,6 +422,27 @@ export const useImStore = create<ImState>((set, get) => ({
       }
       await get().refreshConversations();
     } catch (e) { set({ error: errorMessage(e) }); }
+  },
+
+  deleteMessage: async (id, messageId) => {
+    try {
+      await imApi.deleteMessage(id, messageId);
+      set((state) => ({
+        messages: {
+          ...state.messages,
+          [id]: (state.messages[id] || []).filter((m) => m.id !== messageId),
+        },
+        replyDrafts: state.replyDrafts[id]?.id === messageId
+          ? { ...state.replyDrafts, [id]: null }
+          : state.replyDrafts,
+      }));
+      void saveCachedMessages(id, get().messages[id] || []);
+      await get().refreshConversations();
+      return true;
+    } catch (e) {
+      set({ error: errorMessage(e) });
+      return false;
+    }
   },
 
   forward: async (messageIds, conversationIds) => {

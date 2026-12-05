@@ -1,13 +1,15 @@
 import React, { useState } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet, Alert, ActivityIndicator, Modal,
+  Clipboard as NativeClipboard,
 } from 'react-native';
 
 import {
   newClientMsgId, pickFromCamera, pickFromLibrary, pickFromFile,
+  attachmentFromUri, attachmentFromBase64, attachmentFromLocalName, getExpoClipboard,
 } from '../../services/imAttachment';
 import { useImStore, EMPTY_ATTACHMENTS } from '../../store/imStore';
-import { imDisplayName, isAdminRole, type ImMember } from '../../types/im';
+import { imDisplayName, isAdminRole, type ImMember, type PendingAttachment } from '../../types/im';
 import type { ImColors } from './colors';
 import MentionPicker from './MentionPicker';
 
@@ -24,11 +26,14 @@ const EMOJIS = [
   '📷', '📎', '📍', '🚗', '📡', '🗺️', '⚡', '👋',
 ];
 
-const ACTIONS: Array<{ key: 'camera' | 'library' | 'file'; label: string; icon: string; hint: string }> = [
+const ACTIONS: Array<{ key: 'camera' | 'library' | 'file' | 'paste'; label: string; icon: string; hint: string }> = [
   { key: 'camera', label: '照相', icon: '◉', hint: '调用相机拍摄并发送' },
   { key: 'library', label: '图片', icon: '▧', hint: '从相册选择图片' },
   { key: 'file', label: '附件', icon: '▤', hint: '选择任意文件（表格、文档等）' },
+  { key: 'paste', label: '粘贴', icon: '⎘', hint: '粘贴剪贴板中的图片或媒体地址' },
 ];
+
+const MEDIA_EXT_RE = /\.(png|jpe?g|gif|webp|mp4|mov|m4v|webm|3gp)(?:[?#]|$)/i;
 
 function SmileIcon({ color }: { color: string }) {
   return (
@@ -71,6 +76,36 @@ export default function ImComposer({ conversationId, members, myRole, colors }: 
   const [showActions, setShowActions] = useState(false);
   const [showEmoji, setShowEmoji] = useState(false);
 
+  const resolvePastedAttachment = async (text: string): Promise<PendingAttachment | null> => {
+    if (text.startsWith('{')) {
+      try {
+        const ref = JSON.parse(text)?.nptAttachment;
+        if (ref?.uri && ref?.name) return attachmentFromUri(ref.uri, ref.name);
+      } catch { /* 非引用标记，按普通文本处理 */ }
+    }
+    const clipboard = getExpoClipboard();
+    const rawText = clipboard
+      ? await clipboard.getStringAsync().catch(() => '')
+      : await NativeClipboard.getString().catch(() => '');
+    const clipboardText = rawText.trim();
+    const pasted = !!clipboardText && clipboardText === text;
+    if (pasted) {
+      const local = await attachmentFromLocalName(text);
+      if (local) return local;
+    }
+    let image: { data: string } | null = null;
+    if (clipboard) {
+      try { image = await clipboard.getImageAsync({ format: 'png' }); } catch { image = null; }
+    }
+    if (image && pasted) {
+      return attachmentFromBase64(image.data, `pasted-${Date.now()}.png`);
+    }
+    if (!/^(content:\/\/|file:\/\/|\/)/i.test(text)) return null;
+    if (!pasted && !MEDIA_EXT_RE.test(text)) return null;
+    const ext = text.match(MEDIA_EXT_RE)?.[1] || (/video|mp4|mov|3gp/i.test(text) ? 'mp4' : 'png');
+    return attachmentFromUri(text, `pasted-${Date.now()}.${ext.toLowerCase()}`);
+  };
+
   const changeText = (text: string) => {
     setDraft(conversationId, text);
     setShowMentions(/@[^@\s]*$/.test(text));
@@ -78,16 +113,33 @@ export default function ImComposer({ conversationId, members, myRole, colors }: 
 
   const selectMention = (member: ImMember | null) => {
     const name = member ? imDisplayName(member) : '所有人';
-    const next = draft.replace(/@[^@\s]*$/, '') + `@${name} `;
+    // 从 store 读当前草稿，避免键盘收起触发的旧值 onChangeText 覆盖刚插入的 @成员
+    const currentDraft = useImStore.getState().drafts[conversationId] || '';
+    const next = currentDraft.replace(/@[^@\s]*$/, '') + `@${name} `;
     setDraft(conversationId, next);
     if (member) setMentionedIds((prev) => (prev.includes(member.id) ? prev : [...prev, member.id]));
     else setMentionAll(true);
     setShowMentions(false);
   };
 
-  const pick = async (source: 'camera' | 'library' | 'file') => {
+  const pick = async (source: 'camera' | 'library' | 'file' | 'paste') => {
     setShowActions(false);
     try {
+      if (source === 'paste') {
+        const clipboard = getExpoClipboard();
+        if (!clipboard) {
+          Alert.alert('提示', '当前安装包未包含剪贴板图片模块，请重新打包安装新版 APK');
+          return;
+        }
+        let image: { data: string } | null = null;
+        try { image = await clipboard.getImageAsync({ format: 'png' }); } catch { image = null; }
+        if (!image) {
+          Alert.alert('提示', '剪贴板中没有可粘贴的图片');
+          return;
+        }
+        addPendingAttachment(conversationId, await attachmentFromBase64(image.data, `pasted-${Date.now()}.png`));
+        return;
+      }
       const result = source === 'camera'
         ? await pickFromCamera()
         : source === 'library' ? await pickFromLibrary() : await pickFromFile();
@@ -106,8 +158,23 @@ export default function ImComposer({ conversationId, members, myRole, colors }: 
     setShowMentions(false);
     setShowEmoji(false);
     try {
-      if (text) {
-        const ok = await sendText(conversationId, text, {
+      let messageText = text;
+      if (messageText) {
+        let pasted: PendingAttachment | null = null;
+        try {
+          pasted = await resolvePastedAttachment(messageText);
+        } catch {
+          // 媒体转换失败时保持原文本发送，不阻塞消息
+        }
+        if (pasted) {
+          addPendingAttachment(conversationId, pasted);
+          messageText = '';
+          setDraft(conversationId, '');
+          setReplyDraft(conversationId, null);
+        }
+      }
+      if (messageText) {
+        const ok = await sendText(conversationId, messageText, {
           mentions: mentionedIds,
           mentionAll,
           replyTo: reply,

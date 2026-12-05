@@ -34,8 +34,8 @@ export interface RenderSector extends SectorData {
   gcjLng: number;
 }
 
-/** 命中类型(与 MapView.tsx _hitTest 的 4 级优先级对应) */
-export type HitReason = 'inside' | 'bearing' | 'near' | 'nearest';
+/** 命中类型:点击点落在扇区/室分圆图形内 */
+export type HitReason = 'inside';
 
 /** 命中查询结果项 */
 export interface HitTestResult {
@@ -44,8 +44,6 @@ export interface HitTestResult {
   distance: number;
   /** 命中原因 */
   reason: HitReason;
-  /** 方位角差(仅 bearing 命中时有意义,0-180 度) */
-  angleDiff?: number;
 }
 
 /**
@@ -113,20 +111,14 @@ const LOD_THRESHOLD_TRIANGLE = 13;
 const LOD_THRESHOLD_POLYGON = 15;
 
 /**
- * 命中查询的默认搜索半径(米)
- * 与 MapView.tsx _hitTest 的 fallback 阈值一致(800m 是 _nearestSector 的上限,
- * 300m 是 bearing 判断的距离阈值)
+ * 命中查询的空间索引预筛半径(米)
+ * 几何命中最远为扇区半径 60m,留余量覆盖坐标换算误差;
+ * 预筛后的候选仍必须落在实际扇形/室分圆内才算命中。
  */
-const DEFAULT_HIT_TEST_RADIUS = 800;
+const HIT_INDEX_QUERY_RADIUS = 100;
 
 /** 命中查询返回的最大扇区数 */
 const MAX_HIT_TEST_RESULTS = 10;
-
-/** 室分扇区 Circle 命中的最大距离(米),与 MapView.tsx L153 一致 */
-const INDOOR_NEAR_MAX_DISTANCE = 150;
-
-/** 方位角命中判断的最大距离(米),与 MapView.tsx L163 一致 */
-const BEARING_MAX_DISTANCE = 300;
 
 /** 室分扇区判断的 cell_cover_type 值 */
 const INDOOR_COVER_TYPES: Array<number | string> = [4, '室分', '室内'];
@@ -330,29 +322,21 @@ class SectorRenderer {
   }
 
   /**
-   * 命中查询:返回指定坐标命中的扇区,按 4 级优先级排序
+   * 小区级命中查询:只返回点击坐标真正落在图形内的小区
    *
-   * 与 MapView.tsx _hitTest 逻辑完全对齐,作为 WebView 侧 _hitTest 的备用:
-   * 1. inside  - 点击点在扇区多边形内(室分则为圆内)
-   * 2. bearing - 方位角在波束内且距离 ≤ 300m
-   * 3. near    - 近距离匹配(室分 ≤ 150m,室外 ≤ 300m)
-   * 4. nearest - 最近扇区回退(≤ 800m)
-   *
-   * 使用场景:
-   * - 主用:WebView 侧 _hitTest 在 window._viewportSectors 上跑(同步,低延迟)
-   * - 备用:本方法在 WebView 侧未命中或数据不可靠时调用,从完整 RBush 索引查询
+   * 室外小区:点落在按其方位角/波束宽绘制的扇形内;室分小区:点落在半径 30m 圆内。
+   * 同一点可被多个小区命中(重叠小区);点在图形之外一律返回空,
+   * 不再用方位角/近距离/最近距离兜底,避免点空白区域误中附近小区。
    *
    * @param lat WGS84 纬度
    * @param lng WGS84 经度
-   * @param maxDistance 最大搜索半径(米),默认 800m(与 _nearestSector 一致)
-   * @returns 命中结果列表,按优先级 + 距离排序,最多 MAX_HIT_TEST_RESULTS 个
+   * @returns 命中的小区列表(按到中心距离排序),无命中返回空数组
    */
-  queryAt(lat: number, lng: number, maxDistance: number = DEFAULT_HIT_TEST_RADIUS): HitTestResult[] {
+  queryAt(lat: number, lng: number): HitTestResult[] {
     if (!this.indexed) return [];
 
-    // 用一个稍大的范围查询周边扇区(覆盖 maxDistance + 安全余量)
-    // 1 度约 111km
-    const deg = maxDistance / 111000;
+    // 1 度约 111km,预筛半径仅用于缩小 RBush 查询范围
+    const deg = HIT_INDEX_QUERY_RADIUS / 111000;
     const bounds: ViewportBounds = {
       west: lng - deg,
       south: lat - deg,
@@ -361,92 +345,30 @@ class SectorRenderer {
     };
 
     const features = this.viewportFilter.queryViewport(bounds);
-    if (features.length === 0) return [];
-
-    // 4 级优先级候选
-    let bestInside: HitTestResult | null = null;
-    let bestBearing: HitTestResult | null = null;
-    let bestNear: HitTestResult | null = null;
-    let bestNearest: HitTestResult | null = null;
-
-    const candidates: HitTestResult[] = [];
+    const insideHits: HitTestResult[] = [];
+    const seen = new Set<string>();
 
     for (const f of features) {
       const sector = f.properties as SectorData;
+      if (seen.has(sector.id)) continue;
       const d = this.distance(lat, lng, sector.latitude, sector.longitude);
-      // 超出最大搜索半径的直接跳过
-      if (d > maxDistance) continue;
+      if (d > HIT_INDEX_QUERY_RADIUS) continue;
 
-      const isIndoor = this.isIndoorSector(sector);
-
-      if (isIndoor) {
-        // 室分扇区:Circle 命中判断
-        if (d <= INDOOR_RADIUS) {
-          // 命中圆内 → inside 优先级
-          if (!bestInside || d < bestInside.distance) {
-            bestInside = { sector, distance: d, reason: 'inside' };
-          }
-        } else if (d <= INDOOR_NEAR_MAX_DISTANCE) {
-          // 圆外但 ≤ 150m → near 优先级
-          if (!bestNear || d < bestNear.distance) {
-            bestNear = { sector, distance: d, reason: 'near' };
-          }
-        }
+      let inside = false;
+      if (this.isIndoorSector(sector)) {
+        inside = d <= INDOOR_RADIUS;
       } else {
-        // 室外扇区:多边形 + 方位角命中判断
         const poly = this.buildSectorPolygon(sector);
-        if (poly && this.inPoly(lng, lat, poly)) {
-          // 点击点在多边形内 → inside 优先级
-          if (!bestInside || d < bestInside.distance) {
-            bestInside = { sector, distance: d, reason: 'inside' };
-          }
-        } else {
-          // 不在多边形内,检查方位角
-          const azimuth = sector.azimuth == null ? DEFAULT_AZIMUTH : Number(sector.azimuth);
-          const beamwidth = sector.beamwidth == null ? DEFAULT_BEAMWIDTH : Number(sector.beamwidth);
-          const bearing = this.bearing(lat, lng, sector.latitude, sector.longitude);
-          const aDiff = this.angleDiff(bearing, azimuth);
-          if (aDiff <= beamwidth / 2 && d <= BEARING_MAX_DISTANCE) {
-            // 方位角在波束内且距离 ≤ 300m → bearing 优先级
-            if (
-              !bestBearing ||
-              aDiff < (bestBearing.angleDiff ?? Infinity) ||
-              (aDiff === (bestBearing.angleDiff ?? Infinity) && d < bestBearing.distance)
-            ) {
-              bestBearing = { sector, distance: d, reason: 'bearing', angleDiff: aDiff };
-            }
-          } else if (d <= BEARING_MAX_DISTANCE) {
-            // 距离 ≤ 300m 但方位角不在波束内 → near 优先级
-            if (!bestNear || d < bestNear.distance) {
-              bestNear = { sector, distance: d, reason: 'near' };
-            }
-          }
-        }
+        inside = !!poly && this.inPoly(lng, lat, poly);
       }
+      if (!inside) continue;
 
-      // 所有候选都加入最近扇区回退池
-      if (!bestNearest || d < bestNearest.distance) {
-        bestNearest = { sector, distance: d, reason: 'nearest' };
-      }
-      candidates.push({ sector, distance: d, reason: 'nearest' });
+      seen.add(sector.id);
+      insideHits.push({ sector, distance: d, reason: 'inside' });
+      if (insideHits.length >= MAX_HIT_TEST_RESULTS) break;
     }
 
-    // 按优先级组装结果:inside > bearing > near > nearest
-    const results: HitTestResult[] = [];
-    if (bestInside) results.push(bestInside);
-    if (bestBearing) results.push(bestBearing);
-    if (bestNear) results.push(bestNear);
-    if (bestNearest) results.push(bestNearest);
-
-    // 去重(同一扇区可能命中多个优先级,保留最高优先级)
-    const seen = new Set<string>();
-    const deduped = results.filter(r => {
-      if (seen.has(r.sector.id)) return false;
-      seen.add(r.sector.id);
-      return true;
-    });
-
-    return deduped.slice(0, MAX_HIT_TEST_RESULTS);
+    return insideHits.sort((a, b) => a.distance - b.distance);
   }
 
   /**
@@ -512,28 +434,6 @@ class SectorRenderer {
       }
     }
     return inside;
-  }
-
-  /**
-   * 计算从点 A 到点 B 的罗盘方位角(0=正北,顺时针)
-   * 与 MapView.tsx L117-L123 _bearing 完全一致
-   */
-  private bearing(lat1: number, lng1: number, lat2: number, lng2: number): number {
-    const dLng = (lng2 - lng1) * Math.PI / 180;
-    const la1 = lat1 * Math.PI / 180;
-    const la2 = lat2 * Math.PI / 180;
-    const y = Math.sin(dLng) * Math.cos(la2);
-    const x = Math.cos(la1) * Math.sin(la2) - Math.sin(la1) * Math.cos(la2) * Math.cos(dLng);
-    return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
-  }
-
-  /**
-   * 计算两个方位角的夹角(0-180 度)
-   * 与 MapView.tsx L125-L128 _angleDiff 完全一致
-   */
-  private angleDiff(b1: number, b2: number): number {
-    const d = Math.abs(b1 - b2);
-    return d > 180 ? 360 - d : d;
   }
 
   /**

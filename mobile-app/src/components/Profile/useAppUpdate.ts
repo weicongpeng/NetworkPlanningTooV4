@@ -17,6 +17,17 @@ export function useAppUpdate() {
   const [totalBytes, setTotalBytes] = useState(0);
   const [downloadPhase, setDownloadPhase] = useState<DownloadPhase>('idle');
 
+  const getAppDownloadUrl = useCallback(async (): Promise<string> => {
+    try {
+      const latest = await apiService.checkAppVersion();
+      if (!latest?.download_url) return '';
+      const baseUrl = await apiService.getCurrentBaseUrl();
+      return buildApkDownloadUrl(baseUrl, latest.download_url);
+    } catch {
+      return '';
+    }
+  }, []);
+
   const handleCheckUpdate = useCallback(async () => {
     if (checkingUpdate) return;
     setCheckingUpdate(true);
@@ -111,5 +122,6 @@ export function useAppUpdate() {
     totalBytes,
     downloadPhase,
     handleCheckUpdate,
+    getAppDownloadUrl,
   };
 }

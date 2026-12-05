@@ -58,8 +58,21 @@ function createSkipStats(): SkipStats {
   };
 }
 
+type MetaChangeListener = () => void;
+
 class CacheService {
   private initialized = false;
+  private metaChangeListeners = new Set<MetaChangeListener>();
+
+  /** 订阅缓存 meta 变更（后台同步完成后页面据此自动刷新） */
+  onMetaChange(listener: MetaChangeListener): () => void {
+    this.metaChangeListeners.add(listener);
+    return () => this.metaChangeListeners.delete(listener);
+  }
+
+  private notifyMetaChange(): void {
+    this.metaChangeListeners.forEach(listener => listener());
+  }
 
   async init(): Promise<void> {
     if (this.initialized) return;
@@ -109,6 +122,7 @@ class CacheService {
     const meta = await this.getMeta();
     const updated = updater(meta);
     await AsyncStorage.setItem(META_KEY, JSON.stringify(updated));
+    this.notifyMetaChange();
     return updated;
   }
 
@@ -118,31 +132,45 @@ class CacheService {
     try {
       await this.init();
 
+      // 数据列表只拉一次，三类缓存共用，避免每次下载重复请求
+      const list = await this.fetchDataList();
+
       // 1. Cache full params (sectors)
       onProgress?.('正在下载全量工参...');
-      await this.cacheFullParamsFromBackend();
-      onProgress?.('全量工参缓存完成');
+      const fullParamsCached = await this.cacheFullParamsFromBackend(list);
+      onProgress?.(fullParamsCached ? '全量工参缓存完成' : '全量工参缓存失败');
 
       // 2. Cache geo data
       onProgress?.('正在下载地理化数据...');
-      await this.cacheGeoDataFromBackend();
+      await this.cacheGeoDataFromBackend(list);
       onProgress?.('地理化数据缓存完成');
 
       // 3. Cache layers
       onProgress?.('正在下载图层文件...');
-      await this.cacheLayersFromBackend();
+      await this.cacheLayersFromBackend(list);
       onProgress?.('图层文件缓存完成');
 
-      return true;
+      return fullParamsCached;
     } catch (e) {
       console.error('[CacheService] Initial cache failed:', e);
       return false;
     }
   }
 
+  /** 获取数据列表并归一化为数组；失败返回空数组（不阻断其余缓存） */
+  private async fetchDataList(): Promise<any[]> {
+    try {
+      const response = await apiService.getDataList();
+      if (!response.success || !response.data) return [];
+      return Array.isArray(response.data) ? response.data : response.data.items || [];
+    } catch {
+      return [];
+    }
+  }
+
   // ==================== 后端下载缓存 ====================
 
-  async cacheFullParamsFromBackend(): Promise<boolean> {
+  async cacheFullParamsFromBackend(dataList?: any[]): Promise<boolean> {
     try {
       const response = await apiService.getSectors(120000);
       if (!response.success || !response.data) return false;
@@ -165,16 +193,10 @@ class CacheService {
       const lteSites = this.countSites(data.lte);
       const nrSites = this.countSites(data.nr);
 
-      // 从数据列表中取源文件名
-      let sourceFileName = '后端同步';
-      try {
-        const listResp = await apiService.getDataList();
-        if (listResp.success) {
-          const items = Array.isArray(listResp.data) ? listResp.data : listResp.data?.items || [];
-          const fpItem = items.find((i: any) => i.fileType === 'full_params');
-          if (fpItem?.name) sourceFileName = fpItem.name;
-        }
-      } catch { /* 忽略，使用默认名称 */ }
+      // 从数据列表中取源文件名（列表未传入时单独拉取）
+      const list = dataList ?? await this.fetchDataList();
+      const fpItem = list.find((i: any) => i.fileType === 'full_params');
+      const sourceFileName = fpItem?.name || '后端同步';
 
       await this.updateMeta(meta => ({
         ...meta,
@@ -198,12 +220,9 @@ class CacheService {
     }
   }
 
-  async cacheGeoDataFromBackend(): Promise<boolean> {
+  async cacheGeoDataFromBackend(dataList?: any[]): Promise<boolean> {
     try {
-      const response = await apiService.getDataList();
-      if (!response.success || !response.data) return false;
-
-      const list = Array.isArray(response.data) ? response.data : response.data.items || [];
+      const list = dataList ?? await this.fetchDataList();
       const geoItems: GeoDataItem[] = [];
       let anyCached = false;
 
@@ -253,13 +272,10 @@ class CacheService {
     }
   }
 
-  async cacheLayersFromBackend(): Promise<boolean> {
+  async cacheLayersFromBackend(dataList?: any[]): Promise<boolean> {
     try {
       // Get layers info from data list
-      const response = await apiService.getDataList();
-      if (!response.success || !response.data) return false;
-
-      const list = Array.isArray(response.data) ? response.data : response.data.items || [];
+      const list = dataList ?? await this.fetchDataList();
       const layerFiles = list.filter((item: any) =>
         item.type === 'map' || item.subType === 'mapinfo'
       );

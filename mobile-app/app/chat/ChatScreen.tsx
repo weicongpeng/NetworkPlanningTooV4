@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity, Alert, Modal,
-  RefreshControl, Clipboard, KeyboardAvoidingView, Platform,
+  RefreshControl, Clipboard, KeyboardAvoidingView, Platform, Linking,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -10,15 +10,16 @@ import { useImColors } from '../../src/components/Im/colors';
 import MessageBubble from '../../src/components/Im/MessageBubble';
 import MediaLightbox from '../../src/components/Im/MediaLightbox';
 import ImageEditor from '../../src/components/Im/ImageEditor';
+import MessageActionMenu, { type MenuAction, type MenuItem } from '../../src/components/Im/MessageActionMenu';
 import ImComposer from '../../src/components/Im/ImComposer';
 import { useImStore, EMPTY_MESSAGES } from '../../src/store/imStore';
 import { useMapStore } from '../../src/store/mapStore';
 import { imApi } from '../../src/services/imApi';
-import { resolveImageUri, resolveVideoUri, downloadAndShare } from '../../src/services/imAttachment';
+import { resolveImageUri, resolveVideoUri, downloadAndShare, clipboardRefForAttachment } from '../../src/services/imAttachment';
 import { navigateToTab } from '../../src/utils/navigation';
 import {
   formatDaySeparator, isVideoAttachment, isWithinRecallWindow,
-  type ImMember, type ImMessage,
+  type ImMember, type ImMessage, type ImReplyPreview,
 } from '../../src/types/im';
 
 type LightboxMedia = { kind: 'image' | 'video'; uri: string; fullUri?: string; messageId: number };
@@ -40,12 +41,16 @@ export default function ChatScreen({ route, navigation }: any) {
   const loadMessages = useImStore((s) => s.loadMessages);
   const setReplyDraft = useImStore((s) => s.setReplyDraft);
   const recall = useImStore((s) => s.recall);
+  const deleteMessage = useImStore((s) => s.deleteMessage);
 
   const [members, setMembers] = useState<ImMember[]>([]);
   const [lightbox, setLightbox] = useState<LightboxMedia | null>(null);
   const [editingMessage, setEditingMessage] = useState<ImMessage | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [messageMenu, setMessageMenu] = useState<{
+    message: ImMessage; x: number; y: number;
+  } | null>(null);
   // 进入会话时先不显示列表，定位到最新后再显示，避免看到自动滚动过程
   const [listVisible, setListVisible] = useState(false);
   const listRef = useRef<FlatList<ImMessage>>(null);
@@ -201,29 +206,34 @@ export default function ChatScreen({ route, navigation }: any) {
     }
   };
 
-  const showMessageActions = (message: ImMessage) => {
-    const self = message.sender_id === myUserId;
-    const buttons: any[] = [
-      {
-        text: '引用', onPress: () => setReplyDraft(conversationId, {
-          id: message.id,
-          sender_name: message.sender_name,
-          kind: message.kind,
-          preview: message.content_text || (message.kind === 'image' ? '[图片]' : '[文件]'),
-          attachment: message.attachment,
-        }),
-      },
-      { text: '转发', onPress: () => navigation.navigate('Forward', { messageIds: [message.id] }) },
-      { text: '复制', onPress: () => Clipboard.setString(message.content_text || '') },
-    ];
-    if (self && message.id > 0 && !message.recalled && isWithinRecallWindow(message.created_at)) {
-      buttons.push({
-        text: '撤回', style: 'destructive',
-        onPress: () => { void recall(conversationId, message.id); },
+  const closeMessageMenu = () => setMessageMenu(null);
+
+  const handleMenuAction = async (action: MenuAction) => {
+    const target = messageMenu?.message;
+    if (!target) return;
+    closeMessageMenu();
+    if (action === 'copy') {
+      const att = target.attachment;
+      Clipboard.setString(att && (target.kind === 'image' || isVideoAttachment(att))
+        ? await clipboardRefForAttachment(att, target.kind) : target.content_text || att?.original_name || '');
+    } else if (action === 'recall') {
+      void recall(conversationId, target.id);
+    } else if (action === 'quote') {
+      setReplyDraft(conversationId, {
+        id: target.id,
+        sender_name: target.sender_name,
+        kind: target.kind,
+        preview: target.content_text || (target.kind === 'image' ? '[图片]' : '[文件]'),
+        attachment: target.attachment,
       });
+    } else if (action === 'multi') {
+      setSelectMode(true);
+      setSelectedIds([target.id]);
+    } else if (action === 'forward') {
+      navigation.navigate('Forward', { messageIds: [target.id] });
+    } else if (action === 'delete') {
+      void deleteMessage(conversationId, target.id);
     }
-    buttons.push({ text: '取消', style: 'cancel' });
-    Alert.alert('消息操作', undefined, buttons);
   };
 
   const exitSelectMode = () => {
@@ -243,14 +253,42 @@ export default function ChatScreen({ route, navigation }: any) {
     else if (message.kind === 'file') void openFile(message);
   };
 
-  const handleBubbleLongPress = (message: ImMessage) => {
-    if (!selectMode) {
-      setSelectMode(true);
-      setSelectedIds([message.id]);
+  const handleQuotePress = async (reply: ImReplyPreview) => {
+    let target = messages.find((m) => m.id === reply.id);
+    if (!target) {
+      try {
+        target = (await imApi.messages(conversationId, { ids: String(reply.id) })).items[0];
+      } catch { /* 拉取失败按找不到处理 */ }
+    }
+    if (!target || target.recalled) {
+      Alert.alert('提示', target ? '原消息已撤回' : '原消息已不在当前记录中');
       return;
     }
-    // 多选态下长按仍保留引用/复制/撤回等单条操作
-    showMessageActions(message);
+    if (target.kind === 'image' || (target.attachment && isVideoAttachment(target.attachment))) {
+      void showMedia(target);
+      return;
+    }
+    if (target.kind === 'file' && target.attachment) { void openFile(target); return; }
+    const url = target.content_text?.match(/https?:\/\/[^\s<>"']+/)?.[0];
+    if (url) {
+      void Linking.openURL(url).catch(() => Alert.alert('提示', '链接打开失败'));
+      return;
+    }
+    const targetId = target.id;
+    const index = messages.findIndex((m) => m.id === targetId);
+    if (index >= 0) {
+      try { listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 }); } catch { /* 未布局 */ }
+    }
+  };
+
+  const handleBubbleLongPress = (message: ImMessage, pos: { x: number; y: number }) => {
+    if (selectMode) {
+      setSelectedIds((prev) => (
+        prev.includes(message.id) ? prev.filter((id) => id !== message.id) : [...prev, message.id]
+      ));
+      return;
+    }
+    setMessageMenu({ message, x: pos.x, y: pos.y });
   };
 
   const renderItem = useCallback(({ item, index }: { item: ImMessage; index: number }) => {
@@ -274,10 +312,28 @@ export default function ChatScreen({ route, navigation }: any) {
           selected={selectedIds.includes(item.id)}
           onPress={handleBubblePress}
           onLongPress={handleBubbleLongPress}
+          onQuotePress={handleQuotePress}
         />
       </View>
     );
-  }, [messages, myUserId, colors, mentionBadges, selectMode, selectedIds, handleBubblePress, handleBubbleLongPress]);
+  }, [messages, myUserId, colors, mentionBadges, selectMode, selectedIds, handleBubblePress, handleBubbleLongPress, handleQuotePress]);
+
+  const menuMessage = messageMenu?.message;
+  const selfMessage = !!menuMessage && menuMessage.sender_id === myUserId;
+  const menuItems: MenuItem[] = menuMessage ? [
+    { key: 'copy', label: '复制', icon: '⧉' },
+    ...(selfMessage ? [{
+      key: 'recall' as const, label: '撤回', icon: '↶',
+      disabled: !(menuMessage.id > 0 && !menuMessage.recalled
+        && isWithinRecallWindow(menuMessage.created_at)),
+    }] : []),
+    { key: 'quote', label: '引用', icon: '↩' },
+    { key: 'multi', label: '多选', icon: '☑' },
+    { key: 'forward', label: '转发', icon: '↗' },
+    ...(selfMessage && menuMessage.id > 0
+      ? [{ key: 'delete' as const, label: '删除', icon: '⌫', danger: true }]
+      : []),
+  ] : [];
 
   return (
     <KeyboardAvoidingView
@@ -400,6 +456,22 @@ export default function ChatScreen({ route, navigation }: any) {
           message={editingMessage}
           colors={colors}
           onClose={() => setEditingMessage(null)}
+          onForward={(attachment) => {
+            setLightbox(null);
+            setEditingMessage(null);
+            navigation.navigate('Forward', { pendingAttachment: attachment });
+          }}
+        />
+      )}
+
+      {messageMenu && (
+        <MessageActionMenu
+          x={messageMenu.x}
+          y={messageMenu.y}
+          items={menuItems}
+          colors={colors}
+          onSelect={handleMenuAction}
+          onClose={closeMessageMenu}
         />
       )}
     </KeyboardAvoidingView>

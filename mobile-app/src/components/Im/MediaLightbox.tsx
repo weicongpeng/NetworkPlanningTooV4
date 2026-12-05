@@ -202,15 +202,19 @@ export default function MediaLightbox({
         translateY.setValue(gesture.y);
       }
     },
-    onPanResponderRelease: (_event: TouchEvent, state: { dx: number; dy: number }) => {
-      const singleTap = gesture.mode === 1
+    onPanResponderRelease: (event: TouchEvent, state: { dx: number; dy: number }) => {
+      // 多指手势中抬起一根手指时不当作手势结束，继续交给剩余手指平移/缩放
+      if ((event.nativeEvent.touches as unknown as Touch[]).length > 0) return;
+      const wasPinch = gesture.mode === 2 || gesture.startDistance > 0;
+      const singleTap = !wasPinch && gesture.mode === 1
         && Math.abs(state.dx) < 10 && Math.abs(state.dy) < 10;
-      const horizontalSwipe = gesture.mode === 1 && gesture.scale <= MIN_SCALE
+      const horizontalSwipe = !wasPinch && gesture.mode === 1 && gesture.scale <= MIN_SCALE
         && Math.abs(state.dx) > SWIPE_THRESHOLD && Math.abs(state.dx) > Math.abs(state.dy) * 1.5;
       if (singleTap) closeRef.current();
       else if (horizontalSwipe && trySwitch(state.dx < 0 ? 1 : -1)) {
         // 缓动动画接管，结束后再切换消息
-      } else reset();
+      } else if (!wasPinch && gesture.scale <= MIN_SCALE) reset();
+      // 捏合结束后保留当前缩放与位移，只有再次捏回最小时才复位
       gesture.mode = 0;
       gesture.startDistance = 0;
     },
