@@ -76,8 +76,13 @@ def test_legacy_rows_match_real_column_names_not_english_id(legacy_db):
         _plan(metrics=[{"metric": "lte_erab_drop_rate"}], filters=[]),
         FakeUser(), available_metric_ids=available)
     assert "metric_name IN (" in compiled.sql
+    # 回退分支必须带 metric_id IS NULL 守卫：已回填行走索引 id 匹配，
+    # 历史空 id 行走列名匹配，两分支互斥不重复计数
+    assert "m.metric_id IS NULL AND m.metric_name IN (" in compiled.sql
     assert "E-RAB掉话分子（LZ）_1732674749825" in set(compiled.params.values())
-    assert "lte_erab_drop_rate" not in set(compiled.params.values())
+    # 比率口径展开为分子/分母组件，组件 id 与历史中文列名同时作为匹配参数
+    assert "lte_erab_drop_num" in set(compiled.params.values())
+    assert "lte_erab_drop_den" in set(compiled.params.values())
     result = executor.execute(compiled.sql, compiled.params,
                               db_path=legacy_db["path"])
     # 同时命中 LTE 与 NR 两张数据集的分子/分母（历史行 metric_id 都为空）

@@ -950,6 +950,7 @@ async function chunkedUpload(
   onProgress?: (percent: number) => void,
   trackProgress?: boolean,
   filePath?: string,
+  options?: { extraForm?: Record<string, string>; skipPolling?: boolean },
 ): Promise<any> {
   onProgress?.(1)                     // 立即显示 1%，start 请求前就有反馈
   const chunkSize = calcChunkSize(file.size)
@@ -965,6 +966,8 @@ async function chunkedUpload(
   startForm.append('filename', file.name)
   startForm.append('total_chunks', String(totalChunks))
   startForm.append('total_size', String(file.size))
+  // 业务方附加字段（如网优助手的 data_type），start/complete 各带一份
+  Object.entries(options?.extraForm || {}).forEach(([k, v]) => startForm.append(k, v))
 
   onProgress?.(2)                     // start 请求发起前
   const startResp = await uploadClient.post(`${basePath}/start`, startForm)
@@ -1041,6 +1044,7 @@ async function chunkedUpload(
   if (fileType) {
     completeForm.append('file_type', fileType)
   }
+  Object.entries(options?.extraForm || {}).forEach(([k, v]) => completeForm.append(k, v))
   // 本机真实路径（桌面端可用时）：后端记为 originalPath，
   // "工参更新"据此把更新结果回存到本机原始文件路径
   if (filePath && filePath !== 'undefined' && filePath !== 'null') {
@@ -1055,7 +1059,8 @@ async function chunkedUpload(
   const result = completeResp
 
   // 阶段4: 轮询等待后台处理完成（使用 /data/list 查询，比单 ID 查询在 Cloudflare Tunnel 下更稳定）
-  if (result?.data?.status === 'processing' && result?.data?.id) {
+  // 网优助手有自己的 upload-status 轮询契约，skipPolling 时直接把 complete 响应交回业务方
+  if (!options?.skipPolling && result?.data?.status === 'processing' && result?.data?.id) {
     const pollDataId = result.data.id
     console.log('[chunkedUpload] 后台处理中 (id=' + pollDataId + ')，开始轮询等待...')
 
@@ -2653,6 +2658,99 @@ export interface AssistantArtifact {
 }
 
 /** 诊断报告（后端 report_schema 固定槽位） */
+/** 规划核查中的单条冲突 */
+export interface PlanningConflict {
+  check_type: string
+  check_label?: string
+  reason: string
+  cell_name: string
+  network_type?: string
+  site_name?: string
+  pci?: number | null
+  frequency?: number | null
+  azimuth?: number | null
+  distance_m: number
+  same_site?: boolean
+}
+
+export interface AssistantPlanningPci {
+  status: 'ok' | 'hit' | 'insufficient'
+  target_pci?: number | null
+  target_frequency?: number | null
+  is_indoor?: boolean
+  reuse_gate_m?: number
+  nearest_same_pci_distance_m?: number | null
+  nearest_same_pci_cell?: string | null
+  checked_neighbors?: number
+  conflicts?: PlanningConflict[]
+  note?: string
+  message?: string
+}
+
+export interface AssistantPlanningTac {
+  status: 'ok' | 'hit' | 'insufficient'
+  mode: 'geometric'
+  target_tac?: number | null
+  dominant_tac?: number | null
+  is_singularity?: boolean
+  search_radius_m?: number
+  singularity_threshold?: number
+  diff_tac_ratio?: number | null
+  valid_neighbor_count?: number
+  neighbor_tac_distribution?: { tac: number; count: number }[]
+  note?: string
+  message?: string
+}
+
+export interface AssistantPlanning {
+  found?: boolean
+  message?: string
+  search_radius_km?: number
+  nearby_count?: number
+  pci: AssistantPlanningPci
+  tac: AssistantPlanningTac
+}
+
+/** 迷你地图扇区（后端 find_nearby_sectors_map 返回） */
+export interface MapSector {
+  cell_name: string
+  site_name?: string | null
+  site_code?: string | null
+  network_type?: string | null
+  longitude: number
+  latitude: number
+  azimuth?: number | null
+  beamwidth?: number | null
+  height?: number | null
+  pci?: number | null
+  tac?: number | null
+  frequency?: number | null
+  cell_cover_type?: number | null
+  distance_km: number
+  is_target: boolean
+}
+
+export interface NearbyMapResponse {
+  success: boolean
+  found: boolean
+  message?: string
+  cell_name?: string
+  center?: [number, number]
+  radius_km?: number
+  count?: number
+  truncated?: boolean
+  sectors?: MapSector[]
+}
+
+/** 规划核查参数（规则配置弹窗中的「规划核查参数」） */
+export interface AssistantPlanningConfig {
+  pci_reuse_distance_macro_m: number
+  pci_reuse_distance_indoor_m: number
+  defaults: { pci_reuse_distance_macro_m: number }
+  bounds_m: { min: number; max: number }
+  source: 'builtin' | 'override'
+}
+
 export interface DiagnosisReport {
   ok?: boolean
   report_id?: number
@@ -2668,12 +2766,18 @@ export interface DiagnosisReport {
   }
   kpi?: {
     rows?: { metric_id: string; name: string; value: number; unit: string; baseline?: unknown; [key: string]: unknown }[]
+    /** 采集粒度原始值（busy_hour/day...），null 表示缺该粒度已降级全粒度 */
+    granularity?: string | null
+    /** 粒度中文标签，如"忙时" */
+    granularity_label?: string
     trend?: Record<string, unknown>[]
     charts?: AssistantChart[]
     recipes?: string[]
     notes?: string[]
   }
   neighbors?: { found?: boolean; message?: string; note?: string; rows?: Record<string, unknown>[] }
+  /** 规划参数核查：PCI 复用距离/模值 + TAC 插花（几何口径） */
+  planning?: AssistantPlanning
   findings?: {
     id: string; rule_id: string; scene: string; severity: string; status: string; status_label: string
     threshold_status: string; evidence: { id: string; metric_id: string; label: string; value: number; unit: string; op: string; threshold: number; baseline?: unknown }[]
@@ -2706,6 +2810,40 @@ export interface AssistantDataset {
   rowCount?: number
   granularity?: string
   timeRange?: [string, string]
+}
+
+/** 诊断规则条件（与后端 rule_admin 白名单一致） */
+export interface AssistantRuleCondition {
+  metric_id: string
+  op: '>' | '>=' | '<' | '<=' | '=' | '!='
+  threshold: number
+  agg?: string
+  granularity?: string
+}
+
+export interface AssistantRule {
+  rule_id: string
+  scene: string
+  network_types: Array<'LTE' | 'NR'>
+  logic: 'any' | 'all'
+  severity: 'high' | 'medium' | 'low'
+  status: string
+  builtin_status: string
+  enabled: boolean
+  conditions: AssistantRuleCondition[]
+  root_causes: string[]
+  suggestions: string[]
+  source: 'builtin' | 'override'
+  changed_fields: string[]
+  editable: boolean
+}
+
+export interface AssistantRulePatch {
+  enabled: boolean
+  conditions: AssistantRuleCondition[]
+  logic: 'any' | 'all'
+  severity: 'high' | 'medium' | 'low'
+  network_types: Array<'LTE' | 'NR'>
 }
 export interface LLMConfig {
   protocol?: string
@@ -2747,20 +2885,40 @@ export const assistantApi = {
   getReport: async (id: number): Promise<{ success: boolean } & DiagnosisReport> =>
     apiClient.get(`/assistant/reports/${id}`),
 
-  reportMarkdown: async (id: number): Promise<{ success: boolean; markdown: string }> =>
-    apiClient.get(`/assistant/reports/${id}/markdown`),
+  /** 切换 KPI 口径（忙时/全天）：只重算指标槽位，规则结论不变 */
+  recomputeKpi: async (payload: {
+    cell_name: string; granularity: 'busy_hour' | 'day'; start?: string; end?: string
+  }): Promise<{ success: boolean; kpi: DiagnosisReport['kpi'] }> =>
+    apiClient.post('/assistant/diagnose/kpi', payload),
+
+  reportMarkdown: async (id: number, granularity?: 'busy_hour' | 'day'): Promise<{ success: boolean; markdown: string }> =>
+    apiClient.get(`/assistant/reports/${id}/markdown`, { params: { granularity } }),
+
+  /** 诊断迷你地图：中心小区 + 周边 4G/5G 扇区完整工参 */
+  getNearbyMap: async (cellName: string, radiusKm = 1): Promise<NearbyMapResponse> =>
+    apiClient.get('/assistant/map/nearby', {
+      params: { cell_name: cellName, radius_km: radiusKm },
+    }),
 
   /** 数据集列表 */
   listDatasets: async (): Promise<{ success: boolean; data: AssistantDataset[]; total: number }> =>
     apiClient.get('/assistant/datasets'),
 
-  /** 上传基站参数/指标文件（后台解析，返回 pollKey） */
-  uploadDataset: async (file: File, dataType: 'station_params' | 'station_metrics' | 'station_alarms') => {
-    const fd = new FormData()
-    fd.append('file', file)
-    fd.append('data_type', dataType)
-    return uploadClient.post('/assistant/datasets/upload', fd)
-  },
+  /** 上传基站参数/指标/告警文件：走通用分块通道（大文件规避代理 524，带进度/重试/取消），
+   *  complete 返回 pollKey，由调用方继续轮询 uploadStatus */
+  uploadDataset: async (
+    file: File,
+    dataType: 'station_params' | 'station_metrics' | 'station_alarms',
+    onProgress?: (percent: number) => void,
+  ) => chunkedUpload(
+    file,
+    '/assistant/datasets/upload',
+    undefined,
+    onProgress,
+    false,
+    undefined,
+    { extraForm: { data_type: dataType }, skipPolling: true },
+  ),
 
   /** 轮询上传解析状态 */
   uploadStatus: async (pollKey: string): Promise<{ status: string; result?: AssistantDataset; error?: string }> =>
@@ -2769,6 +2927,39 @@ export const assistantApi = {
   /** 删除数据集 */
   deleteDataset: async (id: string): Promise<{ success: boolean }> =>
     apiClient.delete(`/assistant/datasets/${id}`),
+
+  /** 诊断规则卡列表（内置 + 用户覆盖） */
+  listRules: async (): Promise<{ success: boolean; data: AssistantRule[] }> =>
+    apiClient.get('/assistant/rules'),
+
+  /** 保存规则卡覆盖（阈值/运算符/逻辑/严重度/制式/启停） */
+  updateRule: async (ruleId: string, patch: Partial<AssistantRulePatch>):
+    Promise<{ success: boolean; data: AssistantRule[] }> =>
+    apiClient.put(`/assistant/rules/${encodeURIComponent(ruleId)}`, patch),
+
+  /** 恢复单条规则的内置默认 */
+  resetRule: async (ruleId: string): Promise<{ success: boolean; data: AssistantRule[] }> =>
+    apiClient.post(`/assistant/rules/${encodeURIComponent(ruleId)}/reset`),
+
+  /** 规划核查参数（宏站 PCI 最小复用距离门限等） */
+  getPlanningConfig: async (): Promise<{
+    success: boolean; data: AssistantPlanningConfig
+  }> => apiClient.get('/assistant/planning-config'),
+
+  /** 保存规划核查参数覆盖 */
+  updatePlanningConfig: async (patch: { pci_reuse_distance_macro_m: number }): Promise<{
+    success: boolean; data: AssistantPlanningConfig
+  }> => apiClient.put('/assistant/planning-config', patch),
+
+  /** 规划核查参数恢复内置默认 */
+  resetPlanningConfig: async (): Promise<{
+    success: boolean; data: AssistantPlanningConfig
+  }> => apiClient.post('/assistant/planning-config/reset'),
+
+  /** 诊断入口小区名模糊检索（下拉候选） */
+  searchCells: async (keyword: string, limit = 20): Promise<{
+    success: boolean; cells: CellSearchItem[]; count: number
+  }> => apiClient.get('/assistant/cells/search', { params: { keyword, limit } }),
 }
 
 // ===== 表格合并 =====

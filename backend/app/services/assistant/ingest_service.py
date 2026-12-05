@@ -22,9 +22,12 @@ from sqlalchemy import delete
 
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.models.database import StationAlarmRow, StationParamRow, StationMetricRow, Workbook
+from app.models.database import Sector, Site, StationAlarmRow, StationParamRow, StationMetricRow, Workbook
 from .alarm_ingest import ALARM_COLUMNS, build_alarm_rows, map_alarm_columns
 from .semantic import metric_registry, profile
+
+# 时间窗替换/告警去重时 IN 子句的批大小（SQLite 变量上限 999，留余量）
+_IN_BATCH = 400
 
 PARAM_TYPE = "station_params"
 METRIC_TYPE = "station_metrics"
@@ -243,10 +246,12 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
                 meta = {"fields": fields, "rowCount": count,
                         "columns": profile.profile_columns(df, fields, dim_cols)}
             else:
-                fields, count, gran, tmin, tmax = _ingest_metrics(
+                fields, count, gran, tmin, tmax, replaced = _ingest_metrics(
                     df, col, wb_id, user_id, created, original_name, city, operator)
                 meta = {"fields": fields, "rowCount": count, "granularity": gran,
                         "timeRange": [tmin, tmax],
+                        # 时间窗增量替换的旧行数：0=纯追加，>0=重传窗口已去重
+                        "replacedRows": replaced,
                         "metricIds": sorted({mid for mid in
                                              (metric_registry.resolve_column(c) for c in fields) if mid}),
                         "columns": profile.profile_columns(df, fields, dim_cols)}
@@ -281,6 +286,91 @@ def restore_dataset(workbook_id: str, source_path: Path, entry: Dict[str, Any],
     )
 
 
+def _cell_network_map(city: Optional[str], operator: Optional[str]) -> Dict[str, str]:
+    """全量工参里 小区名 → 制式 的映射（同组优先；同名取第一条）。
+
+    指标文件本身通常不带制式列，入库时据此回填 network_type 快照，
+    让同制式基线查询不必关联 sectors。
+    """
+    with SessionLocal() as db:
+        q = db.query(Sector.name, Site.network_type).join(
+            Site, Site.id == Sector.site_id_fk).filter(Site.network_type.in_(("LTE", "NR")))
+        if city:
+            q = q.filter(Sector.city == city)
+        if operator:
+            q = q.filter(Sector.operator == operator)
+        mapping: Dict[str, str] = {}
+        for cell_name, network_type in q.all():
+            if cell_name and cell_name not in mapping:
+                mapping[cell_name] = network_type
+        return mapping
+
+
+def _replace_metric_window(city: Optional[str], operator: Optional[str],
+                           granularity: str, cells: List[str],
+                           tmin: datetime, tmax: datetime) -> int:
+    """时间窗增量去重：删除同组、同粒度、同小区集合、时间落在新文件窗口内的旧指标。
+
+    网管周文件按固定时间窗导出：重传同一窗口即幂等替换，追加新窗口只插不删，
+    避免每次更新都全量重传且产生重复行。返回删除行数。
+    """
+    if not cells:
+        return 0
+    deleted = 0
+    with SessionLocal() as db:
+        for start in range(0, len(cells), _IN_BATCH):
+            q = db.query(StationMetricRow).filter(
+                StationMetricRow.granularity == granularity,
+                StationMetricRow.cell_name.in_(cells[start:start + _IN_BATCH]),
+                StationMetricRow.metric_time >= tmin,
+                StationMetricRow.metric_time <= tmax,
+            )
+            if city is not None:
+                q = q.filter(StationMetricRow.city == city)
+            if operator is not None:
+                q = q.filter(StationMetricRow.operator == operator)
+            deleted += q.delete(synchronize_session=False)
+        db.commit()
+    return deleted
+
+
+def _dedup_alarm_rows(city: Optional[str], operator: Optional[str]) -> int:
+    """告警自然键去重：同组内 (小区, 对象, 告警名, 发生时间, 网元) 相同只留最早一条。
+
+    告警导出包跨周期重复导入时防止计数翻倍；删除在组内收口，不碰其他组数据。
+    """
+    with SessionLocal() as db:
+        q = db.query(StationAlarmRow.id)
+        if city is not None:
+            q = q.filter(StationAlarmRow.city == city)
+        if operator is not None:
+            q = q.filter(StationAlarmRow.operator == operator)
+        ids = [row[0] for row in q.all()]
+        if not ids:
+            return 0
+        duplicates: List[int] = []
+        # 自然键解析放到 Python：SQLite 没有 EXISTS 批量去重的简洁写法，
+        # 4.9 万行级别的组内扫描成本可忽略。
+        with SessionLocal() as db2:
+            rows = (db2.query(
+                StationAlarmRow.id, StationAlarmRow.cell_name, StationAlarmRow.object_name,
+                StationAlarmRow.alarm_name, StationAlarmRow.occur_time, StationAlarmRow.ne_id)
+                .filter(StationAlarmRow.id.in_(ids)).all())
+        seen = set()
+        for row in rows:
+            key = (row[1] or "", row[2] or "", row[3], str(row[4]), row[5] or "")
+            if key in seen:
+                duplicates.append(row[0])
+            else:
+                seen.add(key)
+        for start in range(0, len(duplicates), _IN_BATCH):
+            db.query(StationAlarmRow).filter(
+                StationAlarmRow.id.in_(duplicates[start:start + _IN_BATCH])
+            ).delete(synchronize_session=False)
+        db.commit()
+        return len(duplicates)
+
+
 def _ingest_alarms(df: pd.DataFrame, wb_id: str, user_id: int, created: str,
                    city: Optional[str] = None, operator: Optional[str] = None) -> Dict[str, Any]:
     """网管历史告警 → station_alarm_rows；缺必填列显式报错并列出缺失项。"""
@@ -294,7 +384,8 @@ def _ingest_alarms(df: pd.DataFrame, wb_id: str, user_id: int, created: str,
         raise ValueError("告警文件没有可解析的记录（告警对象名称与发生时间均须有值）")
     for start in range(0, len(rows), _BATCH):
         _bulk_insert(StationAlarmRow, rows[start:start + _BATCH])
-    return {"fields": list(df.columns), **stats}
+    deduped = _dedup_alarm_rows(city, operator)
+    return {"fields": list(df.columns), "dedupedRows": deduped, **stats}
 
 
 def _ingest_params(df: pd.DataFrame, col: Dict[str, Optional[str]],
@@ -333,7 +424,7 @@ def _ingest_params(df: pd.DataFrame, col: Dict[str, Optional[str]],
 def _ingest_metrics(df: pd.DataFrame, col: Dict[str, Optional[str]],
                     wb_id: str, user_id: int, created: str,
                     fname: str, city: Optional[str] = None,
-                    operator: Optional[str] = None) -> Tuple[List[str], int, str, str, str]:
+                    operator: Optional[str] = None) -> Tuple[List[str], int, str, str, str, int]:
     time_col = col["time"]
     times = pd.to_datetime(df[time_col], errors="coerce")
     if times.notna().mean() < 0.5:
@@ -347,6 +438,21 @@ def _ingest_metrics(df: pd.DataFrame, col: Dict[str, Optional[str]],
     # 口径 ID：有注册表口径的列按口径存储（比率类据此找分子分母），没解析出的留空
     metric_ids = {c: metric_registry.resolve_column(c) for c in metric_cols}
 
+    # 制式快照：指标文件通常无制式列，按全量工参小区名回填（查一次，全流程复用）
+    network_map = _cell_network_map(city, operator)
+
+    # 时间窗增量去重：先按 小区集合 × 时间窗 删旧再插新，重传同窗口幂等、追加新窗口只插
+    valid_mask = df[col["cell_name"]].notna() & times.notna()
+    window_cells = sorted({
+        str(v) for v in df.loc[valid_mask, col["cell_name"]].map(_clean).dropna().unique()
+    })
+    window_times = times[valid_mask]
+    replaced = 0
+    if window_cells and len(window_times):
+        replaced = _replace_metric_window(
+            city, operator, granularity, window_cells,
+            window_times.min().to_pydatetime(), window_times.max().to_pydatetime())
+
     rows: List[Dict[str, Any]] = []
     count = 0
     valid_times: List[pd.Timestamp] = []
@@ -356,12 +462,14 @@ def _ingest_metrics(df: pd.DataFrame, col: Dict[str, Optional[str]],
         if not cell or pd.isna(ts):
             continue
         valid_times.append(ts)
+        cell_str = str(cell)
         base = {
             "workbook_id": wb_id, "user_id": user_id, "city": city, "operator": operator,
-            "cell_name": str(cell),
+            "cell_name": cell_str,
             "site_id": _clean(r[col["site_id"]]) if col["site_id"] else None,
             "cell_id": _clean(r[col["cell_id"]]) if col["cell_id"] else None,
             "granularity": granularity, "metric_time": ts.to_pydatetime(),
+            "network_type": network_map.get(cell_str),
             "created_at": created,
         }
         for mc in metric_cols:
@@ -379,7 +487,7 @@ def _ingest_metrics(df: pd.DataFrame, col: Dict[str, Optional[str]],
 
     tmin = min(valid_times).isoformat() if valid_times else ""
     tmax = max(valid_times).isoformat() if valid_times else ""
-    return metric_cols, count, granularity, tmin, tmax
+    return metric_cols, count, granularity, tmin, tmax, replaced
 
 
 def _bulk_insert(model, rows: List[Dict[str, Any]]) -> None:

@@ -172,9 +172,11 @@ def by_category(category: str) -> List[Dict[str, Any]]:
 
 
 def rules(network_type: Optional[str] = None) -> List[Dict[str, Any]]:
-    """优化策略卡（规则引擎消费）；按制式过滤。"""
+    """优化策略卡（规则引擎消费）；按制式过滤，status=disabled 的用户停用卡不参与诊断。"""
     out = []
     for card in by_category("strategy"):
+        if str(card.get("status") or "").lower() == "disabled":
+            continue
         nets = card.get("network_types") or []
         if network_type and nets and str(network_type).upper() not in {str(n).upper() for n in nets}:
             continue

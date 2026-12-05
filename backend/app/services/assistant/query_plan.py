@@ -101,7 +101,13 @@ def _as_str(value: Any, what: str) -> str:
     return value.strip()
 
 
-def validate_plan(raw: Any) -> QueryPlan:
+# 对话取数默认最多 6 个口径，防止模型拼出过宽查询；
+# 诊断报告需覆盖规则卡的全部条件指标，走显式放宽的上限。
+MAX_METRICS_CHAT = 6
+MAX_METRICS_DIAGNOSIS = 20
+
+
+def validate_plan(raw: Any, max_metrics: int = MAX_METRICS_CHAT) -> QueryPlan:
     """把模型给的计划解析为 QueryPlan；任何不合法都抛 PlanError（附中文原因）。"""
     if not isinstance(raw, dict):
         raise PlanError("查询计划必须是 JSON 对象")
@@ -114,8 +120,8 @@ def validate_plan(raw: Any) -> QueryPlan:
     raw_metrics = raw.get("metrics") or []
     if not isinstance(raw_metrics, list):
         raise PlanError("metrics 必须是数组")
-    if len(raw_metrics) > 6:
-        raise PlanError("metrics 最多 6 个")
+    if len(raw_metrics) > max_metrics:
+        raise PlanError(f"metrics 最多 {max_metrics} 个")
     for item in raw_metrics:
         if isinstance(item, str):
             item = {"metric": item}

@@ -48,6 +48,11 @@ for _k, _v in _SECTOR_FIELDS.items():
     if _k in ("cell_name", "site_id"):
         continue
     _METRIC_FIELDS[_k] = {**_v, "sql": _v["sql"].replace("s.", "sec.")}
+# 制式在指标表有冗余快照列（入库时按工参回填）：基线/过滤直接走 m.network_type，
+# 避免为一个等值过滤对千万级指标长表做 sectors ROW_NUMBER 窗口关联（诊断超时根因）。
+_METRIC_FIELDS["network_type"] = _F(
+    "m.network_type", "text",
+    aliases=["制式", "网络制式", "网别", "network type", "网络类型"])
 
 _PARAM_FIELDS: Dict[str, Dict[str, Any]] = {
     "cell_name": _F("p.cell_name", "text", aliases=["小区名", "小区名称"]),

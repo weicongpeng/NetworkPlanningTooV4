@@ -6,12 +6,43 @@
 """
 from typing import Any, Dict, List, Optional
 
-from .. import catalog, query_service
+from .. import catalog, executor, query_service
+from ..knowledge import loader
+from ..query_plan import MAX_METRICS_DIAGNOSIS
 from ..semantic import metric_registry
+from . import planning as planning_service
 
 _PRIORITY_CATEGORIES = ("drop", "access", "handover", "uplink", "coverage", "capacity")
 _MAX_METRICS = 6
 _MAX_ALARMS = 50
+# 规则卡未显式标粒度时的默认选择：忙时口径与阈值标定一致，优先于全天
+_GRAN_FALLBACK = "busy_hour"
+_GRAN_PRIORITY = ("busy_hour", "hour", "day", "month")
+
+
+def _preferred_granularity(network_type: Optional[str]) -> Optional[str]:
+    """从规则卡条件提取诊断粒度（阈值按哪个粒度标定，KPI 就取哪个粒度）。"""
+    declared: List[str] = []
+    for card in loader.rules(network_type):
+        for cond in card.get("conditions") or []:
+            gran = cond.get("granularity")
+            if gran and gran not in declared:
+                declared.append(gran)
+    for gran in _GRAN_PRIORITY:
+        if gran in declared:
+            return gran
+    return declared[0] if declared else _GRAN_FALLBACK
+
+
+def rule_condition_metrics(network_type: Optional[str], available: set) -> List[str]:
+    """规则卡条件引用的全部指标（去重、仅保留当前数据集可解析的）。"""
+    out: List[str] = []
+    for card in loader.rules(network_type):
+        for cond in card.get("conditions") or []:
+            mid = cond.get("metric_id")
+            if mid and mid in available and mid not in out:
+                out.append(mid)
+    return out
 
 
 def key_metrics(network_type: Optional[str], available: set) -> List[str]:
@@ -28,12 +59,16 @@ def key_metrics(network_type: Optional[str], available: set) -> List[str]:
 
 def _plan(metrics: List[str], *, cell: Optional[str] = None, network_type: Optional[str] = None,
           dimensions: Optional[List[Dict[str, Any]]] = None,
-          start: Optional[str] = None, end: Optional[str] = None) -> Dict[str, Any]:
+          start: Optional[str] = None, end: Optional[str] = None,
+          granularity: Optional[str] = None) -> Dict[str, Any]:
     filters: List[Dict[str, Any]] = []
     if cell:
         filters.append({"field": "cell_name", "op": "=", "value": cell})
     if network_type:
         filters.append({"field": "network_type", "op": "=", "value": network_type})
+    if granularity:
+        # 与规则阈值同口径（忙时/全天），同时让覆盖索引沿 granularity→metric_time 收敛
+        filters.append({"field": "granularity", "op": "=", "value": granularity})
     plan: Dict[str, Any] = {
         "dataset": "metrics",
         "metrics": [{"metric": mid, "label": mid} for mid in metrics],
@@ -48,22 +83,36 @@ def _plan(metrics: List[str], *, cell: Optional[str] = None, network_type: Optio
 
 def _kpi_block(cell: str, network_type: Optional[str], metrics: List[str],
                user=None, start: Optional[str] = None,
-               end: Optional[str] = None) -> Dict[str, Any]:
-    """三次聚合：本小区窗口值、按日趋势、同组同制式基线。"""
+               end: Optional[str] = None,
+               granularity: Optional[str] = None) -> Dict[str, Any]:
+    """三次聚合：本小区窗口值、按日趋势、同组同制式基线。
+
+    未显式指定粒度时取规则卡阈值口径（忙时）；该粒度无数据时降级全粒度并留痕，
+    避免把全天/忙时混算后再与忙时阈值比较。
+    """
     block: Dict[str, Any] = {"metrics": metrics, "summary": {}, "trend": {},
                              "baseline": {}, "charts": [], "recipes": [], "notes": []}
     if not metrics:
         block["notes"].append("没有可用的关键指标口径")
         return block
-    jobs = (
-        ("summary", _plan(metrics, cell=cell, start=start, end=end)),
-        ("trend", _plan(metrics, cell=cell, start=start, end=end,
-                        dimensions=[{"field": "metric_time", "bucket": "day"}])),
-        ("baseline", _plan(metrics, network_type=network_type, start=start, end=end)),
-    )
+
+    gran = granularity or _preferred_granularity(network_type)
+
+    def _jobs(g: Optional[str]):
+        return (
+            ("summary", _plan(metrics, cell=cell, start=start, end=end, granularity=g)),
+            ("trend", _plan(metrics, cell=cell, start=start, end=end, granularity=g,
+                            dimensions=[{"field": "metric_time", "bucket": "day"}])),
+            ("baseline", _plan(metrics, network_type=network_type,
+                               start=start, end=end, granularity=g)),
+        )
+
+    jobs = _jobs(gran)
     for name, plan in jobs:
         try:
-            result = query_service.analyze(plan, user=user)
+            result = query_service.analyze(
+                plan, user=user, timeout=executor.DIAGNOSIS_TIMEOUT_SECONDS,
+                max_metrics=MAX_METRICS_DIAGNOSIS)
         except Exception as exc:  # 单路失败只影响该块
             block["notes"].append(f"{name} 取数失败：{exc}")
             continue
@@ -80,6 +129,38 @@ def _kpi_block(cell: str, network_type: Optional[str], metrics: List[str],
             block["recipes"].append(result["recipe"])
         for chart in (result.get("artifacts") or {}).get("charts") or []:
             block["charts"].append({"slot": name, **chart})
+
+    # 降级：目标粒度下本小区无任何行（如未传忙时工作簿），退回全粒度重跑
+    if gran and not (block.get("summary") or {}).get("rows"):
+        block["notes"].append(
+            f"本小区缺少 {gran} 粒度指标，KPI 降级为全粒度聚合（与规则阈值口径可能不一致）")
+        block.update({"summary": {}, "trend": {}, "baseline": {},
+                      "charts": [], "recipes": []})
+        block.setdefault("notes", [])
+        for name, plan in _jobs(None):
+            try:
+                result = query_service.analyze(
+                plan, user=user, timeout=executor.DIAGNOSIS_TIMEOUT_SECONDS,
+                max_metrics=MAX_METRICS_DIAGNOSIS)
+            except Exception as exc:
+                block["notes"].append(f"{name} 取数失败：{exc}")
+                continue
+            if not result.get("ok"):
+                block["notes"].append(f"{name}：{result.get('error') or result.get('note')}")
+                continue
+            block[name] = {
+                "columns": result.get("columns") or [],
+                "rows": result.get("rows") or [],
+                "row_count": result.get("row_count", 0),
+                "note": result.get("note"),
+            }
+            if result.get("recipe"):
+                block["recipes"].append(result["recipe"])
+            for chart in (result.get("artifacts") or {}).get("charts") or []:
+                block["charts"].append({"slot": name, **chart})
+        block["granularity"] = None
+    else:
+        block["granularity"] = gran
     return block
 
 
@@ -105,13 +186,21 @@ def collect(resolved: str, network_type: Optional[str], user=None,
     if isinstance(neighbors, dict) and neighbors.get("chart"):
         neighbors.pop("chart")  # 位置散点由报告图表统一渲染，采集层不留旧结构
 
+    # 头条 KPI（6 类各一个）在前，补齐规则卡条件引用的其余指标，
+    # 否则规则引擎取不到条件值会把本可评估的规则误判为"数据不足"
     metrics = key_metrics(network_type, available)
+    for mid in rule_condition_metrics(network_type, available):
+        if mid not in metrics:
+            metrics.append(mid)
     kpi = _safe("KPI", lambda: _kpi_block(resolved, network_type, metrics, user, start, end))
     if isinstance(kpi, dict) and kpi.get("notes"):
         notes.extend(kpi["notes"])
+    # 规划参数核查（PCI 复用距离/模值、TAC 插花）：内部已全容错，返回结构化子块
+    planning = _safe("规划核查",
+                     lambda: planning_service.check_planning(resolved, network_type, user))
     return {
         "cell_name": resolved, "network_type": network_type,
         "identity": identity, "params": params, "alarms": alarms,
-        "neighbors": neighbors, "kpi": kpi, "notes": notes,
+        "neighbors": neighbors, "kpi": kpi, "planning": planning, "notes": notes,
         "window": {"start": start, "end": end},
     }

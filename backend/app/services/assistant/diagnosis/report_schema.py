@@ -9,6 +9,24 @@ from ..semantic import metric_registry
 
 _NO_DATA = "未导入数据（请在【数据管理】导入对应文件）"
 _PARAM_CHECKS = {"功率": (0.0, 60.0)}
+_GRANULARITY_LABELS = {"busy_hour": "忙时", "hour": "小时", "day": "全天", "month": "月"}
+
+# 计数类单位：不附加单位后缀，直接呈现数值
+_COUNT_UNITS = {"count", "个", "条", "次"}
+
+
+def _fmt_kpi_value(row: Dict[str, Any]) -> str:
+    """KPI 数值展示：百分比加 %、计数去单位，统一保留 2 位小数。"""
+    try:
+        text = f"{float(row.get('value')):.2f}"
+    except (TypeError, ValueError):
+        return str(row.get("value", ""))
+    unit = str(row.get("unit") or "").strip().lower()
+    if unit in ("percent", "%"):
+        return f"{text}%"
+    if unit in _COUNT_UNITS or not unit:
+        return text
+    return f"{text}{row.get('unit', '')}"
 
 
 def _identity(collected: Dict[str, Any]) -> Dict[str, Any]:
@@ -83,6 +101,9 @@ def _kpi(collected: Dict[str, Any]) -> Dict[str, Any]:
         })
     return {
         "rows": rows,
+        # 与规则阈值同口径的采集粒度（None 表示源数据缺该粒度，已降级全粒度）
+        "granularity": src.get("granularity"),
+        "granularity_label": _GRANULARITY_LABELS.get(src.get("granularity"), "全粒度"),
         "trend": (src.get("trend") or {}).get("rows") or [],
         "charts": src.get("charts") or [],
         "recipes": src.get("recipes") or [],
@@ -101,6 +122,36 @@ def _neighbors(collected: Dict[str, Any]) -> Dict[str, Any]:
             "rows": rows, "note": "地理最近邻（同站/距离），非网管邻区关系；邻区关系数据集尚未导入"}
 
 
+# 规划核查类别 → 中文短名（与 PCI 核查领域 CHECK_TYPE_NAMES 对齐，取报告所需子集）
+_PLAN_CHECK_LABELS = {
+    "reuse_distance": "PCI复用距离过小",
+    "mod3_same_site": "同站模3冲突",
+    "mod3_facing": "对打模3冲突",
+    "mod30_same_site": "同站模30冲突",
+}
+
+
+def _planning(collected: Dict[str, Any]) -> Dict[str, Any]:
+    """规划参数核查槽位：PCI 复用距离/模值 + TAC 插花；缺数据时显式 insufficient。"""
+    src = collected.get("planning") or {}
+    if not src.get("found"):
+        return {"found": False, "message": src.get("message") or _NO_DATA,
+                "pci": {"status": "insufficient", "conflicts": []},
+                "tac": {"status": "insufficient", "mode": "geometric", "conflicts": []}}
+    pci = src.get("pci") or {}
+    tac = src.get("tac") or {}
+    for row in pci.get("conflicts") or []:
+        row["check_label"] = _PLAN_CHECK_LABELS.get(row.get("check_type"),
+                                                    row.get("check_type"))
+    return {
+        "found": True,
+        "search_radius_km": src.get("search_radius_km"),
+        "nearby_count": src.get("nearby_count"),
+        "pci": pci,
+        "tac": tac,
+    }
+
+
 def build(collected: Dict[str, Any], findings: List[Dict[str, Any]],
           narrative: Optional[Dict[str, Any]] = None,
           similar_cases: Optional[List[Dict[str, Any]]] = None,
@@ -116,6 +167,7 @@ def build(collected: Dict[str, Any], findings: List[Dict[str, Any]],
         "alarms": _alarms(collected),
         "kpi": _kpi(collected),
         "neighbors": _neighbors(collected),
+        "planning": _planning(collected),
         "findings": findings,
         "narrative": narrative or {},
         "similar_cases": similar_cases or [],
@@ -136,11 +188,13 @@ def to_markdown(report: Dict[str, Any]) -> str:
     lines.append("")
     identity = report.get("identity") or {}
     if identity.get("found"):
-        lines.append("## 一、小区标识与基础工参")
+        lines.append("## 一、基础工参")
+        lines.append("| 字段 | 值 |")
+        lines.append("|---|---|")
         for key in ("cell_name", "network_type", "site_name", "pci", "tac", "frequency",
                     "azimuth", "height", "longitude", "latitude"):
             if identity.get(key) is not None:
-                lines.append(f"- {key}: {identity[key]}")
+                lines.append(f"| {key} | {identity[key]} |")
         lines.append("")
     params = report.get("params") or {}
     lines.append("## 二、关键参数配置")
@@ -164,11 +218,46 @@ def to_markdown(report: Dict[str, Any]) -> str:
         lines.append(alarms.get("message") or _NO_DATA)
     lines.append("")
     lines.append("## 四、关键性能指标")
-    for row in (report.get("kpi") or {}).get("rows") or []:
-        lines.append(f"- {row['name']}: {row['value']}{row['unit']}"
-                     f"（组内基线 {row.get('baseline')}）")
+    kpi = report.get("kpi") or {}
+    if kpi.get("granularity_label"):
+        lines.append(f"指标口径：{kpi['granularity_label']}（与规则阈值同口径）")
+    for note in kpi.get("notes") or []:
+        lines.append(f"> {note}")
+    for row in kpi.get("rows") or []:
+        lines.append(f"- {row['name']}: {_fmt_kpi_value(row)}")
     lines.append("")
-    lines.append("## 五、综合诊断结论与建议")
+    lines.append("## 五、规划参数核查")
+    planning = report.get("planning") or {}
+    if planning.get("found"):
+        pci = planning.get("pci") or {}
+        lines.append(f"### PCI 核查（{pci.get('status_label') or pci.get('status')}）")
+        if pci.get("nearest_same_pci_distance_m") is not None:
+            lines.append(
+                f"- 最近同频同 PCI 小区：{pci.get('nearest_same_pci_cell')}"
+                f"（{pci['nearest_same_pci_distance_m']:.0f}m，"
+                f"门限 {pci.get('reuse_gate_m'):.0f}m）")
+        if pci.get("conflicts"):
+            for c in pci["conflicts"]:
+                lines.append(f"- [{c.get('check_label')}] {c.get('cell_name')}：{c.get('reason')}")
+        else:
+            lines.append("- 未发现复用距离/模值冲突")
+        if pci.get("note"):
+            lines.append(f"> {pci['note']}")
+        tac = planning.get("tac") or {}
+        lines.append(f"### TAC 插花核查（{tac.get('status')}，几何口径）")
+        if tac.get("status") == "insufficient":
+            lines.append(f"- {tac.get('message')}")
+        else:
+            verdict = "存在插花" if tac.get("is_singularity") else "未见插花"
+            lines.append(
+                f"- 本小区 TAC={tac.get('target_tac')}，周边主流 TAC={tac.get('dominant_tac')}"
+                f"，有效邻区 {tac.get('valid_neighbor_count')} 个，结论：{verdict}")
+        if tac.get("note"):
+            lines.append(f"> {tac['note']}")
+    else:
+        lines.append(planning.get("message") or _NO_DATA)
+    lines.append("")
+    lines.append("## 六、综合诊断结论与建议")
     narrative = report.get("narrative") or {}
     lines.append(narrative.get("conclusion") or "（结论段不可用）")
     for item in narrative.get("suggestions") or []:

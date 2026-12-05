@@ -29,6 +29,7 @@ from app.models.schemas import (
     ImportPointsRequest,
 )
 from app.services.data_service import data_service, validate_excel_upload_contract
+from app.services import chunk_upload_service
 from app.core.security import get_current_user, require_data_import, require_data_delete, require_data_update, require_cell_entry, require_cell_query_update
 from app.core.data_access import require_data_group_access
 from app.models.database import User
@@ -1427,8 +1428,7 @@ async def cleanup_index() -> Dict[str, Any]:
 # 流程: /upload/start -> /upload/{id}/chunk (N次) -> /upload/{id}/complete
 # 完成 /complete 后返回与 /upload/excel 相同的响应格式（含 polling 状态）
 
-# 内存中的分块上传会话存储（服务器重启后会丢失，但可重新上传）
-_chunked_sessions: Dict[str, Dict[str, Any]] = {}
+# 分块上传会话统一由 chunk_upload_service 管理（数据管理与网优助手共用）。
 
 
 @router.post("/upload/start")
@@ -1439,30 +1439,14 @@ async def start_chunked_upload(
     current_user=Depends(require_data_import),
 ) -> Dict[str, Any]:
     """初始化分块上传会话"""
-    data_id = str(uuid.uuid4())
-    chunks_dir = settings.UPLOAD_DIR / f"chunks_{data_id}"
-    chunks_dir.mkdir(parents=True, exist_ok=True)
-
-    import re
-
-    safe_filename = re.sub(r'[<>:"/\\|?*]', "_", filename)
-    if len(safe_filename) > 100:
-        name_part, text_ext = os.path.splitext(safe_filename)
-        safe_filename = name_part[:90] + text_ext
-
-    _chunked_sessions[data_id] = {
-        "filename": safe_filename,
-        "chunks_dir": str(chunks_dir),
-        "total_chunks": total_chunks,
-        "total_size": total_size,
-        "received": set(),
-        "created_at": time.time(),
-        # 会话属主：data_id 是上传会话 ID（索引中尚无该条目），不能用组门禁；
-        # 归属校验改为会话级——仅创建者本人可续传/完成/取消
-        "user_id": current_user.id,
-    }
-
-    print(f"[ChunkedUpload] 会话已创建: {data_id}, 文件: {safe_filename}, 分块: {total_chunks}")
+    session = chunk_upload_service.create_session(
+        filename=filename,
+        total_chunks=total_chunks,
+        total_size=total_size,
+        user_id=current_user.id,
+    )
+    data_id = session["id"]
+    print(f"[ChunkedUpload] 会话已创建: {data_id}, 文件: {session['filename']}, 分块: {total_chunks}")
 
     return {
         "success": True,
@@ -1481,19 +1465,16 @@ async def upload_chunk(
     current_user=Depends(require_data_import),
 ) -> Dict[str, Any]:
     """上传单个分块"""
-    session = _chunked_sessions.get(data_id)
-    if not session or session.get("user_id") != current_user.id:
+    session = chunk_upload_service.get_owned_session(data_id, current_user.id)
+    if not session:
         raise HTTPException(status_code=404, detail="上传会话不存在或已过期")
 
-    content = await file.read()
-    chunk_path = Path(session["chunks_dir"]) / f"chunk_{chunk_index:06d}"
-    chunk_path.write_bytes(content)
-    session["received"].add(chunk_index)
+    received = await chunk_upload_service.save_chunk(session, chunk_index, file)
 
     return {
         "chunk_index": chunk_index,
-        "size": len(content),
-        "received": len(session["received"]),
+        "size": file.size or 0,
+        "received": received,
         "total": session["total_chunks"],
     }
 
@@ -1512,8 +1493,8 @@ async def complete_chunked_upload(
     file_path 同义，落到索引 originalPath —— 后续"工参更新"据此把更新结果回存到
     本机原始文件路径（savedToOriginal）。缺失时仅影响回存，不影响上传本身。
     """
-    session = _chunked_sessions.get(data_id)
-    if not session or session.get("user_id") != current_user.id:
+    session = chunk_upload_service.get_owned_session(data_id, current_user.id)
+    if not session:
         raise HTTPException(status_code=404, detail="上传会话不存在或已过期")
 
     # 先解析本机原始路径参数（下方 file_path 变量会被重组后的本地文件 Path 覆盖）；
@@ -1521,40 +1502,21 @@ async def complete_chunked_upload(
     # 在 Linux 宿主上 isabs=False，误杀会导致桌面端回存失效）
     original_path_arg = (file_path or "").strip().strip("\"'") or None
 
-    chunks_dir = Path(session["chunks_dir"])
-    total = session["total_chunks"]
-
-    # 验证所有分块已接收
-    if len(session["received"]) != total:
-        missing = [i for i in range(total) if i not in session["received"]]
-        safe_detail = f"缺失 {len(missing)} 个分块: {missing}"
-        raise HTTPException(status_code=400, detail=safe_detail)
-
     # 重组文件
     safe_filename = session["filename"]
-
-    # 清理旧的会话记录（在重组前，防止并发问题）
-    del _chunked_sessions[data_id]
 
     ext = os.path.splitext(safe_filename)[1]
     if not ext:
         ext = ".xlsx"
 
-    file_path = settings.UPLOAD_DIR / f"{data_id}{ext}"
-
+    merged_path = settings.UPLOAD_DIR / f"{data_id}{ext}"
     print(f"[ChunkedUpload] 开始重组文件: {data_id}")
-    with open(file_path, "wb") as out:
-        for i in range(total):
-            chunk_path = chunks_dir / f"chunk_{i:06d}"
-            if not chunk_path.exists():
-                shutil.rmtree(chunks_dir, ignore_errors=True)
-                raise HTTPException(
-                    status_code=400, detail=f"分块 {i} 不存在，上传可能已损坏"
-                )
-            out.write(chunk_path.read_bytes())
-
-    # 清理分块目录
-    shutil.rmtree(chunks_dir, ignore_errors=True)
+    try:
+        chunk_upload_service.assemble(session, str(merged_path))
+    finally:
+        # 无论重组成功与否都清理会话与分块目录（缺块错误时也不留垃圾）
+        chunk_upload_service.remove_session(data_id)
+    file_path = merged_path
 
     print(f"[ChunkedUpload] 文件重组完成: {file_path}, 大小: {file_path.stat().st_size:,} 字节")
 
@@ -1706,15 +1668,10 @@ async def complete_chunked_upload(
 @router.post("/upload/{data_id}/cancel")
 async def cancel_chunked_upload(data_id: str, current_user=Depends(get_current_user)) -> Dict[str, Any]:
     """取消分块上传并清理临时文件"""
-    session = _chunked_sessions.pop(data_id, None)
-    if session and session.get("user_id") != current_user.id:
-        # 非本人会话按不存在处理（不泄露会话存在性）
-        _chunked_sessions[data_id] = session
-        session = None
+    session = chunk_upload_service.get_owned_session(data_id, current_user.id)
     if session:
-        chunks_dir = Path(session["chunks_dir"])
-        if chunks_dir.exists():
-            shutil.rmtree(chunks_dir, ignore_errors=True)
+        chunk_upload_service.remove_session(data_id)
         print(f"[ChunkedUpload] 会话已取消: {data_id}")
         return {"success": True, "message": "上传已取消"}
+    # 非本人会话同样按不存在处理（不泄露会话存在性）
     return {"success": True, "message": "会话不存在，无需取消"}

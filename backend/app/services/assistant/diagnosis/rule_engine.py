@@ -27,11 +27,15 @@ def _baseline_values(collected: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def evaluate(collected: Dict[str, Any], rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """每条规则卡产出一条 finding：status=hit / ok / insufficient。"""
+    """每条规则卡产出一条 finding：status=hit / ok / insufficient。
+
+    证据编号在整份报告内全局递增（K1..Kn），避免多张规则卡各自从 K1 起编导致引用重复。
+    """
     values = _summary_values(collected)
     baseline = _baseline_values(collected)
     window = collected.get("window") or {}
     findings: List[Dict[str, Any]] = []
+    evidence_seq = 0
     for card in rules:
         evidence: List[Dict[str, Any]] = []
         hits: List[bool] = []
@@ -49,8 +53,9 @@ def evaluate(collected: Dict[str, Any], rules: List[Dict[str, Any]]) -> List[Dic
                 continue
             threshold = float(cond["threshold"])
             hits.append(bool(_OPS[op](float(value), threshold)))
+            evidence_seq += 1
             evidence.append({
-                "id": f"K{len(evidence) + 1}",
+                "id": f"K{evidence_seq}",
                 "metric_id": mid,
                 "label": definition.get("name") or mid,
                 "value": round(float(value), 4),

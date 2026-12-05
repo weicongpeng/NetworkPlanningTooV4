@@ -9,16 +9,51 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .. import llm_client
 
-_SYSTEM = """你是网优诊断助手。只基于给定的 findings/evidence 写结论与建议，禁止编造任何数字或事实。
+_SYSTEM = """你是网优诊断助手。只基于给定的 findings/evidence 与 planning_checks 写结论与建议，禁止编造任何数字或事实。
 输出严格 JSON：{"conclusion":"...","suggestions":[{"text":"...","evidence":["F1","K1"]}]}
-- conclusion 用简体中文、先结论后依据，引用证据编号如 F1/K1；
-- suggestions 每条给出可执行动作和证据编号；
-- 不要出现给定证据之外的数字、百分比、日期或小区名。"""
+- conclusion 用简体中文、先结论后依据，引用规则证据编号如 F1/K1；
+- planning_checks 是规划参数核查的确定事实（PCI 复用距离/模值冲突、TAC 插花），可直接引用其中的数字与小区名，并在结论中单独给出规划层面的判断；
+- suggestions 每条给出可执行动作和证据编号（规划类建议可不带编号）；
+- 不要出现给定材料之外的数字、百分比、日期或小区名。"""
 _DATE_RE = re.compile(r"\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?")
 _NUMBER_RE = re.compile(r"(?<![\w.])(-?\d+(?:\.\d+)?)(?=\s*(?:%|％|个|次|分|dBm|Mbps|GB)?(?![\w.]))")
 
 
-def _allowed_numbers(findings: List[Dict[str, Any]]) -> set:
+def _number_variants(number: float) -> set:
+    return {str(number), str(round(number, 4)),
+            f"{number:.1f}", f"{number:.2f}", f"{number:g}"}
+
+
+def _planning_numbers(report: Dict[str, Any]) -> set:
+    """规划核查块里允许出现在结论中的数字（门限/距离/PCI/TAC/计数/占比）。"""
+    planning = report.get("planning") or {}
+    if not planning.get("found"):
+        return set()
+    pci, tac = planning.get("pci") or {}, planning.get("tac") or {}
+    raw: List[float] = []
+    for key in ("target_pci", "reuse_gate_m", "nearest_same_pci_distance_m",
+                "checked_neighbors", "nearby_count"):
+        value = pci.get(key)
+        if isinstance(value, (int, float)):
+            raw.append(float(value))
+    for conflict in pci.get("conflicts") or []:
+        if isinstance(conflict.get("distance_m"), (int, float)):
+            raw.append(float(conflict["distance_m"]))
+    for key in ("target_tac", "dominant_tac", "valid_neighbor_count"):
+        value = tac.get(key)
+        if isinstance(value, (int, float)):
+            raw.append(float(value))
+    ratio = tac.get("diff_tac_ratio")
+    if isinstance(ratio, (int, float)):
+        raw.extend([float(ratio), round(float(ratio) * 100, 2)])
+    allowed: set = set()
+    for number in raw:
+        allowed |= _number_variants(number)
+    return allowed
+
+
+def _allowed_numbers(findings: List[Dict[str, Any]],
+                     report: Optional[Dict[str, Any]] = None) -> set:
     allowed = {str(len([f for f in findings if f.get("status") == "hit"]))}
     for finding in findings:
         for evidence in finding.get("evidence") or []:
@@ -30,21 +65,55 @@ def _allowed_numbers(findings: List[Dict[str, Any]]) -> set:
                     number = float(value)
                 except (TypeError, ValueError):
                     continue
-                allowed |= {str(number), str(round(number, 4)),
-                            f"{number:.1f}", f"{number:.2f}", f"{number:g}"}
+                allowed |= _number_variants(number)
+    if report is not None:
+        allowed |= _planning_numbers(report)
     return allowed
 
 
-def _validate(texts: List[str], findings: List[Dict[str, Any]]) -> Optional[str]:
+def _planning_summary(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """供 LLM 引用的规划核查事实摘要（只保留结论所需字段，冲突取前 5 条）。"""
+    planning = report.get("planning") or {}
+    if not planning.get("found"):
+        return None
+    pci, tac = planning.get("pci") or {}, planning.get("tac") or {}
+    conflicts = [
+        {"check_label": c.get("check_label") or c.get("check_type"),
+         "cell_name": c.get("cell_name"), "reason": c.get("reason"),
+         "distance_m": c.get("distance_m")}
+        for c in (pci.get("conflicts") or [])[:5]
+    ]
+    ratio = tac.get("diff_tac_ratio")
+    return {
+        "pci": {
+            "status": pci.get("status"), "target_pci": pci.get("target_pci"),
+            "reuse_gate_m": pci.get("reuse_gate_m"),
+            "nearest_same_pci_cell": pci.get("nearest_same_pci_cell"),
+            "nearest_same_pci_distance_m": pci.get("nearest_same_pci_distance_m"),
+            "conflicts": conflicts,
+        },
+        "tac": {
+            "status": tac.get("status"), "is_singularity": tac.get("is_singularity"),
+            "target_tac": tac.get("target_tac"), "dominant_tac": tac.get("dominant_tac"),
+            "diff_tac_ratio_percent": round(ratio * 100, 2)
+            if isinstance(ratio, (int, float)) else None,
+            "valid_neighbor_count": tac.get("valid_neighbor_count"),
+        },
+    }
+
+
+def _validate(texts: List[str], findings: List[Dict[str, Any]],
+              report: Optional[Dict[str, Any]] = None) -> Optional[str]:
     valid_ids = {f.get("id") for f in findings}
     valid_ids |= {e.get("id") for f in findings for e in (f.get("evidence") or [])}
+    allowed_numbers = _allowed_numbers(findings, report)
     for text in texts:
         for token in re.findall(r"\b[F]\d+\b|\b[K]\d+\b", text):
             if token not in valid_ids:
                 return f"引用 {token} 不存在"
         cleaned = _DATE_RE.sub(" ", text)
         for number in _NUMBER_RE.findall(cleaned):
-            if number not in _allowed_numbers(findings):
+            if number not in allowed_numbers:
                 return f"数字 {number} 不在证据中"
     return None
 
@@ -72,7 +141,51 @@ def _parse(content: str) -> Optional[Dict[str, Any]]:
     }
 
 
-def _fallback(findings: List[Dict[str, Any]], reason: str = "") -> Dict[str, Any]:
+# 规划核查冲突类型 → 中文标签（与 report_schema._PLAN_CHECK_LABELS 保持一致）
+_PLAN_CHECK_LABELS = {
+    "reuse_distance": "复用距离",
+    "mod3_same_site": "同站模3",
+    "mod3_facing": "对打模3",
+    "mod30_same_site": "同站模30",
+}
+
+
+def _planning_fallback(report: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]]]:
+    """无 LLM 时把规划核查结果确定性地写进结论与建议（数字全部来自报告槽位）。"""
+    planning = report.get("planning") or {}
+    if not planning.get("found"):
+        return "", []
+    pci, tac = planning.get("pci") or {}, planning.get("tac") or {}
+    parts: List[str] = []
+    suggestions: List[Dict[str, Any]] = []
+    conflicts = pci.get("conflicts") or []
+    if pci.get("status") == "hit" and conflicts:
+        labels = "、".join(dict.fromkeys(
+            c.get("check_label") or _PLAN_CHECK_LABELS.get(c.get("check_type"), c.get("check_type"))
+            for c in conflicts))
+        parts.append(f"PCI{labels}共 {len(conflicts)} 项冲突")
+        suggestions.append({
+            "text": "结合规划核查结果现场复核 PCI 分配，对复用距离不足或模值冲突的小区重新规划 PCI。",
+            "evidence": []})
+    elif pci.get("status") == "ok":
+        parts.append("未发现 PCI 复用距离/模值冲突")
+    if tac.get("status") == "hit" and tac.get("is_singularity"):
+        ratio = tac.get("diff_tac_ratio")
+        ratio_text = (f"，异 TAC 邻区占比 {ratio * 100:.1f}%"
+                      if isinstance(ratio, (int, float)) else "")
+        parts.append(f"TAC 存在插花（本小区 TAC={tac.get('target_tac')}，"
+                     f"周边主流 TAC={tac.get('dominant_tac')}{ratio_text}）")
+        suggestions.append({
+            "text": "核查 TAC 插花成因，评估将本小区 TAC 调整为与周边主流区域一致。",
+            "evidence": []})
+    elif tac.get("status") == "ok":
+        parts.append("TAC 未见插花")
+    suffix = ("规划参数核查：" + "；".join(parts) + "。") if parts else ""
+    return suffix, suggestions
+
+
+def _fallback(findings: List[Dict[str, Any]], reason: str = "",
+              report: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     hits = [f for f in findings if f.get("status") == "hit"]
     if hits:
         conclusion = "本次诊断命中 " + str(len(hits)) + " 项异常：" + "、".join(
@@ -82,8 +195,13 @@ def _fallback(findings: List[Dict[str, Any]], reason: str = "") -> Dict[str, Any
             "evidence": [f["id"], *[e["id"] for e in (f.get("evidence") or [])[:1]]],
         } for f in hits if f.get("suggestions")]
     else:
-        conclusion = "本次诊断未命中预设异常规则；请结合明细表与取数配方核对。" 
+        conclusion = "本次诊断未命中预设异常规则；请结合明细表与取数配方核对。"
         suggestions = []
+    if report is not None:
+        planning_suffix, planning_suggestions = _planning_fallback(report)
+        if planning_suffix:
+            conclusion = conclusion + " " + planning_suffix
+            suggestions.extend(planning_suggestions)
     return {"conclusion": conclusion, "suggestions": suggestions,
             "source": "template", "reason": reason}
 
@@ -92,7 +210,7 @@ def compose(report: Dict[str, Any], findings: List[Dict[str, Any]],
             model: Optional[str] = None) -> Dict[str, Any]:
     """生成结论段；任何校验失败都回退模板，保证报告可用且不含编造数字。"""
     if not llm_client.is_configured():
-        return _fallback(findings, "大模型未配置")
+        return _fallback(findings, "大模型未配置", report)
     summary = [{
         "id": f["id"], "scene": f["scene"], "status": f["status"],
         "severity": f["severity"], "evidence": f["evidence"],
@@ -102,6 +220,7 @@ def compose(report: Dict[str, Any], findings: List[Dict[str, Any]],
         "cell_name": report.get("cell_name"), "network_type": report.get("network_type"),
         "window": report.get("window"), "findings": summary,
         "kpi_rows": (report.get("kpi") or {}).get("rows") or [],
+        "planning_checks": _planning_summary(report),
     }, ensure_ascii=False, default=str)
     messages = [
         {"role": "system", "content": _SYSTEM},
@@ -117,8 +236,8 @@ def compose(report: Dict[str, Any], findings: List[Dict[str, Any]],
             error = None
         if parsed:
             texts = [parsed["conclusion"], *(s["text"] for s in parsed["suggestions"])]
-            error = _validate(texts, findings)
+            error = _validate(texts, findings, report)
             if error is None:
                 return {**parsed, "source": "llm", "model": model}
         messages.append({"role": "user", "content": f"上次输出不合规：{error}。请按原要求重新输出 JSON。"})
-    return _fallback(findings, error or "输出格式不合规")
+    return _fallback(findings, error or "输出格式不合规", report)

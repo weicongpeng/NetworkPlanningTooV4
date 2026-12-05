@@ -72,7 +72,7 @@ def test_user_override_wins(tmp_path, monkeypatch):
     ("NR 关键参数 PCI TAC", "params", "params-nr-key"),
     ("重建立比例 分子 分母", "metric", "metric:nr_rrc_rebuild_ratio"),
     ("高负荷 PRB 利用率 扩容", "strategy", "rule:lte_high_load"),
-    ("NR EPS Fallback 回落 LTE", "strategy", "rule:nr_eps_fallback"),
+    ("NR切换到LTE成功率 互操作门限", "strategy", "rule:nr_eps_fallback"),
 ])
 def test_retriever_top5_hits_fixed_queries(query, category, expected):
     from app.services.assistant.knowledge import retriever

@@ -14,9 +14,10 @@ function downloadText(text: string, filename: string, type = 'text/markdown;char
   URL.revokeObjectURL(url)
 }
 
-export async function exportReportMarkdown(report: DiagnosisReport) {
+export async function exportReportMarkdown(report: DiagnosisReport,
+  granularity?: 'busy_hour' | 'day') {
   if (!report.report_id) return
-  const { markdown } = await assistantApi.reportMarkdown(report.report_id)
+  const { markdown } = await assistantApi.reportMarkdown(report.report_id, granularity)
   downloadText(markdown, `${report.cell_name || 'cell'}_诊断报告.md`)
 }
 
@@ -25,7 +26,7 @@ function addSheet(wb: XLSX.WorkBook, name: string, rows: Record<string, unknown>
   XLSX.utils.book_append_sheet(wb, sheet, name.slice(0, 31))
 }
 
-export function exportReportExcel(report: DiagnosisReport) {
+export function exportReportExcel(report: DiagnosisReport, kpi = report.kpi) {
   const wb = XLSX.utils.book_new()
   const identity = report.identity || {}
   addSheet(wb, '小区标识', Object.entries(identity).filter(([key]) => key !== 'found')
@@ -37,7 +38,7 @@ export function exportReportExcel(report: DiagnosisReport) {
     ...(report.alarms?.cell_alarms || []).map(a => ({ 级别: '小区级', ...a })),
     ...(report.alarms?.site_alarms || []).map(a => ({ 级别: '站点级', ...a })),
   ])
-  addSheet(wb, '关键指标', (report.kpi?.rows || []).map(r => ({
+  addSheet(wb, '关键指标', (kpi?.rows || []).map(r => ({
     指标: r.name, 值: r.value, 单位: r.unit, 组内基线: r.baseline as string,
     聚合: r.aggregation as string, 口径出处: r.source as string,
   })))

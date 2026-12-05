@@ -94,3 +94,75 @@ def test_ratio_trend_from_ingested_file(ingested):
     }, user=FakeUser())
     assert res["ok"], res
     assert res["rows"][0]["掉线率"] == pytest.approx(3.0)
+
+
+def test_reupload_same_window_is_idempotent(ingested):
+    """同窗口重传：先删后插，行数不翻倍，summary 报替换行数。"""
+    from app.models.database import StationMetricRow
+    from app.services.assistant import ingest_service
+
+    db = ingested["session"]()
+    assert db.query(StationMetricRow).count() == 9
+    db.close()
+
+    # 首次入库已把源文件 move 进上传目录，重传前重新落一份
+    source = ingested["tmp"] / "upload2.csv"
+    source.write_text(CSV, encoding="utf-8")
+    second = ingest_service.ingest_file(str(source), "metrics.csv", 1, "河源", "移动")
+    assert second["replacedRows"] == 9
+
+    db = ingested["session"]()
+    assert db.query(StationMetricRow).count() == 9  # 仍是 9 行，没有重复堆积
+    db.close()
+
+
+def test_new_window_appends_without_touching_history(ingested):
+    """新时间窗文件：旧窗口保留，新窗口追加。"""
+    from app.models.database import StationMetricRow
+    from app.services.assistant import ingest_service
+
+    new_csv = (
+        "小区名称,统计时间,RRC异常释放次数,RRC连接建立成功次数,掉线率(%)\n"
+        "A1,2026-08-03,6,100,6.0\n"
+        "A2,2026-08-03,8,100,8.0\n"
+    )
+    source = ingested["tmp"] / "new_window.csv"
+    source.write_text(new_csv, encoding="utf-8")
+    summary = ingest_service.ingest_file(str(source), "new_window.csv", 1, "河源", "移动")
+
+    assert summary["replacedRows"] == 0  # 纯追加
+    db = ingested["session"]()
+    assert db.query(StationMetricRow).count() == 9 + 6
+    db.close()
+
+
+def test_ingest_fills_network_type_snapshot(ingested):
+    """入库时按全量工参回填制式快照，工参缺失的小区留 NULL。"""
+    from app.models.database import Sector, Site, StationMetricRow
+    from app.services.assistant import ingest_service
+
+    db = ingested["session"]()
+    site = Site(workbook_id="w-param", user_id=1, city="河源", operator="移动",
+                site_id="S1", name="站点A", longitude=114.0, latitude=23.0,
+                network_type="LTE")
+    db.add(site)
+    db.commit()
+    db.add(Sector(workbook_id="w-param", user_id=1, city="河源", operator="移动",
+                  site_id_fk=site.id, sector_id="sec1", name="A1",
+                  longitude=114.0, latitude=23.0))
+    db.commit()
+    db.close()
+
+    # 首次入库已移走源文件，重新落一份再入库（同窗口先删后插，带制式快照）
+    source = ingested["tmp"] / "upload_with_net.csv"
+    source.write_text(CSV, encoding="utf-8")
+    ingest_service.ingest_file(str(source), "metrics.csv", 1, "河源", "移动")
+
+    db = ingested["session"]()
+    a1_nets = {r[0] for r in db.query(StationMetricRow.network_type)
+               .filter(StationMetricRow.cell_name == "A1").distinct()}
+    a2_nets = {r[0] for r in db.query(StationMetricRow.network_type)
+               .filter(StationMetricRow.cell_name == "A2").distinct()}
+    db.close()
+    assert a1_nets == {"LTE"}
+    assert a2_nets == {None}

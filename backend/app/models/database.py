@@ -654,10 +654,22 @@ class StationMetricRow(Base):
     # 口径 ID（来自指标注册表，如 call_drop_rate）；解析不出的列留空，按原始列名查询
     metric_id = Column(String(64), nullable=True, index=True)
     metric_value = Column(Float, nullable=True)
+    # 制式快照（LTE/NR）：入库时按小区名从全量工参回填，基线查询可直接过滤，
+    # 不必对千万行长表做 sectors 窗口函数关联（诊断基线 >30s 超时的根因修复）
+    network_type = Column(String(10), nullable=True)
     created_at = Column(String(30), nullable=False)
 
     __table_args__ = (
         Index("idx_metric_rows_query", "user_id", "cell_name", "metric_name", "metric_time"),
+        # 单小区诊断/趋势覆盖索引：组+小区+粒度+时间窗定位，尾部带 metric_id/metric_value，
+        # 聚合全程索引扫描不回表（1780 万行同组时 summary/trend 毫秒级）
+        Index("idx_metric_rows_cell_cov",
+              "city", "operator", "cell_name", "granularity", "metric_time",
+              "metric_id", "metric_value"),
+        # 同制式基线覆盖索引：同制式全分区聚合（基线窗口常等于全量分区）同样不回表
+        Index("idx_metric_rows_nt_cov",
+              "city", "operator", "network_type", "granularity", "metric_time",
+              "metric_id", "metric_value"),
     )
 
 

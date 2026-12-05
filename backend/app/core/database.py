@@ -14,7 +14,8 @@ OLD_DATABASE_URL = f"sqlite:///{(settings.DATA_DIR / 'users.db').as_posix()}"
 
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False},
+    # 批量入库与桌面同步会并发写 SQLite；默认 5 秒锁等待过短，直接报 database is locked
+    connect_args={"check_same_thread": False, "timeout": 60},
     echo=False,
 )
 
@@ -217,6 +218,23 @@ def init_db():
             conn.exec_driver_sql(
                 "CREATE INDEX IF NOT EXISTS idx_metric_rows_group_metric "
                 "ON station_metric_rows(city, operator, metric_id)")
+            # 迁移：制式快照列 + 单小区/同制式覆盖索引（诊断 KPI 超时修复）。
+            # 大库首次建索引耗时较长，属一次性在线 DDL（WAL 下不阻塞读）。
+            if "network_type" not in sm_cols:
+                conn.exec_driver_sql(
+                    "ALTER TABLE station_metric_rows ADD COLUMN network_type VARCHAR(10)")
+            # 覆盖索引：尾部带 metric_id/metric_value，聚合纯索引扫描不回表；
+            # 淘汰上一版不含指标列的窗口索引（保留会白占空间且优化器可能误选）
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS idx_metric_rows_cell_cov "
+                "ON station_metric_rows(city, operator, cell_name, granularity, "
+                "metric_time, metric_id, metric_value)")
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS idx_metric_rows_nt_cov "
+                "ON station_metric_rows(city, operator, network_type, granularity, "
+                "metric_time, metric_id, metric_value)")
+            conn.exec_driver_sql("DROP INDEX IF EXISTS idx_metric_rows_cell_window")
+            conn.exec_driver_sql("DROP INDEX IF EXISTS idx_metric_rows_nt_window")
 
         # 迁移：user_settings 表添加 created_at 列（如从旧表结构升级）
         us_cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(user_settings)").fetchall() if row[0] >= 0]

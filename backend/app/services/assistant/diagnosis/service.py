@@ -8,7 +8,7 @@ from app.core.database import SessionLocal
 from app.models.database import AssistantReport, Sector, Site
 from app.services.data_group import group_sql_filter, user_group
 
-from .. import knowledge, llm_config, logging_service, query_service
+from .. import catalog, knowledge, llm_config, logging_service, query_service
 from ..query_service import _resolve_cell_name  # 与查询工具共用同一套小区解析逻辑
 from . import collector, narrative as narrative_module, report_schema, rule_engine
 
@@ -85,7 +85,8 @@ def build_report(cell_name: str, user=None, start: Optional[str] = None,
     model = llm_config.public_config()["model"] if use_llm else None
     report = report_schema.build(collected, findings, model=model)
     report["narrative"] = (narrative_module.compose(report, findings, model)
-                           if use_llm else narrative_module._fallback(findings, "未启用大模型"))
+                           if use_llm else narrative_module._fallback(
+                               findings, "未启用大模型", report))
 
     hits = [f["rule_id"] for f in findings if f["status"] == "hit" and f.get("rule_id")]
     report["_hit_rules"] = hits
@@ -107,6 +108,26 @@ def build_report(cell_name: str, user=None, start: Optional[str] = None,
     logging_service.record("diagnose", cell_name, user=user, report_id=report_id,
                            model=model, elapsed_ms=int((time.monotonic() - started) * 1000))
     return report
+
+
+def recompute_kpi(cell_name: str, granularity: str, user=None,
+                  start: Optional[str] = None, end: Optional[str] = None) -> Dict[str, Any]:
+    """仅重算 KPI 槽位（忙时/全天）：不动规则结论，也不新增报告记录。"""
+    if user is not None and user_group(user) is None:
+        return {}
+    with SessionLocal() as db:
+        resolved, _ = _resolve_cell_name(db, cell_name, user)
+        if not resolved:
+            return {}
+        network_type = _network_type(db, resolved, user)
+    available = catalog.available_metric_ids(user)
+    metrics = collector.key_metrics(network_type, available)
+    for mid in collector.rule_condition_metrics(network_type, available):
+        if mid not in metrics:
+            metrics.append(mid)
+    block = collector._kpi_block(
+        resolved, network_type, metrics, user, start, end, granularity=granularity)
+    return report_schema._kpi({"kpi": block})
 
 
 def _to_summary(row: AssistantReport) -> Dict[str, Any]:

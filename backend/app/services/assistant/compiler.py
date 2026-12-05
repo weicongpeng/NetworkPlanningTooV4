@@ -51,16 +51,22 @@ def _time_expr(bucket: Optional[str]) -> str:
 
 def _metric_match(metric_id: Optional[str], keyword: str, params: _Params,
                   column_names: Optional[Sequence[str]] = None) -> str:
-    """指标匹配：metric_id 优先；历史行（metric_id 为空）用真实列名 IN 精确回退。"""
+    """指标匹配：metric_id 优先；历史行（metric_id 为空）用真实列名精确回退。
+
+    回退分支显式带 ``metric_id IS NULL`` 守卫：OR 短路时非空行只读取索引内的
+    metric_id 即可判否，不触发表回查（覆盖索引聚合不被 metric_name 拖回表）；
+    两个分支互斥，历史行与回填行不会重复计数。
+    """
     if metric_id:
-        parts = [f"m.metric_id = {params.add(metric_id)}"]
+        id_cond = f"m.metric_id = {params.add(metric_id)}"
         if column_names:
             holders = ", ".join(params.add(name) for name in column_names)
-            parts.append(f"m.metric_name IN ({holders})")
+            legacy_cond = f"m.metric_id IS NULL AND m.metric_name IN ({holders})"
         else:
             # 数据集没有列画像时退回包含匹配（兼容未带 metadata 的旧库）
-            parts.append(f"m.metric_name LIKE {params.add(f'%{keyword}%')}")
-        return "(" + " OR ".join(parts) + ")"
+            legacy_cond = (f"m.metric_id IS NULL AND "
+                           f"m.metric_name LIKE {params.add(f'%{keyword}%')}")
+        return f"({id_cond} OR ({legacy_cond}))"
     return f"m.metric_name LIKE {params.add(f'%{keyword}%')}"
 
 

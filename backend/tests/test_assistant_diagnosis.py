@@ -54,7 +54,8 @@ def diag_db(assistant_db):
         for day in (23, 24):
             db.add(StationMetricRow(
                 workbook_id="wm", user_id=1, city=CITY, operator=OPERATOR, cell_name=CELL,
-                granularity="day", metric_time=datetime(2026, 11, day), metric_name=name,
+                # 规则卡阈值按忙时标定，KPI 采集须与同口径（见 collector._preferred_granularity）
+                granularity="busy_hour", metric_time=datetime(2026, 11, day), metric_name=name,
                 metric_id=mid, metric_value=value, created_at="2026-11-30T00:00:00"))
     db.commit()
     db.close()
@@ -73,10 +74,18 @@ def test_report_has_all_fixed_slots_and_numbers_match_tools(diag_db):
     report = _build(diag_db, start="2026-11-23", end="2026-11-24")
     assert report["ok"], report
     assert report["report_id"] > 0
-    for slot in ("identity", "params", "alarms", "kpi", "neighbors", "findings", "narrative"):
+    for slot in ("identity", "params", "alarms", "kpi", "neighbors", "planning",
+                 "findings", "narrative"):
         assert slot in report
     assert report["identity"]["cell_name"] == CELL
     assert report["identity"]["network_type"] == "LTE"
+    # 规划核查槽位：目标小区存在，PCI 无邻区时无冲突；TAC 无邻区投票显式 insufficient
+    planning = report["planning"]
+    assert planning["found"] is True
+    assert planning["pci"]["status"] == "ok"
+    assert planning["pci"]["conflicts"] == []
+    assert planning["tac"]["mode"] == "geometric"
+    assert planning["tac"]["status"] == "insufficient"
     # 槽位数字与 analyze 直接返回一致
     direct = query_service.analyze(
         {"dataset": "metrics", "metrics": [{"metric": "lte_erab_drop_rate",
@@ -130,9 +139,11 @@ def test_markdown_export_contains_all_slots(diag_db):
 
     report = _build(diag_db)
     text = report_schema.to_markdown(report)
-    for title in ("小区标识与基础工参", "关键参数配置", "近期告警", "关键性能指标",
-                  "综合诊断结论与建议"):
+    for title in ("基础工参", "关键参数配置", "近期告警", "关键性能指标",
+                  "规划参数核查", "综合诊断结论与建议"):
         assert title in text
+    # 旧标题已改名
+    assert "小区标识与基础工参" not in text
     assert "未导入" in text
     assert "阈值均为草稿" in text
 
@@ -176,3 +187,61 @@ def test_narrative_falls_back_when_llm_keeps_fabricating(diag_db, monkeypatch):
                               ensure_ascii=False)})
     result = narrative.compose(report, report["findings"], model="fake")
     assert result["source"] == "template" and "99.99" not in result["conclusion"]
+
+
+# ---- 规划参数核查结果纳入结论与建议 ----
+def _seed_planning_conflict(diag_db):
+    """目标 A1（diag_db 已有，PCI=100/TAC=1）补一个同频同 PCI 邻区，制造复用距离冲突与 TAC 插花。"""
+    from app.services.assistant.diagnosis import planning
+
+    db = diag_db["session"]()
+    db.add(Site(workbook_id="w1", user_id=1, city=CITY, operator=OPERATOR,
+                site_id="S2", name="邻站", longitude=114.0, latitude=23.004,
+                network_type="LTE"))
+    db.commit()
+    db.add(Sector(workbook_id="w1", user_id=1, city=CITY, operator=OPERATOR,
+                  site_id_fk=2, sector_id="s-n1", name="N1", longitude=114.0,
+                  latitude=23.004, azimuth=180, pci=100, tac=2, frequency=1800.0))
+    db.commit()
+    db.close()
+    return planning.check_planning("A1", "LTE", FakeUser())
+
+
+def test_template_conclusion_includes_planning_checks(diag_db):
+    """未启用大模型时，结论与建议确定性纳入规划核查结果。"""
+    from app.services.assistant.diagnosis import narrative
+
+    planning_report = _seed_planning_conflict(diag_db)
+    report = _build(diag_db)
+    report["planning"] = planning_report
+    assert planning_report["pci"]["status"] == "hit"      # 复用距离冲突
+    assert planning_report["tac"]["status"] == "hit"       # TAC 插花
+
+    result = narrative._fallback(report["findings"], "未启用大模型", report)
+    assert result["source"] == "template"
+    assert "PCI" in result["conclusion"] and "复用距离" in result["conclusion"]
+    assert "TAC" in result["conclusion"] and "插花" in result["conclusion"]
+    assert any("PCI" in s["text"] for s in result["suggestions"])
+    assert any("TAC" in s["text"] for s in result["suggestions"])
+
+
+def test_llm_conclusion_may_cite_planning_numbers(diag_db, monkeypatch):
+    """LLM 结论可引用规划核查中的数字（门限/距离），不再被守卫误杀。"""
+    from app.services.assistant import llm_client
+    from app.services.assistant.diagnosis import narrative
+
+    planning_report = _seed_planning_conflict(diag_db)
+    report = _build(diag_db)
+    report["planning"] = planning_report
+    conflict = planning_report["pci"]["conflicts"][0]
+    distance = int(conflict["distance_m"])
+
+    monkeypatch.setattr(llm_client, "is_configured", lambda: True)
+    monkeypatch.setattr(llm_client, "chat", lambda *a, **kw: {
+        "content": json.dumps({
+            "conclusion": f"规划核查发现 PCI 复用距离 {distance:.0f} 米不足，见 F1",
+            "suggestions": [{"text": "复核 PCI 分配", "evidence": ["F1"]}],
+        }, ensure_ascii=False)})
+    result = narrative.compose(report, report["findings"], model="fake")
+    assert result["source"] == "llm"
+    assert str(distance) in result["conclusion"]
