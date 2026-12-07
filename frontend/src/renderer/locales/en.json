@@ -246,6 +246,8 @@
       "deleteFailed": "Failed to delete message, please retry",
       "recallFailed": "Failed to recall message, please retry",
       "recallExpired": "Cannot recall a message sent more than 5 minutes ago",
+      "reportLoading": "Loading report…",
+      "reportUnavailable": "Report unavailable or access denied",
       "recalledByMe": "Recalled — click to edit again",
       "recalledByMeNoText": "You recalled a message",
       "recalledByOther": "This message was recalled",

@@ -5,6 +5,7 @@ import {
 } from 'react-native';
 
 import { resolveImageUri } from '../../services/imAttachment';
+import DiagnosisReportCard from './DiagnosisReportCard';
 import {
   isVideoAttachment, systemNoticeText, type ImMessage, type ImReplyPreview,
 } from '../../types/im';
@@ -48,6 +49,7 @@ export default function MessageBubble({
   const [imageFallback, setImageFallback] = useState(false);
   const attachment = message.attachment;
   const video = message.kind === 'file' && isVideoAttachment(attachment);
+  const isReport = message.kind === 'diagnosis_report';
 
   const emitLongPress = (e: GestureResponderEvent) => {
     onLongPress(message, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY });
@@ -135,6 +137,8 @@ export default function MessageBubble({
         )}
         {message.recalled ? (
           <Text style={[styles.text, { color: colors.textMuted, fontStyle: 'italic' }]}>消息已撤回</Text>
+        ) : isReport ? (
+          <DiagnosisReportCard message={message} colors={colors} isSelf={isSelf} />
         ) : message.kind === 'image' && attachment ? (
           imageUri ? (
             <Image

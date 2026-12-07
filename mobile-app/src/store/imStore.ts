@@ -11,7 +11,7 @@ import {
   presentMessageNotification, playMessageSound, requestNotificationPermission,
 } from '../services/imNotification';
 import { useMapStore } from './mapStore';
-import { IM_PAGE_SIZE, conversationTitle, type ImContacts, type ImConversation, type ImMessage, type ImReplyPreview, type ImUser, type PendingAttachment } from '../types/im';
+import { IM_PAGE_SIZE, conversationTitle, type DiagnosisReportRef, type ImContacts, type ImConversation, type ImMessage, type ImReplyPreview, type ImUser, type PendingAttachment } from '../types/im';
 import { createOptimisticMessage, maxMessageId, mergeConversations, mergeMessages } from './imStore.helpers';
 
 interface ConversationCursor {
@@ -54,6 +54,7 @@ interface ImState {
   sendText: (id: number, text: string, options?: {
     mentions?: number[]; mentionAll?: boolean; replyTo?: ImReplyPreview | null;
   }) => Promise<boolean>
+  sendReport: (id: number, ref: DiagnosisReportRef) => Promise<boolean>
   sendAttachment: (id: number, attachment: PendingAttachment, clientMsgId?: string) => Promise<boolean>
   cancelUpload: (clientMsgId: string) => void
   recall: (id: number, messageId: number) => Promise<void>
@@ -330,6 +331,42 @@ export const useImStore = create<ImState>((set, get) => ({
         mentions: options.mentions,
         mention_all: options.mentionAll,
         reply_to_id: options.replyTo?.id,
+      });
+      set((state) => ({
+        messages: { ...state.messages, [id]: mergeMessages(state.messages[id] || [], [saved]) },
+      }));
+      void saveCachedMessages(id, get().messages[id] || []);
+      await get().refreshConversations();
+      return true;
+    } catch (e) {
+      set((state) => ({
+        messages: {
+          ...state.messages,
+          [id]: (state.messages[id] || []).map((m) => (
+            m.client_msg_id === clientMsgId ? { ...m, pending: false, failed: true } : m
+          )),
+        },
+        error: errorMessage(e),
+      }));
+      return false;
+    }
+  },
+
+  sendReport: async (id, ref) => {
+    if (!Number.isInteger(ref.report_id) || ref.report_id <= 0) return false;
+    const content = JSON.stringify({
+      report_id: ref.report_id,
+      cell_name: (ref.cell_name || '').slice(0, 120),
+    });
+    const clientMsgId = newClientMsgId();
+    const optimistic = createOptimisticMessage(
+      id, get().myUserId || 0, get().myName, 'diagnosis_report', content, clientMsgId);
+    set((state) => ({
+      messages: { ...state.messages, [id]: mergeMessages(state.messages[id] || [], [optimistic]) },
+    }));
+    try {
+      const saved = await imApi.send(id, {
+        kind: 'diagnosis_report', content_text: content, client_msg_id: clientMsgId,
       });
       set((state) => ({
         messages: { ...state.messages, [id]: mergeMessages(state.messages[id] || [], [saved]) },

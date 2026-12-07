@@ -44,7 +44,7 @@ export function createOptimisticMessage(
   conversationId: number,
   senderId: number,
   senderName: string,
-  kind: 'text' | 'image' | 'file',
+  kind: 'text' | 'image' | 'file' | 'diagnosis_report',
   contentText: string | undefined,
   clientMsgId: string,
   replyTo?: ImReplyPreview | null,

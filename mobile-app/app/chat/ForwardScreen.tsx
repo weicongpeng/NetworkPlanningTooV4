@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useImColors } from '../../src/components/Im/colors';
 import { useImStore } from '../../src/store/imStore';
 import { useMapStore } from '../../src/store/mapStore';
-import { avatarUri, conversationTitle, messagePreview } from '../../src/types/im';
+import { avatarUri, conversationTitle, messagePreview, type DiagnosisReportRef } from '../../src/types/im';
 
 interface Target {
   key: string;
@@ -23,6 +23,8 @@ export default function ForwardScreen({ route, navigation }: any) {
   const messageIds: number[] = route.params?.messageIds || [];
   const pendingAttachment = route.params?.pendingAttachment;
   const text: string | undefined = route.params?.text;
+  const reportRef: DiagnosisReportRef | undefined = route.params?.reportRef;
+  const sharing = !!text || !!reportRef;
   const insets = useSafeAreaInsets();
   const colors = useImColors();
   const darkMode = useMapStore((s) => s.darkMode);
@@ -31,6 +33,7 @@ export default function ForwardScreen({ route, navigation }: any) {
   const loadContacts = useImStore((s) => s.loadContacts);
   const openDirect = useImStore((s) => s.openDirect);
   const sendText = useImStore((s) => s.sendText);
+  const sendReport = useImStore((s) => s.sendReport);
   const forward = useImStore((s) => s.forward);
   const sendAttachment = useImStore((s) => s.sendAttachment);
   const [selected, setSelected] = useState<string[]>([]);
@@ -38,8 +41,8 @@ export default function ForwardScreen({ route, navigation }: any) {
   const [query, setQuery] = useState('');
 
   useEffect(() => {
-    if (text) void loadContacts();
-  }, [text, loadContacts]);
+    if (sharing) void loadContacts();
+  }, [sharing, loadContacts]);
 
   const targets = useMemo<Target[]>(() => {
     const list: Target[] = conversations.map((c) => ({
@@ -49,7 +52,7 @@ export default function ForwardScreen({ route, navigation }: any) {
       avatar: avatarUri(c.kind === 'direct' ? c.other_user?.avatar : c.avatar),
       conversationId: c.id,
     }));
-    if (text) {
+    if (sharing) {
       const directUserIds = new Set(
         conversations.filter((c) => c.kind === 'direct' && c.other_user)
           .map((c) => c.other_user!.id),
@@ -66,7 +69,7 @@ export default function ForwardScreen({ route, navigation }: any) {
       });
     }
     return list;
-  }, [conversations, contacts, text]);
+  }, [conversations, contacts, sharing]);
 
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase();
@@ -81,12 +84,14 @@ export default function ForwardScreen({ route, navigation }: any) {
     try {
       const chosen = targets.filter((t) => selected.includes(t.key));
       const resolved: number[] = [];
-      if (text) {
+      if (sharing) {
         for (const target of chosen) {
           const conversationId = target.conversationId
             ?? (target.userId ? await openDirect(target.userId) : null);
           if (!conversationId) throw new Error('会话创建失败');
-          const ok = await sendText(conversationId, text);
+          const ok = reportRef
+            ? await sendReport(conversationId, reportRef)
+            : await sendText(conversationId, text!);
           if (!ok) throw new Error('发送失败');
           resolved.push(conversationId);
         }
@@ -109,7 +114,7 @@ export default function ForwardScreen({ route, navigation }: any) {
         });
       }
     } catch {
-      Alert.alert('提示', text ? '发送失败，请稍后重试' : '转发失败，请稍后重试');
+      Alert.alert('提示', sharing ? '发送失败，请稍后重试' : '转发失败，请稍后重试');
     } finally {
       setSending(false);
     }
@@ -123,13 +128,13 @@ export default function ForwardScreen({ route, navigation }: any) {
           <Text style={[styles.backText, { color: colors.accent }]}>‹</Text>
         </TouchableOpacity>
         <Text style={[styles.title, { color: colors.textPrimary }]}>
-          {text ? '分享给成员' : pendingAttachment ? '转发图片' : `转发 ${messageIds.length} 条消息`}
+          {sharing ? '分享给成员' : pendingAttachment ? '转发图片' : `转发 ${messageIds.length} 条消息`}
         </Text>
         <TouchableOpacity onPress={() => void submit()} disabled={sending}>
           <Text style={[styles.submit, { color: colors.accent }]}>{sending ? '发送中' : '确定'}</Text>
         </TouchableOpacity>
       </View>
-      {!!text && (
+      {sharing && (
         <View style={[styles.searchWrap, { backgroundColor: colors.card }]}>
           <TextInput
             style={[styles.searchInput, { color: colors.textPrimary }]}

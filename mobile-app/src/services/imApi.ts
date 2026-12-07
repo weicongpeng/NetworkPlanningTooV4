@@ -109,7 +109,7 @@ export const imApi = {
   },
 
   async send(conversationId: number, payload: {
-    kind: 'text' | 'image' | 'file';
+    kind: 'text' | 'image' | 'file' | 'diagnosis_report';
     content_text?: string;
     attachment_id?: number;
     client_msg_id?: string;

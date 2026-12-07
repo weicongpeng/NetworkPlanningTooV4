@@ -140,7 +140,7 @@ def test_markdown_export_contains_all_slots(diag_db):
     report = _build(diag_db)
     text = report_schema.to_markdown(report)
     for title in ("基础工参", "关键参数配置", "近期告警", "关键性能指标",
-                  "规划参数核查", "综合诊断结论与建议"):
+                  "规划参数核查", "规则命中", "综合诊断结论与建议"):
         assert title in text
     # 旧标题已改名
     assert "小区标识与基础工参" not in text
@@ -245,3 +245,94 @@ def test_llm_conclusion_may_cite_planning_numbers(diag_db, monkeypatch):
     result = narrative.compose(report, report["findings"], model="fake")
     assert result["source"] == "llm"
     assert str(distance) in result["conclusion"]
+
+
+def test_fallback_omits_normal_planning_checks():
+    """规划核查正常时不写"未发现冲突/未见插花"等赘述。"""
+    from app.services.assistant.diagnosis import narrative
+
+    report = {"planning": {
+        "found": True,
+        "pci": {"status": "ok", "conflicts": []},
+        "tac": {"status": "ok", "is_singularity": False},
+    }}
+    result = narrative._fallback([], "", report)
+    assert "规划参数核查" not in result["conclusion"]
+    assert "未发现 PCI" not in result["conclusion"]
+    assert "TAC 未见插花" not in result["conclusion"]
+
+
+def test_llm_payload_excludes_normal_findings(diag_db, monkeypatch):
+    """交给 LLM 的规则只保留命中项，正常规则不进入结论素材。"""
+    from app.services.assistant import llm_client
+    from app.services.assistant.diagnosis import narrative
+
+    findings = [
+        {"id": "F1", "scene": "命中项", "status": "hit", "severity": "high",
+         "evidence": [], "root_causes": [], "suggestions": []},
+        {"id": "F2", "scene": "正常项", "status": "ok", "severity": "low",
+         "evidence": [], "root_causes": [], "suggestions": []},
+    ]
+    captured = {}
+
+    def _fake(messages, tools=None, temperature=0.1):
+        captured["payload"] = json.loads(messages[1]["content"])
+        return {"content": json.dumps({
+            "conclusion": "命中 1 项异常，见 F1", "suggestions": [],
+        }, ensure_ascii=False)}
+
+    monkeypatch.setattr(llm_client, "is_configured", lambda: True)
+    monkeypatch.setattr(llm_client, "chat", _fake)
+    result = narrative.compose(_build(diag_db), findings, model="fake")
+    assert result["source"] == "llm"
+    assert [f["id"] for f in captured["payload"]["findings"]] == ["F1"]
+
+
+def test_fallback_conclusion_structured_without_boilerplate():
+    from app.services.assistant.diagnosis import narrative
+
+    findings = [
+        {"id": "F1", "scene": "重叠覆盖", "status": "hit",
+         "suggestions": ["调整下倾角"], "evidence": []},
+        {"id": "F2", "scene": "弱覆盖", "status": "ok",
+         "suggestions": ["不应出现在结论里"], "evidence": []},
+    ]
+    result = narrative._fallback(findings)
+    assert result["conclusion"].startswith("命中：F1 重叠覆盖")
+    assert "阈值草稿" not in result["conclusion"]
+    assert result["suggestions"] == [{"text": "调整下倾角", "evidence": ["F1"]}]
+
+
+def test_markdown_omits_suggestions_of_normal_findings():
+    from app.services.assistant.diagnosis import report_schema
+
+    report = {
+        "cell_name": "A1",
+        "findings": [
+            {"id": "F1", "scene": "重叠覆盖", "status": "hit",
+             "suggestions": ["调整下倾角"], "evidence": []},
+            {"id": "F2", "scene": "弱覆盖", "status": "ok",
+             "suggestions": ["不应出现在报告里"], "evidence": []},
+        ],
+    }
+    text = report_schema.to_markdown(report)
+    assert "调整下倾角" in text
+    assert "不应出现在报告里" not in text
+
+
+def test_narrative_rejects_unhit_evidence_as_exception():
+    """-117.432dBm 未超过 -105dBm 门槛，不能被写成"超门槛"依据。"""
+    from app.services.assistant.diagnosis import narrative
+
+    findings = [{
+        "id": "F1", "scene": "LTE 上行干扰偏高", "status": "hit", "severity": "high",
+        "evidence": [
+            {"id": "K1", "value": -117.432, "threshold": -105.0, "hit": False,
+             "op": ">", "label": "载波平均噪声干扰", "unit": "dBm", "metric_id": "lte_noise"},
+            {"id": "K2", "value": 19.0, "threshold": 5.0, "hit": True,
+             "op": ">", "label": "PUSCH上行SINR小于2占比", "unit": "%", "metric_id": "x"},
+        ],
+    }]
+    wrong = "F1 LTE上行干扰偏高（载波平均噪声干扰-117.432dBm超-105dBm门槛）"
+    assert narrative._validate([wrong], findings) is not None
+    assert narrative._validate(["F1 LTE上行干扰偏高，依据 K2"], findings) is None

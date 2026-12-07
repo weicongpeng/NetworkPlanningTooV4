@@ -18,7 +18,7 @@ import { imApi } from '../../src/services/imApi';
 import { resolveImageUri, resolveVideoUri, downloadAndShare, clipboardRefForAttachment } from '../../src/services/imAttachment';
 import { navigateToTab } from '../../src/utils/navigation';
 import {
-  formatDaySeparator, isVideoAttachment, isWithinRecallWindow,
+  formatDaySeparator, isVideoAttachment, isWithinRecallWindow, parseDiagnosisReportRef,
   type ImMember, type ImMessage, type ImReplyPreview,
 } from '../../src/types/im';
 
@@ -246,6 +246,11 @@ export default function ChatScreen({ route, navigation }: any) {
       setSelectedIds((prev) => (
         prev.includes(message.id) ? prev.filter((id) => id !== message.id) : [...prev, message.id]
       ));
+      return;
+    }
+    if (message.kind === 'diagnosis_report' && !message.recalled) {
+      const ref = parseDiagnosisReportRef(message.content_text);
+      if (ref) navigation.navigate('Diagnosis', { reportId: ref.report_id });
       return;
     }
     if (message.recalled || !message.attachment) return;

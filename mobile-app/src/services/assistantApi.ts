@@ -193,11 +193,31 @@ export const assistantApi = {
     });
   },
 
+  /** 单份报告详情：IM 报告卡片按 report_id 拉取，后端按数据组鉴权 */
+  getReport(reportId: number): Promise<DiagnosisReport> {
+    return apiService.request<DiagnosisReport>({
+      method: 'GET',
+      url: `/assistant/reports/${reportId}`,
+    });
+  },
+
   /** 与网页端共用后端 Markdown 导出，保证分享出去的报告内容一致 */
   reportMarkdown(reportId: number): Promise<{ success?: boolean; markdown?: string }> {
     return apiService.request({
       method: 'GET',
       url: `/assistant/reports/${reportId}/markdown`,
+    });
+  },
+
+  /** 发布报告 HTML 快照，换取微信等外部浏览器可直接打开的分享链接 */
+  publishSharedReport(reportId: number, html: string): Promise<{
+    success?: boolean; token?: string; expires_at?: string;
+  }> {
+    return apiService.request({
+      method: 'POST',
+      url: `/assistant/reports/${reportId}/share-html`,
+      data: { html },
+      timeout: 60000,
     });
   },
 

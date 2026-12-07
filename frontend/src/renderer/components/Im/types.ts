@@ -2,8 +2,27 @@
 
 export type ImConversationKind = 'direct' | 'auto_group' | 'custom_group'
 /** system = 群内系统提示（管理员加人/踢人、成员进出），由服务端落库，前端按语言渲染 */
-export type ImMessageKind = 'text' | 'image' | 'file' | 'system'
+export type ImMessageKind = 'text' | 'image' | 'file' | 'system' | 'diagnosis_report'
 export type ImTab = 'messages' | 'contacts'
+
+/** 报告卡片正文：只带引用，详情由 /assistant/reports/{id} 做数据组鉴权 */
+export interface DiagnosisReportRef {
+  report_id: number
+  cell_name?: string
+}
+
+export function parseDiagnosisReportRef(contentText: string | null | undefined): DiagnosisReportRef | null {
+  if (!contentText) return null
+  try {
+    const data = JSON.parse(contentText)
+    if (!data || typeof data !== 'object') return null
+    const id = Number((data as DiagnosisReportRef).report_id)
+    if (!Number.isInteger(id) || id <= 0) return null
+    return { report_id: id, cell_name: (data as DiagnosisReportRef).cell_name || '' }
+  } catch {
+    return null
+  }
+}
 
 /** 发出后 5 分钟内可撤回；菜单置灰与服务端权威校验共用此时限 */
 export const IM_RECALL_WINDOW_MS = 5 * 60 * 1000

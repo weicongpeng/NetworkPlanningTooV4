@@ -3,6 +3,7 @@
 使用独立 in-memory SQLite，不触碰仓库生产 data/data.db。
 """
 import base64
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -753,3 +754,29 @@ def test_reply_preview_carries_attachment_link(db):
     assert reply["attachment"]["id"] == completed["id"]
     assert reply["attachment"]["original_name"] == "现场照片.png"
     assert reply["attachment"]["mime"] == "image/png"
+
+
+def test_diagnosis_report_message_keeps_payload_and_preview(db):
+    """报告卡片用 content_text 携带 report_id，会话预览友好、转发不丢正文。"""
+    ids = _users(db)
+    conv = im_service.create_direct(db, ids["alice"], ids["bob"])["conversation"]["id"]
+    payload = json.dumps({"report_id": 42, "cell_name": "广州-测试小区-1"})
+    sent = im_service.send_message(
+        db, conv, ids["alice"], "diagnosis_report", content_text=payload)["message"]
+    assert sent["kind"] == "diagnosis_report"
+    assert sent["attachment"] is None
+    assert json.loads(sent["content_text"]) == {"report_id": 42, "cell_name": "广州-测试小区-1"}
+
+    conv_row = next(c for c in im_service.list_conversations(db, ids["bob"])["items"]
+                    if c["id"] == conv)
+    assert conv_row["last_message"]["preview"] == "[诊断报告] 广州-测试小区-1"
+
+    target = im_service.create_custom_group(db, ids["alice"], "转发目标", [ids["bob"]])["id"]
+    im_service.forward_messages(db, ids["alice"], [sent["id"]], [target])
+    copied = im_service.list_messages(db, target, ids["alice"])["items"]
+    assert json.loads(copied[0]["content_text"])["report_id"] == 42
+
+    with pytest.raises(HTTPException):
+        im_service.send_message(db, conv, ids["alice"], "diagnosis_report", content_text="not json")
+    with pytest.raises(HTTPException):
+        im_service.send_message(db, conv, ids["alice"], "diagnosis_report", content_text="{}")

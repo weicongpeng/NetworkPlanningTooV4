@@ -145,7 +145,6 @@ function ChartCard({ chart, colors }: { chart: AssistantChart; colors: AppColors
   if (series.length && categories.length && ['line', 'bar', 'stacked_bar'].includes(chart.type)) {
     return (
       <View>
-        <Text style={[styles.chartTitle, { color: colors.textPrimary }]}>{title}</Text>
         <TrendChart chart={chart} colors={colors} />
         {chart.note && <PlainText text={chart.note} colors={colors} muted />}
       </View>
@@ -154,7 +153,6 @@ function ChartCard({ chart, colors }: { chart: AssistantChart; colors: AppColors
   if (series.length) {
     return (
       <View style={[styles.chart, { borderColor: colors.cardBorder }]}>
-        <Text style={[styles.chartTitle, { color: colors.textPrimary }]}>{title}</Text>
         {series.map((s, i) => (
           <PlainText
             key={i}
@@ -169,7 +167,6 @@ function ChartCard({ chart, colors }: { chart: AssistantChart; colors: AppColors
   const values = (chart.values || []).slice(0, 12);
   return (
     <View style={[styles.chart, { borderColor: colors.cardBorder }]}>
-      <Text style={[styles.chartTitle, { color: colors.textPrimary }]}>{title}</Text>
       {values.length ? values.map((v, i) => (
         <PlainText key={i} text={`${v.x}-${v.y}：${asText(v.v)}`} colors={colors} />
       )) : (
@@ -343,20 +340,34 @@ function FindingCard({ finding, colors }: { finding: DiagnosisFinding; colors: A
           muted
         />
       ))}
-      {(finding.suggestions || []).map((s, i) => <PlainText key={i} text={`建议：${s}`} colors={colors} />)}
+      {finding.status !== 'ok' && (finding.suggestions || []).map(
+        (s, i) => <PlainText key={i} text={`建议：${s}`} colors={colors} />)}
     </View>
   );
 }
 
 function ConclusionSection({ report, colors }: { report: DiagnosisReport; colors: AppColors }) {
+  const conclusionLines = (report.narrative?.conclusion || '—')
+    .split('\n').map((line) => line.trim()).filter(Boolean);
+  const suggestions = report.narrative?.suggestions || [];
   return (
     <>
-      <Text style={[styles.conclusion, { color: colors.textPrimary }]}>
-        {report.narrative?.conclusion || '—'}
-      </Text>
-      {(report.narrative?.suggestions || []).map((s, i) => (
-        <PlainText key={i} text={`- ${s.text} ${(s.evidence || []).join(' ')}`} colors={colors} />
+      <Text style={[styles.subhead, { color: colors.textPrimary }]}>诊断结论</Text>
+      {conclusionLines.map((line, i) => (
+        <PlainText key={i} text={`· ${line}`} colors={colors} />
       ))}
+      {!!suggestions.length && (
+        <>
+          <Text style={[styles.subhead, { color: colors.textPrimary }]}>处理建议</Text>
+          {suggestions.map((s, i) => (
+            <PlainText
+              key={i}
+              text={`${i + 1}. ${s.text}${(s.evidence || []).length ? ` [${(s.evidence || []).join(' ')}]` : ''}`}
+              colors={colors}
+            />
+          ))}
+        </>
+      )}
       {!!(report.similar_cases || []).length && (
         <PlainText
           text={`相似案例：${(report.similar_cases || []).map((c) => `${c.cell_name}(${(c.overlap * 100).toFixed(0)}%)`).join('、')}`}
@@ -436,8 +447,7 @@ const styles = StyleSheet.create({
   granularityText: { fontSize: 12, fontWeight: '600' },
   granularityHint: { fontSize: 11 },
   chart: { borderWidth: 1, borderRadius: 8, padding: 8, gap: 4 },
-  chartTitle: { fontSize: 13, fontWeight: '600' },
   finding: { borderWidth: 1, borderRadius: 8, padding: 8, gap: 3 },
   findingTitle: { fontSize: 13, fontWeight: '600', marginBottom: 2 },
-  conclusion: { fontSize: 13, lineHeight: 20 },
+  subhead: { fontSize: 13, fontWeight: '600', marginTop: 2 },
 });

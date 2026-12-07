@@ -246,6 +246,8 @@
       "deleteFailed": "删除消息失败，请稍后重试",
       "recallFailed": "撤回失败，请稍后重试",
       "recallExpired": "发送超过 5 分钟，无法撤回",
+      "reportLoading": "正在加载报告…",
+      "reportUnavailable": "报告不可用或无权查看",
       "recalledByMe": "已撤回，点击重新编辑",
       "recalledByMeNoText": "你撤回了一条消息",
       "recalledByOther": "对方撤回了一条消息",

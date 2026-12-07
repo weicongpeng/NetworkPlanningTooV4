@@ -8,25 +8,30 @@
 """
 import asyncio
 import logging
+import re
 import tempfile
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import HTMLResponse, Response
 
 from app.core.config import settings
 from app.core.security import require_assistant
 from app.services import chunk_upload_service
 from app.services.assistant import (
     chat_service, diagnosis, ingest_service, llm_client, llm_config, planning_config,
-    query_service, rule_admin,
+    query_service, rule_admin, share_link,
 )
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 _UPLOAD_STATUS: Dict[str, Dict[str, Any]] = {}
+_LOCATION_RE = re.compile(r"^-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?$")
 
 
 @router.get("/config")
@@ -328,6 +333,57 @@ async def report_markdown(report_id: int, granularity: str | None = None,
             report = {**report, "kpi": kpi}
     return {"success": True,
             "markdown": diagnosis.report_schema.to_markdown(report)}
+
+
+@router.post("/reports/{report_id}/share-html")
+async def publish_report_html(report_id: int, payload: Dict[str, Any],
+                              current_user=Depends(require_assistant)) -> Dict[str, Any]:
+    """发布报告 HTML 快照，返回匿名可访问的分享令牌（7 天有效）。"""
+    report = diagnosis.service.get_report(report_id, current_user)
+    if report is None:
+        raise HTTPException(status_code=404, detail="报告不存在或不属于当前数据组")
+    html = payload.get("html")
+    if not isinstance(html, str):
+        raise HTTPException(status_code=400, detail="缺少报告内容")
+    result = share_link.publish(html, report_id, current_user.username)
+    return {"success": True, **result}
+
+
+@router.get("/shared/{token}", response_class=HTMLResponse)
+async def get_shared_report(token: str) -> HTMLResponse:
+    """微信等外部浏览器打开分享链接：只认高熵令牌，不暴露任何用户数据。"""
+    return HTMLResponse(
+        content=share_link.read(token),
+        headers={"Cache-Control": "public, max-age=3600", "Referrer-Policy": "no-referrer"},
+    )
+
+
+@router.get("/static-map")
+async def static_map(location: str, zoom: int = 15,
+                     current_user=Depends(require_assistant)) -> Response:
+    """代理高德静态地图：Web 服务 Key 只留在后端，手机端不直接请求高德。"""
+    if not _LOCATION_RE.fullmatch(location):
+        raise HTTPException(status_code=400, detail="地图中心点格式错误")
+    zoom = max(10, min(17, zoom))
+    query = urllib.parse.urlencode({
+        "location": location, "zoom": zoom, "size": "640*300",
+        "key": settings.NPT_AMAP_API_KEY,
+    })
+    url = f"https://restapi.amap.com/v3/staticmap?{query}"
+
+    def _fetch() -> bytes:
+        with urllib.request.urlopen(url, timeout=10) as response:
+            return response.read()
+
+    try:
+        content = await run_in_threadpool(_fetch)
+    except Exception:
+        logger.warning("amap staticmap failed", exc_info=True)
+        raise HTTPException(status_code=502, detail="地图服务暂不可用") from None
+    if not content.startswith(b"\x89PNG"):
+        raise HTTPException(status_code=502, detail="地图服务暂不可用")
+    return Response(content=content, media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=86400"})
 
 
 @router.get("/map/nearby")

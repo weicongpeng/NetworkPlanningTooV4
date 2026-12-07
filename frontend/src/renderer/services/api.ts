@@ -3120,7 +3120,7 @@ export const imApi = {
     }) as any,
 
   send: (id: number, payload: {
-    kind: 'text' | 'image' | 'file'
+    kind: 'text' | 'image' | 'file' | 'diagnosis_report'
     content_text?: string
     attachment_id?: number
     client_msg_id?: string

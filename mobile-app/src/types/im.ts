@@ -1,7 +1,26 @@
 /** 协作沟通移动端类型：与 /api/v1/im/* 契约保持一致，文案仅中文。 */
 
 export type ImConversationKind = 'direct' | 'auto_group' | 'custom_group'
-export type ImMessageKind = 'text' | 'image' | 'file' | 'system'
+export type ImMessageKind = 'text' | 'image' | 'file' | 'system' | 'diagnosis_report'
+
+/** 报告卡片消息正文：只存引用，报告详情按 report_id 走后端数据组鉴权 */
+export interface DiagnosisReportRef {
+  report_id: number
+  cell_name?: string
+}
+
+export function parseDiagnosisReportRef(content?: string | null): DiagnosisReportRef | null {
+  if (!content) return null
+  try {
+    const data = JSON.parse(content)
+    if (!data || typeof data !== 'object') return null
+    const id = Number((data as DiagnosisReportRef).report_id)
+    if (!Number.isInteger(id) || id <= 0) return null
+    return { report_id: id, cell_name: (data as DiagnosisReportRef).cell_name || '' }
+  } catch {
+    return null
+  }
+}
 
 export const IM_RECALL_WINDOW_MS = 5 * 60 * 1000
 export const IM_PAGE_SIZE = 30
@@ -218,6 +237,13 @@ export function messagePreview(message: ImMessage | ImLastMessage | null | undef
   }
   if (message.kind === 'image') return '[图片]'
   if (message.kind === 'file') return '[文件]'
+  if (message.kind === 'diagnosis_report') {
+    const raw = 'content_text' in message ? message.content_text : message.preview;
+    // 会话摘要由后端生成，已经是友好文案；消息正文才是 JSON
+    if (raw?.startsWith('[诊断报告]')) return raw
+    const ref = parseDiagnosisReportRef(raw)
+    return ref?.cell_name ? `[诊断报告] ${ref.cell_name}` : '[诊断报告]'
+  }
   if ('content_text' in message) return message.content_text || ''
   return (message as ImLastMessage).preview || ''
 }

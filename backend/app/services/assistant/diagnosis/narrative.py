@@ -11,9 +11,11 @@ from .. import llm_client
 
 _SYSTEM = """你是网优诊断助手。只基于给定的 findings/evidence 与 planning_checks 写结论与建议，禁止编造任何数字或事实。
 输出严格 JSON：{"conclusion":"...","suggestions":[{"text":"...","evidence":["F1","K1"]}]}
-- conclusion 用简体中文、先结论后依据，引用规则证据编号如 F1/K1；
-- planning_checks 是规划参数核查的确定事实（PCI 复用距离/模值冲突、TAC 插花），可直接引用其中的数字与小区名，并在结论中单独给出规划层面的判断；
-- suggestions 每条给出可执行动作和证据编号（规划类建议可不带编号）；
+- conclusion 用简体中文、先结论后依据，引用规则证据编号如 F1/K1；只写命中的异常，不要罗列正常指标项、正常规则或"未见异常"等正常结论；
+- conclusion 控制在 3 句以内，按「命中：…」与「依据：…」分两行写，不要写「其余指标正常」「数据不足」等兜底描述；
+- planning_checks 是规划参数核查的确定事实（PCI 复用距离/模值冲突、TAC 插花），可直接引用其中的数字与小区名；仅在存在冲突或插花时才另起一行给出规划判断，正常时完全不提；
+- 结论只引用 hit=true 的证据；未命中的证据不得写成"超门槛/异常/偏高"，也不要同时写出它的数值与门槛；描述数值方向必须与 op 一致（> 用"高于/超过"，< 用"低于"）；
+- suggestions 最多 3 条，每条一句话给出可执行动作和证据编号（规划类建议可不带编号），不重复结论；建议必须具体到操作对象、参数名与调整方向，禁止只写"检查/评估/查看/分析"等泛泛表述；
 - 不要出现给定材料之外的数字、百分比、日期或小区名。"""
 _DATE_RE = re.compile(r"\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?")
 _NUMBER_RE = re.compile(r"(?<![\w.])(-?\d+(?:\.\d+)?)(?=\s*(?:%|％|个|次|分|dBm|Mbps|GB)?(?![\w.]))")
@@ -112,9 +114,31 @@ def _validate(texts: List[str], findings: List[Dict[str, Any]],
             if token not in valid_ids:
                 return f"引用 {token} 不存在"
         cleaned = _DATE_RE.sub(" ", text)
-        for number in _NUMBER_RE.findall(cleaned):
+        numbers = set(_NUMBER_RE.findall(cleaned))
+        for number in numbers:
             if number not in allowed_numbers:
                 return f"数字 {number} 不在证据中"
+        # 未命中的证据不能写成"超门槛/异常依据"：其值与门槛同时出现即判为误述。
+        # 中文紧贴数字时 _NUMBER_RE 取不到值，这里用宽松正则单独提取。
+        text_numbers = set(re.findall(r"-?\d+(?:\.\d+)?", cleaned))
+        for finding in findings:
+            for evidence in finding.get("evidence") or []:
+                if evidence.get("hit") is not False:
+                    continue
+                variants: set = set()
+                for key in ("value", "threshold"):
+                    value = evidence.get(key)
+                    if value is None:
+                        continue
+                    try:
+                        number = float(value)
+                        variants |= _number_variants(number)
+                        # 数字紧邻中文时正则会丢掉负号，绝对值形式也要能匹配
+                        variants |= _number_variants(abs(number))
+                    except (TypeError, ValueError):
+                        continue
+                if len(variants & text_numbers) >= 2:
+                    return f"证据 {evidence.get('id')} 未命中，不能作为异常依据"
     return None
 
 
@@ -167,8 +191,6 @@ def _planning_fallback(report: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]
         suggestions.append({
             "text": "结合规划核查结果现场复核 PCI 分配，对复用距离不足或模值冲突的小区重新规划 PCI。",
             "evidence": []})
-    elif pci.get("status") == "ok":
-        parts.append("未发现 PCI 复用距离/模值冲突")
     if tac.get("status") == "hit" and tac.get("is_singularity"):
         ratio = tac.get("diff_tac_ratio")
         ratio_text = (f"，异 TAC 邻区占比 {ratio * 100:.1f}%"
@@ -178,8 +200,6 @@ def _planning_fallback(report: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]
         suggestions.append({
             "text": "核查 TAC 插花成因，评估将本小区 TAC 调整为与周边主流区域一致。",
             "evidence": []})
-    elif tac.get("status") == "ok":
-        parts.append("TAC 未见插花")
     suffix = ("规划参数核查：" + "；".join(parts) + "。") if parts else ""
     return suffix, suggestions
 
@@ -187,22 +207,22 @@ def _planning_fallback(report: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]
 def _fallback(findings: List[Dict[str, Any]], reason: str = "",
               report: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     hits = [f for f in findings if f.get("status") == "hit"]
+    lines: List[str] = []
     if hits:
-        conclusion = "本次诊断命中 " + str(len(hits)) + " 项异常：" + "、".join(
-            f"{f['id']} {f['scene']}" for f in hits) + "。阈值草稿待省公司口径复核。"
+        lines.append("命中：" + "、".join(f"{f['id']} {f['scene']}" for f in hits) + "。")
         suggestions = [{
             "text": f["suggestions"][0],
             "evidence": [f["id"], *[e["id"] for e in (f.get("evidence") or [])[:1]]],
         } for f in hits if f.get("suggestions")]
     else:
-        conclusion = "本次诊断未命中预设异常规则；请结合明细表与取数配方核对。"
+        lines.append("未命中预设异常规则。")
         suggestions = []
     if report is not None:
         planning_suffix, planning_suggestions = _planning_fallback(report)
         if planning_suffix:
-            conclusion = conclusion + " " + planning_suffix
+            lines.append(planning_suffix)
             suggestions.extend(planning_suggestions)
-    return {"conclusion": conclusion, "suggestions": suggestions,
+    return {"conclusion": "\n".join(lines), "suggestions": suggestions,
             "source": "template", "reason": reason}
 
 
@@ -215,7 +235,7 @@ def compose(report: Dict[str, Any], findings: List[Dict[str, Any]],
         "id": f["id"], "scene": f["scene"], "status": f["status"],
         "severity": f["severity"], "evidence": f["evidence"],
         "root_causes": f["root_causes"], "suggestions": f["suggestions"],
-    } for f in findings]
+    } for f in findings if f["status"] == "hit"]
     payload = json.dumps({
         "cell_name": report.get("cell_name"), "network_type": report.get("network_type"),
         "window": report.get("window"), "findings": summary,

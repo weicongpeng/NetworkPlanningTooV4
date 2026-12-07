@@ -12,7 +12,8 @@ import DiagnosisReportView from '../../src/components/Assistant/DiagnosisReportV
 import { DARK_COLORS, LIGHT_COLORS } from '../../src/components/Profile/ProfileUi';
 import { assistantApi, type DiagnosisReport } from '../../src/services/assistantApi';
 import { loadDiagnosisReport, saveDiagnosisReport } from '../../src/services/assistantReportCache';
-import { buildShareText, shareReportToApps } from '../../src/services/assistantShare';
+import { shareReportToApps } from '../../src/services/assistantShare';
+import { prepareShareLink } from '../../src/services/reportShareLink';
 import { useMapStore } from '../../src/store/mapStore';
 
 function requestError(error: any): string {
@@ -25,7 +26,7 @@ export default function DiagnosisScreen() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
-  const { cellName, localId } = route.params || {};
+  const { cellName, localId, reportId } = route.params || {};
   const darkMode = useMapStore((s) => s.darkMode);
   const isLoggedIn = useMapStore((s) => s.isLoggedIn);
   const colors = darkMode ? DARK_COLORS : LIGHT_COLORS;
@@ -54,6 +55,15 @@ export default function DiagnosisScreen() {
         setReport(cached);
         return;
       }
+      if (reportId) {
+        const cached = await assistantApi.getReport(Number(reportId));
+        if (cached.success === false || !cached.report_id) {
+          setError('报告不存在或无权查看');
+          return;
+        }
+        setReport(cached);
+        return;
+      }
       if (!cellName) {
         setError('缺少小区名称，请从地图重新选择');
         return;
@@ -76,21 +86,35 @@ export default function DiagnosisScreen() {
     } finally {
       setLoading(false);
     }
-  }, [cellName, localId, isLoggedIn]);
+  }, [cellName, localId, reportId, isLoggedIn]);
 
   useEffect(() => { void load(); }, [load]);
+
+  // 报告一打开就在后台准备分享链接，点「分享到其他应用」时不再等待网络与上传
+  useEffect(() => {
+    if (report?.report_id) void prepareShareLink(report).catch(() => {});
+  }, [report]);
 
   const handleShare = () => {
     if (!report) return;
     Alert.alert('分享诊断报告', '选择分享方式', [
       {
         text: '发送给成员',
-        onPress: () => navigation.navigate('Forward', { text: buildShareText(report) }),
+        onPress: () => {
+          if (!report.report_id) {
+            Alert.alert('提示', '报告尚未保存，无法分享完整报告');
+            return;
+          }
+          navigation.navigate('Forward', {
+            reportRef: { report_id: report.report_id, cell_name: report.cell_name },
+          });
+        },
       },
       {
         text: '分享到其他应用',
         onPress: () => {
-          void shareReportToApps(report).catch(() => Alert.alert('提示', '分享失败，请稍后重试'));
+          void shareReportToApps(report).catch((e) => Alert.alert(
+            '提示', e instanceof Error ? e.message : '分享失败，请稍后重试'));
         },
       },
       { text: '取消', style: 'cancel' },
@@ -106,7 +130,7 @@ export default function DiagnosisScreen() {
             <Text style={[styles.back, { color: colors.accent }]}>‹</Text>
           </TouchableOpacity>
           <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>
-            {localId ? '历史报告' : '网优助手诊断'}
+            {localId ? '历史报告' : reportId ? '诊断报告' : '网优助手诊断'}
           </Text>
           <TouchableOpacity
             onPress={handleShare}
@@ -127,13 +151,15 @@ export default function DiagnosisScreen() {
           {loading && (
             <View style={styles.state}>
               <ActivityIndicator color={colors.accent} />
-              <Text style={[styles.stateText, { color: colors.textSecondary }]}>正在分析小区数据，请稍候…</Text>
+              <Text style={[styles.stateText, { color: colors.textSecondary }]}>
+                {reportId ? '正在加载报告…' : '正在分析小区数据，请稍候…'}
+              </Text>
             </View>
           )}
           {!loading && !!error && (
             <View style={styles.state}>
               <Text style={[styles.stateText, { color: colors.danger }]}>{error}</Text>
-              {!!cellName && !localId && (
+              {!!(cellName || reportId) && !localId && (
                 <TouchableOpacity style={[styles.retry, { backgroundColor: colors.accent }]} onPress={load}>
                   <Text style={styles.retryText}>重试</Text>
                 </TouchableOpacity>
