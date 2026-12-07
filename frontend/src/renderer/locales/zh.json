@@ -1723,7 +1723,7 @@
     "lineDashed": "虚线",
     "lineLongDash": "长虚线",
     "lineDotted": "点线",
-    "lineArrow": "带方向线段的线",
+    "lineArrow": "方向线",
     "fillOpacity": "填充不透明度",
     "borderWidth": "边框宽",
     "draw": "绘制",

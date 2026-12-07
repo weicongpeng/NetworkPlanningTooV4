@@ -35,6 +35,8 @@ import {
 
 const EDIT_PANE = 'nptEditPane'
 const HANDLE_PANE = 'nptEditHandlePane'
+/** 方向线 V 标记独立窗格：位于线条之上，避免线段盖住标记的一半 */
+const ARROW_PANE = 'nptLineArrowPane'
 
 const SELECT_COLOR = '#f59e0b'
 /** 节点合并：可编辑命中边框颜色（橙，与选中体系一致） */
@@ -131,9 +133,9 @@ export class LayerEditSession {
   private handleGroup: L.LayerGroup
   /** 线要素命中代理层：透明加粗线转发点击事件（原生 SVG 细线极难点中） */
   private hitGroup: L.LayerGroup
-  /** 线要素方向箭头装饰层（"带方向线段的线"样式；divIcon 标记，不参与命中） */
+  /** 线要素方向箭头装饰层（"方向线"样式；divIcon 标记，不参与命中） */
   private lineArrowGroup: L.LayerGroup
-  /** 当前工作集中"带方向线段"的线要素渲染层（rebuild 时收集，选中态切换仅重画这些） */
+  /** 当前工作集中"方向线"的线要素渲染层（rebuild 时收集，选中态切换仅重画这些） */
   private arrowLineLeaves: any[] = []
   private layerId: string | null = null
   private selectedEditId: string | null = null
@@ -213,6 +215,8 @@ export class LayerEditSession {
   private pointerDownPt: L.Point | null = null
 
   private boundMapClick: (e: L.LeafletMouseEvent) => void
+  /** 缩放结束后按屏幕像素重建方向箭头，保持视觉间距恒定 */
+  private boundZoomArrows: () => void
   private boundMouseMove: (e: L.LeafletMouseEvent) => void
   private boundDblClick: (e: L.LeafletMouseEvent) => void
   private boundContextMenu: (e: L.LeafletMouseEvent) => void
@@ -233,6 +237,11 @@ export class LayerEditSession {
       hpane.style.zIndex = '660'
       hpane.style.pointerEvents = 'auto'
     }
+    if (!map.getPane(ARROW_PANE)) {
+      const apane = map.createPane(ARROW_PANE)
+      apane.style.zIndex = '655'
+      apane.style.pointerEvents = 'none'
+    }
     this.handleGroup = L.layerGroup().addTo(map)
     this.hitGroup = L.layerGroup().addTo(map)
     this.lineArrowGroup = L.layerGroup().addTo(map)
@@ -251,6 +260,7 @@ export class LayerEditSession {
     }
     if (useLayerEditStore.getState().nodeMergeMode) this.setNodeMergeMode(true)
     this.boundMapClick = (e) => this.handleMapClick(e)
+    this.boundZoomArrows = () => this.rebuildLineArrows()
     this.boundMouseMove = (e) => this.handleMouseMove(e)
     this.boundDblClick = (e) => this.handleDblClick(e)
     this.boundContextMenu = (e) => this.handleContextMenu(e)
@@ -260,6 +270,7 @@ export class LayerEditSession {
     this.boundMergeMouseDown = (e) => this.handleMergeMouseDown(e)
     this.boundMergeMouseUp = (e) => this.handleMergeMouseUp(e)
     map.on('click', this.boundMapClick)
+    map.on('zoomend', this.boundZoomArrows)
     map.on('mousemove', this.boundMouseMove)
     map.on('dblclick', this.boundDblClick)
     map.on('contextmenu', this.boundContextMenu)
@@ -372,6 +383,7 @@ export class LayerEditSession {
   destroy() {
     this.clear()
     this.map.off('click', this.boundMapClick)
+    this.map.off('zoomend', this.boundZoomArrows)
     this.map.off('mousemove', this.boundMouseMove)
     this.map.off('dblclick', this.boundDblClick)
     this.map.off('contextmenu', this.boundContextMenu)
@@ -713,7 +725,7 @@ export class LayerEditSession {
     // 线要素命中代理：原生 SVG 路径命中区域 ≈ 线宽（默认 2.5px），细线极难点中。
     // 叠加一条完全透明（opacity:0 不影响事件命中）、14px+ 加粗的同形折线转发事件；
     // 不可用 0.01：道路中心线等密集线图层，半透明黑色粗边叠加会形成沿线阴影。
-    // 同时收集"带方向线段"的线要素，供下方方向箭头渲染（选中态切换只需重画这些）。
+    // 同时收集"方向线"的线要素，供下方方向箭头渲染（选中态切换只需重画这些）。
     this.hitGroup.clearLayers()
     this.arrowLineLeaves = []
     this.editLayer.eachLayer((leaf: any) => {
@@ -749,7 +761,7 @@ export class LayerEditSession {
   }
 
   /**
-   * 重建"带方向线段的线"箭头装饰（候选要素由 rebuild 时的 arrowLineLeaves 提供）。
+   * 重建"方向线"箭头装饰（候选要素由 rebuild 时的 arrowLineLeaves 提供）。
    * 箭头用线色渲染，选中时随线条一起变为选中色。
    */
   private rebuildLineArrows() {
@@ -766,7 +778,8 @@ export class LayerEditSession {
       const markers = buildLineArrows(leaf.getLatLngs(), {
         color,
         opacity: st.opacity ?? 0.95,
-        pane: EDIT_PANE,
+        pane: ARROW_PANE,
+        map: this.map,
       })
       for (const m of markers) this.lineArrowGroup.addLayer(m)
     }

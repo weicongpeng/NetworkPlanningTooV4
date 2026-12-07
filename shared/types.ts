@@ -721,7 +721,7 @@ export interface LineDrawStyle {
    * 图形样式：'line' 直线 / 'curve' 曲线（绘制时按 Catmull-Rom 加密几何）
    */
   shape?: 'line' | 'curve'
-  /** 带方向线段的线：沿线渲染方向箭头（本软件渲染，TAB/MIF 内仍为普通线） */
+  /** 形状下拉的“方向线”：沿线渲染方向箭头（本软件渲染，TAB/MIF 内仍为普通线） */
   arrow?: boolean
 }
 export interface PolygonDrawStyle {

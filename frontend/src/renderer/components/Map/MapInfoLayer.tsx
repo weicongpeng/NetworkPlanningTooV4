@@ -19,7 +19,7 @@ import { buildLineArrows } from './lineArrows'
 
 const IS_DEV = import.meta.env.DEV
 
-/** "带方向线段的线"箭头装饰的整层数量上限（divIcon 为 DOM 节点，大图层防止卡顿） */
+/** "方向线"箭头装饰的整层数量上限（divIcon 为 DOM 节点，大图层防止卡顿） */
 const MAX_LINE_ARROWS_PER_LAYER = 400
 
 /**
@@ -242,8 +242,10 @@ export class MapInfoLayer {
   // 框选高亮配置
   private selectionHighlightIds: Set<string> | null = null
 
-  /** 线要素方向箭头装饰层（"带方向线段的线"：要素 _editStyle.arrow） */
+  /** 线要素方向箭头装饰层（"方向线"：要素 _editStyle.arrow） */
   private lineArrowGroup: L.LayerGroup | null = null
+  /** 缩放结束后按屏幕像素重建箭头，保持视觉间距恒定 */
+  private boundZoomArrows: () => void
 
   constructor(options: MapInfoLayerOptions) {
     this.id = options.id
@@ -264,6 +266,7 @@ export class MapInfoLayer {
       fontSize: 12
     }
     this.currentMap = null
+    this.boundZoomArrows = () => this._rebuildLineArrows()
     this.labelManager = options.labelManager || null
     this.labelSourceId = `mapinfo-${options.id}`
   }
@@ -463,8 +466,10 @@ export class MapInfoLayer {
 
     this.geoJSONLayer.addTo(map)
     this.currentMap = map  // 存储地图实例
-    // 方向箭头装饰层（"带方向线段的线"）随图层一起上/下地图
+    // 方向箭头装饰层（"方向线"）随图层一起上/下地图
     this.lineArrowGroup?.addTo(map)
+    map.on('zoomend', this.boundZoomArrows)
+    this._rebuildLineArrows()
 
     // 如果标签已开启，在添加到地图时自动创建标签
     if (this.labelsEnabled) {
@@ -494,6 +499,7 @@ export class MapInfoLayer {
    * 从地图移除
    */
   remove(map: L.Map): this {
+    map.off('zoomend', this.boundZoomArrows)
     if (this.geoJSONLayer && map.hasLayer(this.geoJSONLayer)) {
       if (IS_DEV) console.log('[MapInfoLayer] Removing layer from map:', this.id)
       map.removeLayer(this.geoJSONLayer)
@@ -765,14 +771,14 @@ export class MapInfoLayer {
     // 先建空 GeoJSON 图层（继承 renderer/pointToLayer/style/onEachFeature 配置），再分块 addData
     mapInfoLayer.geoJSONLayer = L.geoJSON([], geoJsonOptions as any)
     await mapInfoLayer._addGeoJSONChunks(transformedData)
-    // "带方向线段的线"：要素样式（_editStyle.arrow）需要在地图上叠加箭头装饰
+    // "方向线"：要素样式（_editStyle.arrow）需要在地图上叠加箭头装饰
     mapInfoLayer._rebuildLineArrows()
 
     return mapInfoLayer
   }
 
   /**
-   * 重建线要素方向箭头装饰（"带方向线段的线"）：
+   * 重建线要素方向箭头装饰（"方向线"）：
    * 逐要素检查 _editStyle.arrow（绘制/风格面板配置，保存于 NPT_FEATSYM），
    * 用该线当前渲染色沿线等距布置箭头 divIcon；数量超上限时截断（大图层防 DOM 爆炸）。
    */
@@ -792,6 +798,7 @@ export class MapInfoLayer {
       const markers = buildLineArrows(layer.getLatLngs?.(), {
         color: layer.options?.color || DEFAULT_STYLES.line.color,
         opacity: layer.options?.opacity ?? 1,
+        map: this.currentMap || undefined,
       })
       for (const m of markers) {
         if (count >= MAX_LINE_ARROWS_PER_LAYER) break
