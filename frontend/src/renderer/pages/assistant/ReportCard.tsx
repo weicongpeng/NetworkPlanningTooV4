@@ -1,14 +1,16 @@
 /**
  * 诊断报告卡：按固定槽位分段渲染，证据可展开；配色仅用主题语义 token。
  */
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FileText, Table2, BellRing, Activity, ListChecks, Download, MapPin } from 'lucide-react'
 import { assistantApi, type DiagnosisReport } from '../../services/api'
 import { ChartRenderer } from './Charts'
 import { MiniMap } from './MiniMap'
 import { PlanningSection } from './PlanningSection'
-import { exportReportExcel, exportReportMarkdown } from './ReportExport'
+import {
+  captureReportSnapshots, comparisonSymbol, exportReportPdf, exportReportWord,
+} from './ReportExport'
 
 function Section({ title, icon, children, defaultOpen = false }: {
   title: string; icon: ReactNode; children: ReactNode; defaultOpen?: boolean
@@ -34,10 +36,17 @@ function formatKpiValue(row: { value: number; unit?: string }): string {
   return `${text}${row.unit}`
 }
 
+/** 结论按句末标点/换行拆段，避免长句挤成一整块 */
+function splitConclusion(text: string): string[] {
+  return (text.match(/[^。！？!?\n]+[。！？!?]?/g) || [])
+    .map(part => part.trim())
+    .filter(Boolean)
+}
+
 /** 报告内小表格：仅用主题 token 配色 */
 function DataTable({ headers, rows }: {
   headers: string[]
-  rows: (string | number | null | undefined)[]
+  rows: ReactNode[][]
 }) {
   return (
     <div className="overflow-x-auto">
@@ -54,7 +63,7 @@ function DataTable({ headers, rows }: {
             <tr key={i} className="border-b border-border/60">
               {row.map((cell, j) => (
                 <td key={j} className={`px-2 py-1 whitespace-nowrap ${j === 0 ? 'opacity-80' : 'text-foreground'}`}>
-                  {cell === null || cell === undefined ? '—' : String(cell)}
+                  {cell === null || cell === undefined ? '—' : cell}
                 </td>
               ))}
             </tr>
@@ -67,6 +76,7 @@ function DataTable({ headers, rows }: {
 
 export function ReportCard({ report }: { report: DiagnosisReport }) {
   const { t } = useTranslation()
+  const rootRef = useRef<HTMLDivElement>(null)
   const [exporting, setExporting] = useState(false)
   const [granularity, setGranularity] = useState<'busy_hour' | 'day'>(
     report.kpi?.granularity === 'day' ? 'day' : 'busy_hour')
@@ -109,26 +119,32 @@ export function ReportCard({ report }: { report: DiagnosisReport }) {
     }
   }
 
-  const doMarkdown = async () => {
+  const doExport = async (kind: 'word' | 'pdf') => {
     setExporting(true)
-    try { await exportReportMarkdown(report, granularity) } finally { setExporting(false) }
+    try {
+      const snapshots = await captureReportSnapshots(rootRef.current)
+      if (kind === 'word') await exportReportWord(report, kpi, snapshots)
+      else await exportReportPdf(report, kpi, snapshots)
+    } finally {
+      setExporting(false)
+    }
   }
 
   return (
-    <div className="mt-2 space-y-2 rounded-lg border border-primary/30 bg-background/40 p-3">
+    <div ref={rootRef} className="mt-2 space-y-2 rounded-lg border border-primary/30 bg-background/40 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
         <div className="text-sm font-medium text-foreground">
           {t('assistant.reportTitle')}：{report.cell_name} · {window.start || '—'} ~ {window.end || '—'}
           {report.report_id ? <span className="ml-2 opacity-60">#{report.report_id}</span> : null}
         </div>
         <div className="flex gap-1.5">
-          <button onClick={doMarkdown} disabled={exporting || !report.report_id}
+          <button onClick={() => doExport('word')} disabled={exporting}
             className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary disabled:opacity-50">
-            <FileText size={12} /> {t('assistant.exportMarkdown')}
+            <Download size={12} /> {t('assistant.exportWord')}
           </button>
-          <button onClick={() => exportReportExcel(report, kpi)}
-            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary">
-            <Download size={12} /> {t('assistant.exportExcel')}
+          <button onClick={() => doExport('pdf')} disabled={exporting}
+            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary disabled:opacity-50">
+            <Download size={12} /> {t('assistant.exportPdf')}
           </button>
         </div>
       </div>
@@ -212,26 +228,47 @@ export function ReportCard({ report }: { report: DiagnosisReport }) {
       </Section>
 
       <Section title={`${t('assistant.reportFindings')}（${hits.length}）`} icon={<ListChecks size={14} />} defaultOpen>
-        {(report.findings || []).map(f => (
-          <div key={f.id} className="rounded border border-border px-2 py-1.5">
-            <div className="text-foreground">
-              [{f.id}] {f.scene} · {f.status_label}
-              {f.threshold_status === 'draft' && <span className="ml-1 text-warning-foreground">{t('assistant.thresholdDraft')}</span>}
-            </div>
-            {f.evidence.map(e => (
-              <div key={e.id} className="pl-3 opacity-80">
-                {e.id} {e.label} {e.value}{e.unit} {e.op} {e.threshold}
-              </div>
-            ))}
-          </div>
-        ))}
+        <DataTable
+          headers={[
+            t('assistant.reportFindingId'), t('assistant.reportFindingScene'),
+            t('assistant.reportFindingStatus'), t('assistant.reportFindingEvidence'),
+          ]}
+          rows={findings.map(f => [
+            f.id,
+            <span key={`${f.id}-scene`} className={f.status === 'hit' ? 'font-medium text-destructive' : undefined}>
+              {f.scene}
+            </span>,
+            <span key={`${f.id}-status`}>{f.status_label}</span>,
+            <div key={`${f.id}-evidence`} className="whitespace-normal">
+              {f.evidence.map(e => (
+                <div key={e.id}>
+                  {e.id} {e.label} {e.value}{e.unit} {comparisonSymbol(e.value, e.threshold, e.op)} {e.threshold}
+                </div>
+              ))}
+            </div>,
+          ])}
+        />
       </Section>
 
       <Section title={t('assistant.reportConclusion')} icon={<FileText size={14} />} defaultOpen>
-        <div className="text-foreground whitespace-pre-wrap">{report.narrative?.conclusion || '—'}</div>
-        {(report.narrative?.suggestions || []).map((s, i) => (
-          <div key={i} className="pl-2">- {s.text} <span className="opacity-60">{(s.evidence || []).join(' ')}</span></div>
-        ))}
+        <div className="text-foreground space-y-1.5">
+          {splitConclusion(report.narrative?.conclusion || '—').map((part, i) => <p key={i}>{part}</p>)}
+        </div>
+        {(report.narrative?.suggestions || []).length > 0 && (
+          <div className="pt-1">
+            <div className="font-medium text-foreground">{t('assistant.reportSuggestions')}</div>
+            <ol className="list-decimal space-y-1 pl-5">
+              {(report.narrative?.suggestions || []).map((s, i) => (
+                <li key={i}>
+                  {s.text}
+                  {(s.evidence || []).length > 0 && (
+                    <span className="ml-1 opacity-60">[{(s.evidence || []).join(' ')}]</span>
+                  )}
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
         {(report.similar_cases || []).length > 0 && (
           <div className="pt-1 opacity-70">
             {t('assistant.similarCases')}：{(report.similar_cases || []).map(c =>

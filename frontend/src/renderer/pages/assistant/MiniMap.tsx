@@ -120,6 +120,10 @@ export function MiniMap({ cellName }: { cellName: string }) {
     satTileRef.current = L.tileLayer(TILE_SATELLITE_URL, { subdomains: ['1', '2', '3', '4'] })
     layerRef.current = L.layerGroup().addTo(map)
     mapRef.current = map
+    // 导出快照用：暴露地图实例与纠偏后的扇区几何，避免截图时反推 DOM 变换
+    ;(containerRef.current as any).__nptMapSnapshot = {
+      map, sectors: [], targetColor: TARGET_COLOR, tileUrl: TILE_URL,
+    }
 
     const ro = new ResizeObserver(() => {
       // 容器从 0 变为可见（details 展开）或窗口缩放时重算尺寸
@@ -136,6 +140,7 @@ export function MiniMap({ cellName }: { cellName: string }) {
     return () => {
       ro.disconnect()
       document.removeEventListener('fullscreenchange', onFsChange)
+      if (containerRef.current) delete (containerRef.current as any).__nptMapSnapshot
       map.remove()
       mapRef.current = null
       layerRef.current = null
@@ -157,6 +162,8 @@ export function MiniMap({ cellName }: { cellName: string }) {
       if (map.hasLayer(normal)) map.removeLayer(normal)
       if (!map.hasLayer(sat)) map.addLayer(sat)
     }
+    const snapshot = (containerRef.current as any).__nptMapSnapshot
+    if (snapshot) snapshot.tileUrl = mapStyle === 'normal' ? TILE_URL : TILE_SATELLITE_URL
   }, [mapStyle])
 
   // 全屏切换：作用于地图容器的外层包裹 div
@@ -229,22 +236,26 @@ export function MiniMap({ cellName }: { cellName: string }) {
       L.polygon(sectorRing(s), {
         color, weight: 1, opacity: 0.8,
         fillColor: color, fillOpacity: isTarget ? 0.35 : 0.2,
-      }).addTo(group)
-      const marker = L.circleMarker(center, {
-        radius: isTarget ? 8 : 5,
-        color: isTarget ? TARGET_COLOR : color,
-        weight: isTarget ? 2 : 1,
-        fillColor: color,
-        fillOpacity: isTarget ? 0.95 : 0.7,
       })
-      marker.bindTooltip(fullTooltip(s), { direction: 'top', offset: [0, -6] })
-      marker.addTo(group)
-      if (isTarget) {
-        L.circleMarker(center, { radius: 13, color: TARGET_COLOR, weight: 1.5, fill: false }).addTo(group)
-      }
+        .bindTooltip(fullTooltip(s), { direction: 'top', offset: [0, -6] })
+        .addTo(group)
+    })
+    // 红圈最后绘制：否则后续扇区多边形会盖住它，放大后尤其明显
+    sectors.filter(s => s.is_target).forEach((s) => {
+      L.circleMarker(toLatLng(s), {
+        radius: 13, color: TARGET_COLOR, weight: 1.5, fill: false,
+      }).addTo(group)
     })
 
     renderLabels(map, group, sectors, colorOf, labels)
+
+    const snapshot = (containerRef.current as any).__nptMapSnapshot
+    if (snapshot) {
+      snapshot.sectors = sectors.map(s => ({
+        ring: sectorRing(s), center: toLatLng(s), labelAnchor: labelAnchor(s),
+        color: colorOf(s), isTarget: !!s.is_target, text: s.cell_name,
+      }))
+    }
 
     // 缩放/平移后像素位置变化，标签避让需重算（防抖，避免拖动过程频繁计算）
     let zoomTimer: ReturnType<typeof setTimeout> | null = null
@@ -319,7 +330,7 @@ export function MiniMap({ cellName }: { cellName: string }) {
         icon: L.divIcon({
           className: '',
           html: `<div style="font-size:10px;white-space:nowrap;color:hsl(var(--foreground));`
-            + `text-shadow:0 0 2px hsl(var(--background)),0 0 2px hsl(var(--background));`
+            + `text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 2px #fff;`
             + `transform:translate(-50%,-130%);font-weight:${item.isTarget ? 700 : 400}`
             + `;${item.isTarget ? 'background:hsl(var(--card));padding:0 2px;border-radius:2px;' : ''}">${item.text}</div>`,
           iconSize: [0, 0],
@@ -420,7 +431,7 @@ export function MiniMap({ cellName }: { cellName: string }) {
 
       {/* 地图容器 */}
       <div className={fullscreen ? 'relative h-full' : 'relative'}>
-        <div ref={containerRef}
+        <div ref={containerRef} data-report-minimap="1"
           style={{ height: fullscreen ? '100%' : 320, width: '100%' }} />
         {loading && (
           <div className="absolute inset-0 flex items-center justify-center bg-background/60 text-xs">

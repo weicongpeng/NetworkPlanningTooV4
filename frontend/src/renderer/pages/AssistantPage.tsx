@@ -38,8 +38,6 @@ export function AssistantPage() {
   const scrollRef = useRef<HTMLDivElement>(null)
   const skipSearchRef = useRef(false)
 
-  const suggestions = t('assistant.suggestions', { returnObjects: true }) as unknown as string[]
-
   // 诊断小区名模糊检索：输入 ≥2 字符后防抖拉取下拉候选
   useEffect(() => {
     // 点选候选项回填时不再触发检索，否则下拉会在关闭后重新弹出
@@ -206,14 +204,6 @@ export function AssistantPage() {
           <div className="h-full flex flex-col items-center justify-center text-center gap-4 text-muted-foreground">
             <Bot size={40} />
             <div className="text-sm max-w-2xl">{t('assistant.emptyHint')}</div>
-            <div className="flex flex-wrap gap-2 justify-center max-w-2xl">
-              {(Array.isArray(suggestions) ? suggestions : []).map((s) => (
-                <button key={s} onClick={() => send(s)}
-                  className="text-xs text-left px-3 py-2 rounded-full border border-border hover:border-primary hover:text-primary">
-                  {s}
-                </button>
-              ))}
-            </div>
           </div>
         )}
         {messages.map((m, i) => (
@@ -240,18 +230,17 @@ export function AssistantPage() {
         )}
       </div>
 
-      <div className="flex gap-2">
+      <div className="flex gap-2 rounded-lg border border-border bg-card px-3 py-2.5">
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && send(input)}
-          placeholder={t('assistant.placeholder')}
-          className="flex-1 rounded-lg border border-border bg-background text-foreground px-4 py-2.5 text-sm focus:outline-none focus:border-primary placeholder:text-muted-foreground"
+          className="flex-1 rounded border border-border bg-background text-foreground px-2.5 py-1.5 text-xs focus:outline-none focus:border-primary placeholder:text-muted-foreground"
         />
         <button
           onClick={() => send(input)}
           disabled={loading || !input.trim()}
-          className="flex items-center gap-1.5 rounded-lg bg-primary text-primary-foreground px-5 py-2.5 text-sm hover:opacity-90 disabled:opacity-50"
+          className="flex items-center gap-1.5 rounded bg-primary text-primary-foreground px-3 py-1.5 text-xs hover:opacity-90 disabled:opacity-50"
         >
           <Send size={15} /> {t('assistant.send')}
         </button>

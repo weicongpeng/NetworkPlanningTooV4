@@ -117,8 +117,7 @@ function EChartFigure({ chart }: { chart: AssistantChart }) {
   if (failed) return <SvgFallback chart={chart} />
   return (
     <div className="mt-2">
-      <div className="text-xs text-muted-foreground mb-1">{chart.title}</div>
-      <div ref={boxRef} className="w-full" style={{ height: 260 }} />
+      <div ref={boxRef} data-report-chart="1" className="w-full" style={{ height: 260 }} />
       {chart.note && <div className="text-[11px] text-warning-foreground">{chart.note}</div>}
     </div>
   )
@@ -183,8 +182,7 @@ function buildOption(chart: AssistantChart, colors: ReturnType<typeof readChartC
       axisTick: { lineStyle: { color: colors.axis } },
     },
     yAxis: {
-      type: 'value', name: chart.y?.label || '',
-      nameTextStyle: { fontSize: 10, color: colors.text },
+      type: 'value',
       axisLabel: { fontSize: 10, color: colors.text },
       axisLine: { show: false },
       splitLine: { lineStyle: { color: colors.split } },
@@ -208,7 +206,7 @@ function SvgFallback({ chart }: { chart: AssistantChart }) {
   if (chart.type === 'heatmap' || !categories.length || !allVals.length) {
     return (
       <div className="mt-2 rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">
-        {chart.title}：{t('assistant.chartUnavailable')}
+        {t('assistant.chartUnavailable')}
       </div>
     )
   }
@@ -224,7 +222,6 @@ function SvgFallback({ chart }: { chart: AssistantChart }) {
   const textStyle = { fill: 'hsl(var(--muted-foreground))' }
   return (
     <div className="mt-2">
-      <div className="text-xs text-muted-foreground mb-1">{chart.title}</div>
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto">
         {Array.from({ length: 5 }).map((_, i) => {
           const v = vmin + (span * i) / 4

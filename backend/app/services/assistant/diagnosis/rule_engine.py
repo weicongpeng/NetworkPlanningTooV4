@@ -52,10 +52,12 @@ def evaluate(collected: Dict[str, Any], rules: List[Dict[str, Any]]) -> List[Dic
                 missing = True
                 continue
             threshold = float(cond["threshold"])
-            hits.append(bool(_OPS[op](float(value), threshold)))
+            hit = bool(_OPS[op](float(value), threshold))
+            hits.append(hit)
             evidence_seq += 1
             evidence.append({
                 "id": f"K{evidence_seq}",
+                "hit": hit,
                 "metric_id": mid,
                 "label": definition.get("name") or mid,
                 "value": round(float(value), 4),

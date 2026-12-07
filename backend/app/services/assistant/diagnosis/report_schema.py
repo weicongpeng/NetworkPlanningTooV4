@@ -257,7 +257,28 @@ def to_markdown(report: Dict[str, Any]) -> str:
     else:
         lines.append(planning.get("message") or _NO_DATA)
     lines.append("")
-    lines.append("## 六、综合诊断结论与建议")
+    lines.append("## 六、规则命中")
+    findings = report.get("findings") or []
+    if not findings:
+        lines.append("未命中任何规则")
+    for finding in findings:
+        status = finding.get("status_label") or finding.get("status") or ""
+        lines.append(f"### [{finding.get('id')}] {finding.get('scene')} · {status}")
+        for evidence in finding.get("evidence") or []:
+            try:
+                actual = float(evidence.get("value"))
+                limit = float(evidence.get("threshold"))
+                symbol = "<" if actual < limit else ">" if actual > limit else "="
+            except (TypeError, ValueError):
+                symbol = evidence.get("op") or ""
+            lines.append(
+                f"- {evidence.get('id')} {evidence.get('label') or ''}："
+                f"{_fmt_kpi_value(evidence)} {symbol} {evidence.get('threshold')}")
+        if finding.get("status") != "ok":
+            for suggestion in finding.get("suggestions") or []:
+                lines.append(f"- 建议：{suggestion}")
+    lines.append("")
+    lines.append("## 七、综合诊断结论与建议")
     narrative = report.get("narrative") or {}
     lines.append(narrative.get("conclusion") or "（结论段不可用）")
     for item in narrative.get("suggestions") or []:

@@ -2891,9 +2891,6 @@ export const assistantApi = {
   }): Promise<{ success: boolean; kpi: DiagnosisReport['kpi'] }> =>
     apiClient.post('/assistant/diagnose/kpi', payload),
 
-  reportMarkdown: async (id: number, granularity?: 'busy_hour' | 'day'): Promise<{ success: boolean; markdown: string }> =>
-    apiClient.get(`/assistant/reports/${id}/markdown`, { params: { granularity } }),
-
   /** 诊断迷你地图：中心小区 + 周边 4G/5G 扇区完整工参 */
   getNearbyMap: async (cellName: string, radiusKm = 1): Promise<NearbyMapResponse> =>
     apiClient.get('/assistant/map/nearby', {
@@ -3120,7 +3117,7 @@ export const imApi = {
     }) as any,
 
   send: (id: number, payload: {
-    kind: 'text' | 'image' | 'file'
+    kind: 'text' | 'image' | 'file' | 'diagnosis_report'
     content_text?: string
     attachment_id?: number
     client_msg_id?: string
