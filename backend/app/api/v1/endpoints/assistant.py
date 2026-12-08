@@ -10,8 +10,10 @@ import asyncio
 import logging
 import re
 import tempfile
+import time
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -22,6 +24,7 @@ from fastapi.responses import HTMLResponse, Response
 from app.core.config import settings
 from app.core.security import require_assistant
 from app.services import chunk_upload_service, im_desktop_proxy
+from app.services.websocket_manager import websocket_manager
 from app.services.assistant import (
     chat_service, diagnosis, ingest_service, llm_client, llm_config, planning_config,
     query_service, rule_admin, share_link,
@@ -31,6 +34,9 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 _UPLOAD_STATUS: Dict[str, Dict[str, Any]] = {}
+# 诊断异步任务：轻量内存状态（任务生命周期短，服务重启由前端轮询超时兜底）
+_DIAGNOSE_TASKS: Dict[str, Dict[str, Any]] = {}
+_DIAGNOSE_TASK_TTL_SECONDS = 3600
 _LOCATION_RE = re.compile(r"^-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?$")
 
 
@@ -281,6 +287,83 @@ async def diagnose(payload: Dict[str, Any], current_user=Depends(require_assista
         logger.exception("assistant diagnose failed")
         raise HTTPException(status_code=500, detail=str(e))
     return {"success": bool(report.get("ok")), **report}
+
+
+@router.post("/diagnose/async")
+async def diagnose_async(payload: Dict[str, Any],
+                         current_user=Depends(require_assistant)) -> Dict[str, Any]:
+    """提交异步诊断任务：立即返回 task_id，前端轮询状态或等 WS 完成通知。
+
+    原同步 /diagnose 保留给电脑端；这里只把长耗时请求拆成两段短请求，避开
+    代理 120 秒读超时。报告正文仍由 GET /assistant/reports/{id} 拉取。
+    """
+    cell_name = str(payload.get("cell_name") or "").strip()
+    if not cell_name:
+        raise HTTPException(status_code=400, detail="缺少小区名称")
+    now = time.time()
+    for old_id in [k for k, v in _DIAGNOSE_TASKS.items()
+                   if now - v.get("created_ts", 0) > _DIAGNOSE_TASK_TTL_SECONDS]:
+        _DIAGNOSE_TASKS.pop(old_id, None)
+    task_id = uuid.uuid4().hex
+    _DIAGNOSE_TASKS[task_id] = {
+        "task_id": task_id,
+        "user_id": current_user.id,
+        "status": "pending",
+        "cell_name": cell_name,
+        "report_id": None,
+        "error": None,
+        "created_ts": now,
+    }
+
+    async def _run() -> None:
+        task = _DIAGNOSE_TASKS.get(task_id)
+        if task is None:
+            return
+        task["status"] = "processing"
+        try:
+            report = await run_in_threadpool(
+                diagnosis.service.build_report, cell_name, current_user,
+                payload.get("start"), payload.get("end"))
+            if report.get("ok"):
+                task["status"] = "completed"
+                task["report_id"] = report.get("report_id")
+            else:
+                task["status"] = "failed"
+                task["error"] = report.get("error") or report.get("message") or "诊断失败"
+        except Exception as exc:
+            logger.exception("assistant diagnose async failed")
+            task["status"] = "failed"
+            task["error"] = str(exc)
+        try:
+            websocket_manager.notify_assistant_diagnose_complete(
+                [current_user.id], {
+                    "taskId": task_id,
+                    "status": task["status"],
+                    "reportId": task.get("report_id"),
+                    "error": task.get("error"),
+                })
+        except Exception:  # noqa: BLE001
+            logger.debug("assistant diagnose WS notify skipped")
+
+    asyncio.create_task(_run())
+    return {"success": True, "task_id": task_id, "status": "pending"}
+
+
+@router.get("/diagnose/tasks/{task_id}")
+async def diagnose_task_status(task_id: str,
+                                current_user=Depends(require_assistant)) -> Dict[str, Any]:
+    """查询诊断任务状态；只返回本账号提交的任务。"""
+    task = _DIAGNOSE_TASKS.get(task_id)
+    if task is None or task.get("user_id") != current_user.id:
+        raise HTTPException(status_code=404, detail="诊断任务不存在")
+    return {
+        "success": True,
+        "task_id": task_id,
+        "status": task["status"],
+        "cell_name": task.get("cell_name"),
+        "report_id": task.get("report_id"),
+        "error": task.get("error"),
+    }
 
 
 @router.post("/diagnose/kpi")

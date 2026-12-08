@@ -85,6 +85,14 @@ describe('沟通助手窗口', () => {
     expect(screen.getByText('选择一个会话开始协作')).toBeTruthy()
   })
 
+  it('标题栏背景使用随主题变化的语义色，不写死浅色', () => {
+    render(<ImWindow userId={1} desktopMode={false} onClose={vi.fn()} />)
+    const header = screen.getByRole('dialog', { name: '沟通助手' })
+      .querySelector('header') as HTMLElement
+    expect(header.className).toMatch(/bg-card(?:\/\d+)?/)
+    expect(header.className).not.toContain('bg-[#')
+  })
+
   it('标题栏不显示「协」徽标图标', () => {
     render(<ImWindow userId={1} desktopMode={false} onClose={vi.fn()} />)
     expect(screen.queryByText('协')).toBeNull()

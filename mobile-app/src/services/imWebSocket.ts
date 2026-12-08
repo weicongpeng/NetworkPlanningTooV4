@@ -9,12 +9,16 @@ export interface ImWsHandlers {
   onStatus: (connected: boolean) => void
 }
 
+/** 非 IM 轻通知（如诊断任务完成）的旁路监听，不覆盖 imStore 注册的 handlers */
+export type WsTaskListener = (message: { type: string; data?: any }) => void;
+
 const HEARTBEAT_MS = 25_000;
 const RECONNECT_DELAYS = [1200, 3500];
 
 class ImWebSocketClient {
   private ws: WebSocket | null = null;
   private handlers: ImWsHandlers | null = null;
+  private taskListeners: WsTaskListener[] = [];
   private token: string | null = null;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -25,6 +29,14 @@ class ImWebSocketClient {
 
   configure(handlers: ImWsHandlers): void {
     this.handlers = handlers;
+  }
+
+  /** 追加旁路监听，返回移除函数；用于诊断任务完成等场景，不与 IM handlers 互相覆盖 */
+  addTaskListener(listener: WsTaskListener): () => void {
+    this.taskListeners.push(listener);
+    return () => {
+      this.taskListeners = this.taskListeners.filter(item => item !== listener);
+    };
   }
 
   async start(token: string): Promise<void> {
@@ -100,6 +112,7 @@ class ImWebSocketClient {
           if (message.type === 'im_message') this.handlers?.onMessage(data);
           else if (message.type === 'im_recall') this.handlers?.onRecall(data);
           else if (message.type === 'im_presence') this.handlers?.onPresence(data);
+          else this.taskListeners.forEach(listener => listener(message));
         } catch { /* 忽略非法帧 */ }
       };
       ws.onerror = () => { /* onclose 统一处理重连 */ };

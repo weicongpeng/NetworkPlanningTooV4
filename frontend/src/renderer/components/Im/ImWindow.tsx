@@ -88,7 +88,7 @@ export function ImWindow({ userId, desktopMode, onClose }: Props) {
       <header
         onPointerDown={startDrag}
         onDoubleClick={toggleMaximize}
-        className="flex h-8 shrink-0 cursor-grab select-none items-center gap-2 border-b border-border/60 bg-[#FEFEFE] px-2 active:cursor-grabbing"
+        className="flex h-8 shrink-0 cursor-grab select-none items-center gap-2 border-b border-border/60 bg-card/70 px-2 active:cursor-grabbing"
         style={{ touchAction: 'none' }}
       >
         <div className="min-w-0 flex-1">
