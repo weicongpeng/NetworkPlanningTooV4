@@ -69,6 +69,7 @@ const scrollToMock = vi.fn()
 
 import { imApi } from '../../../services/api'
 import { useImStore } from '../../../store/imStore'
+import { useToastStore } from '../../../store/toastStore'
 import { ImChatPanel } from '../ImChatPanel'
 import type { ImConversation, ImMessage } from '../types'
 
@@ -208,14 +209,17 @@ describe('会话区发送后贴底', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('正文内容'))
   })
 
-  it('复制图片消息写入原图字节，粘贴时得到图片本身', async () => {
+  it('复制 PNG 图片写入 image/png 与原图字节，粘贴时得到图片本身', async () => {
     const blob = new Blob(['png'], { type: 'image/png' })
     const write = vi.fn().mockResolvedValue(undefined)
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true, value: { write, writeText },
     })
-    vi.stubGlobal('ClipboardItem', class { constructor(public items: Record<string, Blob>) {} })
+    let item: Record<string, Promise<Blob>> = {}
+    vi.stubGlobal('ClipboardItem', class {
+      constructor(items: Record<string, Promise<Blob>>) { item = items }
+    })
     vi.mocked(imApi.attachmentBlob).mockResolvedValue(blob)
     const imageMessage: ImMessage = {
       ...message(1), kind: 'image', content_text: '',
@@ -229,8 +233,77 @@ describe('会话区发送后贴底', () => {
     fireEvent.click(screen.getByTestId('message'))
     fireEvent.click(screen.getByTestId('copy-message'))
     await waitFor(() => expect(write).toHaveBeenCalledTimes(1))
+    expect(Object.keys(item)).toEqual(['image/png'])
+    expect(await item['image/png']).toBe(blob)
     expect(vi.mocked(imApi.attachmentBlob)).toHaveBeenCalledWith(42, false)
     expect(writeText).not.toHaveBeenCalled()
+  })
+
+  it('复制 JPEG 图片先转 PNG 再写入，不落文件名文本', async () => {
+    const jpeg = new Blob(['jpeg'], { type: 'image/jpeg' })
+    const png = new Blob(['png'], { type: 'image/png' })
+    const write = vi.fn().mockResolvedValue(undefined)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { write, writeText },
+    })
+    let item: Record<string, Promise<Blob>> = {}
+    vi.stubGlobal('ClipboardItem', class {
+      constructor(items: Record<string, Promise<Blob>>) { item = items }
+    })
+    const close = vi.fn()
+    const createBitmap = vi.fn().mockResolvedValue({ width: 2, height: 2, close })
+    vi.stubGlobal('createImageBitmap', createBitmap)
+    Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+      configurable: true, value: () => ({ drawImage: vi.fn() }),
+    })
+    Object.defineProperty(HTMLCanvasElement.prototype, 'toBlob', {
+      configurable: true, value: (cb: BlobCallback) => cb(png),
+    })
+    vi.mocked(imApi.attachmentBlob).mockResolvedValue(jpeg)
+    const imageMessage: ImMessage = {
+      ...message(1), kind: 'image', content_text: '',
+      attachment: {
+        id: 43, original_name: 'shot.jpg', mime: 'image/jpeg',
+        size_bytes: 61239, has_thumb: true,
+      },
+    }
+    useImStore.setState({ messages: { 7: [imageMessage] } })
+    render(<ImChatPanel conversation={conversation} narrow={false} onBack={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('message'))
+    fireEvent.click(screen.getByTestId('copy-message'))
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1))
+    expect(Object.keys(item)).toEqual(['image/png'])
+    expect(await item['image/png']).toBe(png)
+    expect(createBitmap).toHaveBeenCalledWith(jpeg)
+    expect(close).toHaveBeenCalled()
+    expect(writeText).not.toHaveBeenCalled()
+  })
+
+  it('图片复制失败时提示失败，不再降级成文件名文本', async () => {
+    const write = vi.fn().mockRejectedValue(new Error('not supported'))
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { write, writeText },
+    })
+    vi.stubGlobal('ClipboardItem', class { constructor(_items: Record<string, unknown>) {} })
+    vi.mocked(imApi.attachmentBlob).mockResolvedValue(new Blob(['png'], { type: 'image/png' }))
+    const show = vi.spyOn(useToastStore.getState(), 'show').mockImplementation(() => {})
+    const imageMessage: ImMessage = {
+      ...message(1), kind: 'image', content_text: '',
+      attachment: {
+        id: 44, original_name: 'shot.jpg', mime: 'image/jpeg',
+        size_bytes: 61239, has_thumb: true,
+      },
+    }
+    useImStore.setState({ messages: { 7: [imageMessage] } })
+    render(<ImChatPanel conversation={conversation} narrow={false} onBack={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('message'))
+    fireEvent.click(screen.getByTestId('copy-message'))
+    await waitFor(() => expect(show).toHaveBeenCalled())
+    expect(show).toHaveBeenCalledWith('图片复制失败，请下载图片后使用')
+    expect(writeText).not.toHaveBeenCalled()
+    show.mockRestore()
   })
 
   it('自己的新消息可以撤回，超过 5 分钟菜单置灰', () => {

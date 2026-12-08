@@ -320,6 +320,39 @@ def test_markdown_omits_suggestions_of_normal_findings():
     assert "不应出现在报告里" not in text
 
 
+def test_high_load_suggests_dual_carrier_balancing(diag_db):
+    """高负荷命中且同站异频载波负荷不均衡时，给出具体的双载波均衡建议。"""
+    from app.models.database import StationMetricRow
+
+    db = diag_db["session"]()
+    site = db.query(Site).filter_by(site_id="S1").first()
+    db.add(Sector(workbook_id="w1", user_id=1, city=CITY, operator=OPERATOR,
+                  site_id_fk=site.id, sector_id="s2", name="A2",
+                  longitude=114.0, latitude=23.0, pci=200, tac=1, frequency=2100.0))
+    for cell, value in (("A1", 0.9), ("A2", 0.3)):
+        db.add(StationMetricRow(
+            workbook_id="wm", user_id=1, city=CITY, operator=OPERATOR,
+            cell_name=cell, site_id="S1", network_type="LTE",
+            granularity="busy_hour", metric_time=datetime(2026, 11, 23),
+            metric_name="下行PRB平均利用率", metric_id="lte_dl_prb",
+            metric_value=value, created_at="2026-11-30T00:00:00"))
+    db.commit()
+    db.close()
+
+    from app.services.assistant.diagnosis import carrier_balance, service
+    advice = carrier_balance.build_carrier_advice(
+        CELL, "LTE", FakeUser(), "2026-11-23", "2026-11-24")
+    assert advice, f"双载波建议未生成: {advice}"
+    report = service.build_report(CELL, user=FakeUser(), use_llm=False,
+                                  start="2026-11-23", end="2026-11-24")
+    assert report["ok"], report
+    high_load = [f for f in report["findings"] if f["rule_id"] == "lte_high_load"]
+    assert high_load and high_load[0]["status"] == "hit"
+    assert any("A2" in suggestion and "PRB" in suggestion
+               and "负荷均衡参数" in suggestion and "异频切换参数" in suggestion
+               for suggestion in high_load[0]["suggestions"]), high_load[0]
+
+
 def test_narrative_rejects_unhit_evidence_as_exception():
     """-117.432dBm 未超过 -105dBm 门槛，不能被写成"超门槛"依据。"""
     from app.services.assistant.diagnosis import narrative
@@ -336,3 +369,28 @@ def test_narrative_rejects_unhit_evidence_as_exception():
     wrong = "F1 LTE上行干扰偏高（载波平均噪声干扰-117.432dBm超-105dBm门槛）"
     assert narrative._validate([wrong], findings) is not None
     assert narrative._validate(["F1 LTE上行干扰偏高，依据 K2"], findings) is None
+
+
+def test_balanced_dual_carriers_still_get_direction(diag_db):
+    """双载波负荷接近时也要给出对比结论与维持/扩容方向。"""
+    from app.models.database import StationMetricRow
+
+    db = diag_db["session"]()
+    site = db.query(Site).filter_by(site_id="S1").first()
+    db.add(Sector(workbook_id="w1", user_id=1, city=CITY, operator=OPERATOR,
+                  site_id_fk=site.id, sector_id="s2", name="A2",
+                  longitude=114.0, latitude=23.0, pci=200, tac=1, frequency=2100.0))
+    for cell, value in (("A1", 0.72), ("A2", 0.68)):
+        db.add(StationMetricRow(
+            workbook_id="wm", user_id=1, city=CITY, operator=OPERATOR,
+            cell_name=cell, site_id="S1", network_type="LTE",
+            granularity="busy_hour", metric_time=datetime(2026, 11, 23),
+            metric_name="下行PRB平均利用率", metric_id="lte_dl_prb",
+            metric_value=value, created_at="2026-11-30T00:00:00"))
+    db.commit()
+    db.close()
+
+    from app.services.assistant.diagnosis import carrier_balance
+    advice = carrier_balance.build_carrier_advice(
+        CELL, "LTE", FakeUser(), "2026-11-23", "2026-11-24")
+    assert advice and "A2" in advice and "基本均衡" in advice and "整体容量" in advice, advice

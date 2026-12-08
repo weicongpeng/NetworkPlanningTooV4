@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react'
-import { Upload, FileSpreadsheet, Trash2, Download, Loader2, AlertCircle, RefreshCw, CheckCircle2, Layers, FileDown, MapPin, Navigation, CheckSquare, Square, ScrollText, Maximize2, Minimize2, RadioTower, BarChart3, Antenna, Search, Database, ChevronDown, ChevronRight, BellRing } from 'lucide-react'
+import { Upload, FileSpreadsheet, Trash2, Download, Loader2, AlertCircle, RefreshCw, CheckCircle2, Layers, FileDown, MapPin, Navigation, CheckSquare, Square, ScrollText, Maximize2, Minimize2, RadioTower, BarChart3, Search, Database, ChevronDown, ChevronRight, BellRing } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useDataStore } from '../store/dataStore'
 import { dataApi, assistantApi, getStoredAuthToken } from '../services/api'
@@ -49,7 +49,7 @@ const DATA_ICONS: Record<DataIconKind, { Icon: LucideIcon; color: string }> = {
   geo_sector: { Icon: Navigation, color: 'text-primary' },
   excel: { Icon: FileSpreadsheet, color: 'text-primary' },
   layers: { Icon: Layers, color: 'text-primary' },
-  current_params: { Icon: Antenna, color: 'text-primary' },
+  current_params: { Icon: FileSpreadsheet, color: 'text-primary' },
   archive: { Icon: Upload, color: 'text-muted-foreground' },
 }
 
@@ -379,6 +379,8 @@ export function DataPage() {
   const isDesktop = !!(window as any).electronAPI
 
   const [stationBusy, setStationBusy] = useState('')
+  // 网优助手分块上传进度（按数据集类型记录 0-100），上传完成进入后台解析后清空
+  const [stationProgress, setStationProgress] = useState<Record<string, number>>({})
 
   // 网优助手基站参数/指标/告警导入（独立端点，后台解析后刷新列表）
   const handleStationUpload = async (e: React.ChangeEvent<HTMLInputElement>, dataType: StationDatasetType) => {
@@ -391,12 +393,17 @@ export function DataPage() {
       'running', undefined, `upload:${dataType}:${fileNames}`)
     setStationBusy(dataType)
     setUploadStatus(prev => ({ ...prev, [dataType]: 'idle' }))
+    setStationProgress(prev => ({ ...prev, [dataType]: 0 }))
     let allSuccess = true
     const failures: string[] = []
     for (const [index, file] of files.entries()) {
       const opKey = `upload:${dataType}:${index}:${file.name}`
       try {
-        const res: any = await assistantApi.uploadDataset(file, dataType)
+        const res: any = await assistantApi.uploadDataset(file, dataType, (percent) => {
+          setStationProgress(prev => ({ ...prev, [dataType]: percent }))
+        })
+        // 分块传输完成，进入后台解析阶段：清掉百分比，UploadArea 回到「解析中」
+        setStationProgress(prev => ({ ...prev, [dataType]: -1 }))
         const st = await waitStationUpload(res.pollKey || file.name)
         if (st.status === 'ready') {
           addLog('upload', t('data.stationImported', { label, name: file.name }), 'success', undefined, opKey)
@@ -417,6 +424,7 @@ export function DataPage() {
       }
     }
     setStationBusy('')
+    setStationProgress(prev => ({ ...prev, [dataType]: -1 }))
     setUploadStatus(prev => ({ ...prev, [dataType]: allSuccess ? 'success' : 'error' }))
     if (allSuccess) {
       setTimeout(() => setUploadStatus(prev => ({ ...prev, [dataType]: 'idle' })), 3000)
@@ -1294,6 +1302,7 @@ export function DataPage() {
                             description={t('data.stationParamsDesc') || '网管小区无线参数，供网优助手对话查询'}
                             inline={true}
                             status={uploadStatus.station_params}
+                            progress={(stationProgress.station_params ?? -1) >= 0 ? stationProgress.station_params : null}
                         />
                     </div>
                     <div className="w-24" />
@@ -1311,6 +1320,7 @@ export function DataPage() {
                             description={t('data.stationMetricsDesc') || '中兴指标(月/天/小时/忙时)，含小区名与时间列'}
                             inline={true}
                             status={uploadStatus.station_metrics}
+                            progress={(stationProgress.station_metrics ?? -1) >= 0 ? stationProgress.station_metrics : null}
                         />
                     </div>
                     <div className="w-24" />
@@ -1328,6 +1338,7 @@ export function DataPage() {
                             description={t('data.stationAlarmsDesc') || '中兴 fm-history 历史告警导出；zip 或 xlsx，按组隔离'}
                             inline={true}
                             status={uploadStatus.station_alarms}
+                            progress={(stationProgress.station_alarms ?? -1) >= 0 ? stationProgress.station_alarms : null}
                         />
                     </div>
                     <div className="w-24" />
@@ -1852,7 +1863,8 @@ function UploadArea({
   description,
   inline = false,
   status = 'idle',
-  hint
+  hint,
+  progress = null
 }: {
   title: string
   accept: string
@@ -1865,9 +1877,14 @@ function UploadArea({
   status?: 'idle' | 'success' | 'error'
   /** 自定义提示文案；不传时显示「点击上传 + accept 扩展名列表」（扩展名过多时用） */
   hint?: string
+  /** 分块上传进度（0-100）；非 null 时 loading 文案附带百分比 */
+  progress?: number | null
 }) {
   const { t } = useTranslation()
   const hintText = hint || `${t('data.clickToUpload') || '点击上传'} ${accept}`
+  const loadingText = progress != null
+    ? `${t('data.uploading') || '上传中'} ${progress}%`
+    : (t('data.parsing') || '解析中...')
   // 根据状态获取边框颜色
   const getBorderClass = () => {
     if (loading) return 'border-muted bg-muted/50 cursor-not-allowed'
@@ -1886,7 +1903,7 @@ function UploadArea({
             {loading ? (
               <>
                 <Loader2 className="animate-spin text-primary" size={14} />
-                <p className="text-xs text-primary font-medium whitespace-nowrap">{t('data.parsing') || '解析中...'}</p>
+                <p className="text-xs text-primary font-medium whitespace-nowrap">{loadingText}</p>
               </>
             ) : status === 'success' ? (
               <>
@@ -1930,7 +1947,7 @@ function UploadArea({
           {loading ? (
             <>
               <Loader2 className="animate-spin text-primary" size={16} />
-              <p className="text-xs text-primary font-medium">{t('data.parsing') || '解析中...'}</p>
+              <p className="text-xs text-primary font-medium">{loadingText}</p>
             </>
           ) : status === 'success' ? (
             <>

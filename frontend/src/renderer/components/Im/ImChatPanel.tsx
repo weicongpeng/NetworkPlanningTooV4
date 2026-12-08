@@ -37,6 +37,27 @@ interface Props {
 /** selector 必须返回稳定引用，否则 zustand 会因每次新建空数组而反复重渲染 */
 const EMPTY_MESSAGES: ImMessage[] = []
 
+/**
+ * Chromium 异步剪贴板只接受 image/png；JPEG 等格式必须先转码，
+ * 否则 write 抛 NotSupportedError，复制会静默降级成文件名文本。
+ */
+async function toPngBlob(blob: Blob): Promise<Blob> {
+  const bitmap = await createImageBitmap(blob)
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = bitmap.width
+    canvas.height = bitmap.height
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('canvas 2d unavailable')
+    context.drawImage(bitmap, 0, 0)
+    const png = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
+    if (!png) throw new Error('png encode failed')
+    return png
+  } finally {
+    bitmap.close?.()
+  }
+}
+
 export function ImChatPanel({ conversation, pendingPeer, narrow, onBack }: Props) {
   const { t } = useTranslation()
   const lightTheme = useThemeStore(s => s.themeMode === 'light')
@@ -183,17 +204,16 @@ export function ImChatPanel({ conversation, pendingPeer, narrow, onBack }: Props
     })
   }, [imageGallery, setLightbox])
 
-  /** 复制单张图片消息时写入原图字节，粘贴到输入框才是图片本身而不是文件名文本 */
-  const copyImageMessage = async (message: ImMessage): Promise<boolean> => {
+  /** 返回 null = 不是图片消息（走文本复制）；true/false = 图片复制结果 */
+  const copyImageMessage = async (message: ImMessage): Promise<boolean | null> => {
     const attachment = message.attachment
-    if (message.kind !== 'image' || !attachment?.id || !attachment.mime.startsWith('image/')) return false
+    if (message.kind !== 'image' || !attachment?.id || !attachment.mime.startsWith('image/')) return null
     if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) return false
     try {
-      const mime = attachment.mime.startsWith('image/') ? attachment.mime : 'image/png'
       // 立即调用 clipboard.write（在用户手势有效期内），字节异步填入；避免慢图下载后失去剪贴板权限
       const blobPromise = imApi.attachmentBlob(attachment.id, false).then(blob =>
-        blob.type.startsWith('image/') ? blob : new Blob([blob], { type: mime }))
-      await navigator.clipboard.write([new ClipboardItem({ [mime]: blobPromise })])
+        blob.type === 'image/png' ? blob : toPngBlob(blob))
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blobPromise })])
       return true
     } catch {
       return false
@@ -225,9 +245,14 @@ export function ImChatPanel({ conversation, pendingPeer, narrow, onBack }: Props
   /** 复制消息正文：不带发送人和时间；多选时按时间顺序拼接 */
   const copyMessages = async (items: ImMessage[]) => {
     if (!items.length) return
-    if (items.length === 1 && await copyImageMessage(items[0])) {
-      useToastStore.getState().show(t('im.message.copied', '已复制到剪贴板'))
-      return
+    if (items.length === 1) {
+      const imageResult = await copyImageMessage(items[0])
+      if (imageResult !== null) {
+        useToastStore.getState().show(imageResult
+          ? t('im.message.copied', '已复制到剪贴板')
+          : t('im.message.copyImageFailed', '图片复制失败，请下载图片后使用'))
+        return
+      }
     }
     const text = items.map(message => {
       const attachment = message.attachment

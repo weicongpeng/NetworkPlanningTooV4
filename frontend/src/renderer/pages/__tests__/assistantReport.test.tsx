@@ -8,7 +8,10 @@ vi.mock('react-i18next', () => ({
 vi.mock('../assistant/Charts', () => ({ ChartRenderer: () => null }))
 vi.mock('../assistant/MiniMap', () => ({ MiniMap: () => null }))
 vi.mock('../assistant/ReportExport', () => ({
-  exportReportMarkdown: vi.fn(), exportReportExcel: vi.fn(),
+  captureReportSnapshots: vi.fn(async () => ({ chartUrls: [] })),
+  comparisonSymbol: (value: number, threshold: number, fallback = '') =>
+    value < threshold ? '<' : value > threshold ? '>' : fallback,
+  exportReportWord: vi.fn(), exportReportPdf: vi.fn(),
 }))
 
 import { ReportCard } from '../assistant/ReportCard'
@@ -54,5 +57,42 @@ describe('ReportCard', () => {
     expect(screen.getAllByText(/DU小区退服/).length).toBeGreaterThan(0)
     expect(screen.getByText(/命中 1 项异常/)).toBeTruthy()
     expect(screen.getAllByText(/K1/).length).toBeGreaterThan(0)
+  })
+
+  it('renders rule findings as a table and highlights hit titles', () => {
+    const { container } = render(<ReportCard report={report} />)
+    expect(container.querySelector('table')).toBeTruthy()
+    expect(screen.getByText('assistant.reportFindingScene')).toBeTruthy()
+    expect(screen.getByText('LTE 掉话率偏高').className).toContain('text-destructive')
+  })
+
+  it('splits conclusion into paragraphs and lists suggestions', () => {
+    const segmented: DiagnosisReport = {
+      ...report,
+      narrative: {
+        conclusion: '第一段结论。第二段结论！第三段结论？',
+        suggestions: [{ text: '核查告警', evidence: ['F1'] }, { text: '复核阈值', evidence: [] }],
+      },
+    }
+    const { container } = render(<ReportCard report={segmented} />)
+    const section = Array.from(container.querySelectorAll('details')).find(d =>
+      d.querySelector('summary')?.textContent?.includes('assistant.reportConclusion'))
+    expect(section).toBeTruthy()
+    expect(section!.querySelectorAll('p')).toHaveLength(3)
+    expect(section!.querySelectorAll('ol > li')).toHaveLength(2)
+  })
+
+  it('导出内容包含报告表格与结论段落', async () => {
+    const actual = await vi.importActual<typeof import('../assistant/ReportExport')>(
+      '../assistant/ReportExport')
+    const content = actual.buildExportContent(report)
+    expect(content.tables.map(t => t.title)).toEqual(expect.arrayContaining([
+      '基础工参', '关键性能指标', '规划参数核查', '规则命中', '证据',
+    ]))
+    expect(actual.comparisonSymbol(-117.432, -105, '>')).toBe('<')
+    const kpiTable = content.tables.find(t => t.title === '关键性能指标')!
+    expect(kpiTable.headers).not.toContain('单位')
+    expect(kpiTable.rows[0][1]).toBe('5.00%')
+    expect(content.paragraphs).toContain('命中 1 项异常')
   })
 })

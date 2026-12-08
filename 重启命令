@@ -1,5 +1,10 @@
-日常最常用的就是 systemctl restart npt-backend（改后端代码）和 npm run build:vite && systemctl restart npt-backend（改前端代码）。sudo systemctl reboot  重启linux
-手机apk构建命令
+#构建前端+重启后端
+npm run build:vite && systemctl restart npt-backend
+
+#重启linux
+sudo systemctl reboot  重启linux
+
+#手机apk构建命令
 cd /home/pwc/NetworkPlanningTooV3/mobile-app
 sg docker -c 'docker run --rm --network host --user 1000:1000 \
   -e HOME=/home/pwc -e GRADLE_USER_HOME=/home/pwc/.gradle -e EXPO_NO_TELEMETRY=1 \
@@ -10,7 +15,7 @@ sg docker -c 'docker run --rm --network host --user 1000:1000 \
   -w /app npt-expo-build:local \
   bash -c "cd android && ./gradlew assembleRelease --no-daemon -Dorg.gradle.jvmargs=-Xmx4096m"'
   
-expo-build开发调试apk
+#expo-build开发调试apk
 cd /home/pwc/NetworkPlanningTooV3/mobile-app
 sg docker -c 'docker run --rm --network host --user 1000:1000 \
   -e HOME=/home/pwc -e GRADLE_USER_HOME=/home/pwc/.gradle -e EXPO_NO_TELEMETRY=1 \
