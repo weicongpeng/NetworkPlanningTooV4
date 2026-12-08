@@ -387,7 +387,6 @@ function ImMessageItemBase({
   const showMentionChips = Boolean(message.mention_all || message.mentioned_me)
   const chipClass = isMine ? 'bg-white/20 text-white' : 'bg-primary/15 text-primary'
   const attachment = message.attachment
-  const isReport = message.kind === 'diagnosis_report'
 
   return (
     <div
@@ -415,14 +414,14 @@ function ImMessageItemBase({
         rounded="full"
         className="mt-0.5"
       />
-      <div className={`flex min-w-0 flex-col ${isReport ? 'w-full max-w-full' : 'max-w-[76%]'}
+      <div className={`flex min-w-0 flex-col max-w-[76%]
         ${isMine ? 'items-end' : 'items-start'}`}>
         <div className="mb-1 flex items-center gap-2 text-[11px] text-muted-foreground">
           <span>{message.sender_name || selfName || t('im.message.me', '我')}</span>
           <span>{formatClock(message.created_at)}</span>
         </div>
-        <div className={`relative max-w-full min-w-0 ${isReport ? 'w-full' : 'rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed shadow-sm'}
-          ${isReport ? '' : isMine
+        <div className={`relative max-w-full min-w-0 rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed shadow-sm
+          ${isMine
             ? 'rounded-tr-md bg-primary text-primary-foreground'
             : 'rounded-tl-md border border-border/70 bg-card text-card-foreground'}
           ${message.mentioned_me ? 'ring-1 ring-primary/60' : ''}`}>

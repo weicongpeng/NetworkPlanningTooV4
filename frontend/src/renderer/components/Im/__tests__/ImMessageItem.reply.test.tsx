@@ -64,6 +64,24 @@ describe('ImMessageItem 引用附件', () => {
   })
 })
 
+describe('ImMessageItem 诊断报告气泡', () => {
+  it('报告消息保留普通气泡外壳，不在消息流里内联整份报告', () => {
+    const reportMessage: ImMessage = {
+      id: 10, conversation_id: 7, sender_id: 2, sender_name: '对方',
+      kind: 'diagnosis_report',
+      content_text: JSON.stringify({ report_id: 7, cell_name: 'A1' }),
+      attachment: null, client_msg_id: null, created_at: '2026-11-17T08:39:00Z',
+      reply_to: null,
+    }
+    const { container } = render(
+      <ImMessageItem message={reportMessage} isMine={false} onPreview={mocks.preview} />,
+    )
+
+    expect(container.querySelector('[data-im-message-id="10"] .rounded-2xl')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /A1/ })).toBeTruthy()
+  })
+})
+
 describe('ImMessageItem 正文网址', () => {
   afterEach(() => { vi.restoreAllMocks() })
 
