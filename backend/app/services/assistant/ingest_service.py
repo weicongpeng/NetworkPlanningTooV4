@@ -9,8 +9,12 @@
 """
 import io
 import json
+import logging
 import math
+import queue
 import shutil
+import threading
+import time
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -18,7 +22,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple
 
 import pandas as pd
-from sqlalchemy import delete, or_
+from sqlalchemy import delete, or_, select
 
 from app.core.config import settings
 from app.core.database import SessionLocal
@@ -28,6 +32,15 @@ from .semantic import metric_registry, profile
 
 # 时间窗替换/告警去重时 IN 子句的批大小（SQLite 变量上限 999，留余量）
 _IN_BATCH = 400
+
+logger = logging.getLogger(__name__)
+
+# 已删数据集的遗留行清理：单文件可达数百万行，一次性 DELETE 会把请求拖到
+# 超时并长时间占库，改为常驻线程按小批删除 + 限速。
+_ROW_CLEANUP_BATCH = 20000
+_ROW_CLEANUP_QUEUE: "queue.Queue[str]" = queue.Queue()
+_ROW_CLEANUP_STARTED = False
+_ROW_CLEANUP_GUARD = threading.Lock()
 
 PARAM_TYPE = "station_params"
 METRIC_TYPE = "station_metrics"
@@ -525,8 +538,50 @@ def list_datasets(user=None) -> List[Dict[str, Any]]:
         return [_wb_summary(wb) for wb in q.order_by(Workbook.created_at.desc()).all()]
 
 
+def _ensure_row_cleanup_worker() -> None:
+    global _ROW_CLEANUP_STARTED
+    with _ROW_CLEANUP_GUARD:
+        if _ROW_CLEANUP_STARTED:
+            return
+        _ROW_CLEANUP_STARTED = True
+
+    def _run() -> None:
+        while True:
+            workbook_id = _ROW_CLEANUP_QUEUE.get()
+            try:
+                with SessionLocal() as db:
+                    for model in (StationParamRow, StationMetricRow, StationAlarmRow):
+                        while True:
+                            ids = db.execute(
+                                select(model.id).where(model.workbook_id == workbook_id)
+                                .limit(_ROW_CLEANUP_BATCH)
+                            ).scalars().all()
+                            if not ids:
+                                break
+                            db.execute(delete(model).where(model.id.in_(ids)))
+                            db.commit()
+                            # 让出 GIL 并给其它请求留出数据库写窗口
+                            time.sleep(0.02)
+                logger.info("dataset row cleanup done: %s", workbook_id)
+            except Exception:  # noqa: BLE001
+                logger.exception("dataset row cleanup failed: %s", workbook_id)
+            finally:
+                _ROW_CLEANUP_QUEUE.task_done()
+
+    threading.Thread(target=_run, daemon=True, name="ds-row-cleanup").start()
+
+
+def _schedule_row_cleanup(workbook_id: str) -> None:
+    _ensure_row_cleanup_worker()
+    _ROW_CLEANUP_QUEUE.put(workbook_id)
+
+
 def delete_dataset(workbook_id: str, user=None, *, notify_sync: bool = True) -> bool:
-    """删除助手数据集：行数据 + Workbook 元数据 + 原始文件（按数据组隔离）。"""
+    """删除助手数据集：先把元数据删掉让列表立即消失，行数据后台分批清理。
+
+    单个指标文件可达数百万行，同步 DELETE 会把请求拖到超时并长时间占住数据库，
+    因此行数据交给常驻清理线程按小事务删除（按数据组隔离仍然生效）。
+    """
     from app.services.data_group import group_sql_filter
 
     with SessionLocal() as db:
@@ -538,15 +593,17 @@ def delete_dataset(workbook_id: str, user=None, *, notify_sync: bool = True) -> 
         if not wb or wb.file_type not in DATASET_TYPES:
             return False
         city, operator = wb.city, wb.operator
-        db.execute(delete(StationParamRow).where(StationParamRow.workbook_id == workbook_id))
-        db.execute(delete(StationMetricRow).where(StationMetricRow.workbook_id == workbook_id))
-        db.execute(delete(StationAlarmRow).where(StationAlarmRow.workbook_id == workbook_id))
-        if wb.original_path:
-            p = Path(wb.original_path)
-            if p.exists():
-                p.unlink()
+        original_path = wb.original_path
         db.delete(wb)
         db.commit()
+
+    if original_path:
+        p = Path(original_path)
+        if p.exists():
+            try:
+                p.unlink()
+            except OSError:
+                logger.warning("dataset file remove failed: %s", original_path)
 
     if notify_sync:
         from app.services.data_service import data_service
@@ -554,4 +611,6 @@ def delete_dataset(workbook_id: str, user=None, *, notify_sync: bool = True) -> 
         data_service.index.pop(workbook_id, None)
         data_service._save_index()
         data_service._bump_revision(workbook_id, deleted=True, group=(city, operator))
+
+    _schedule_row_cleanup(workbook_id)
     return True
