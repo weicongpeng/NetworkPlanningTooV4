@@ -29,6 +29,7 @@ interface Target {
 export function ImContactRemarkMenu({ state, onClose }: Props) {
   const { t } = useTranslation()
   const menuRef = useRef<HTMLDivElement>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
   const [target, setTarget] = useState<Target | null>(null)
   const [editing, setEditing] = useState(false)
   const [value, setValue] = useState('')
@@ -53,7 +54,9 @@ export function ImContactRemarkMenu({ state, onClose }: Props) {
   useEffect(() => {
     if (!state) return
     const onMouseDown = (event: MouseEvent) => {
-      if (!menuRef.current?.contains(event.target as Node)) closeMenu()
+      const target = event.target as Node
+      if (menuRef.current?.contains(target) || dialogRef.current?.contains(target)) return
+      closeMenu()
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
@@ -130,10 +133,9 @@ export function ImContactRemarkMenu({ state, onClose }: Props) {
       )}
 
       {editing && target && (
-        <div className="fixed inset-0 z-[10060] flex items-center justify-center bg-black/45 p-4"
-             onMouseDown={closeMenu}>
-          <div className="w-[320px] rounded-2xl border border-border bg-card p-4 shadow-2xl"
-               onMouseDown={event => event.stopPropagation()}
+        <div className="fixed inset-0 z-[10060] flex items-center justify-center bg-black/45 p-4">
+          <div ref={dialogRef}
+               className="w-[320px] rounded-2xl border border-border bg-card p-4 shadow-2xl"
                onContextMenu={event => event.preventDefault()}>
             <h3 className="mb-3 text-sm font-semibold">
               {t('im.contactMenu.title', { defaultValue: '备注 · {{name}}', name: target.user.username })}

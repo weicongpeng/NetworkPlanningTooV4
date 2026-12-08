@@ -76,6 +76,33 @@ describe('ImContactRemarkMenu', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  it('编辑弹窗内点输入框和保存按钮不会被误判为外部点击', async () => {
+    const onClose = vi.fn()
+    render(<ImContactRemarkMenu state={{ user, x: 40, y: 60 }} onClose={onClose} />)
+    fireEvent.click(screen.getByText('设置备注名称'))
+    const input = screen.getByPlaceholderText('输入备注名称，清空即删除备注') as HTMLInputElement
+
+    fireEvent.mouseDown(input)
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.change(input, { target: { value: '老王' } })
+
+    const saveButton = screen.getByText('保存')
+    fireEvent.mouseDown(saveButton)
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.click(saveButton)
+
+    await waitFor(() => expect(mocks.setContactRemark).toHaveBeenCalledWith(9, '老王'))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('编辑中点弹窗外部仍关闭', () => {
+    const onClose = vi.fn()
+    render(<ImContactRemarkMenu state={{ user, x: 40, y: 60 }} onClose={onClose} />)
+    fireEvent.click(screen.getByText('设置备注名称'))
+    fireEvent.mouseDown(document.body)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('保存失败时提示且不关闭弹窗', async () => {
     mocks.setContactRemark.mockResolvedValueOnce(false)
     const onClose = vi.fn()
