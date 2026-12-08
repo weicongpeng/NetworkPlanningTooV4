@@ -123,7 +123,7 @@ function EChartFigure({ chart }: { chart: AssistantChart }) {
   )
 }
 
-function buildOption(chart: AssistantChart, colors: ReturnType<typeof readChartColors>): any {
+export function buildOption(chart: AssistantChart, colors: ReturnType<typeof readChartColors>): any {
   const base = {
     color: COLORS,
     backgroundColor: 'transparent',
@@ -170,7 +170,7 @@ function buildOption(chart: AssistantChart, colors: ReturnType<typeof readChartC
     ...base,
     grid: { left: 56, right: 20, top: 24, bottom: (chart.series?.length || 0) > 1 ? 56 : 40 },
     legend: (chart.series?.length || 0) > 1
-      ? { bottom: 0, textStyle: { fontSize: 10, color: colors.text }, itemWidth: 14, itemHeight: 8 }
+      ? { type: 'scroll', bottom: 0, textStyle: { fontSize: 10, color: colors.text }, itemWidth: 14, itemHeight: 8 }
       : undefined,
     xAxis: {
       type: 'category', data: chart.x?.categories || [],
