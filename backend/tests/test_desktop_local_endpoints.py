@@ -740,3 +740,38 @@ def test_mirrored_user_keeps_server_im_identity_and_avatar(tmp_path, monkeypatch
         assert endpoint_module.auth_service.user_payload(row2)["avatar"].endswith("BBBB")
     finally:
         db.close()
+
+
+def test_heartbeat_syncs_user_group(tmp_path, monkeypatch):
+    """网页端改组后桌面心跳必须同步；否则本机指标行会被组过滤全部隐藏。"""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.api.v1.endpoints import desktop_local as endpoint_module
+    from app.core import database as db_module
+    from app.core.database import Base
+    from app.models.database import User
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, autoflush=False)
+    monkeypatch.setattr(db_module, "SessionLocal", Session, raising=False)
+
+    db = Session()
+    try:
+        incoming = {
+            "id": 27, "username": "alice", "is_admin": False,
+            "city": "河源", "operator": "移动", "can_assistant": True,
+        }
+        endpoint_module._mirror_local_user(db, incoming, "shared", "pwd123")
+        row = db.query(User).filter(User.username == "alice").one()
+        assert (row.city, row.operator) == ("河源", "移动")
+
+        incoming.update({"city": "惠州", "operator": "电信"})
+        payload = endpoint_module._sync_permissions_from_remote(incoming)
+        db.expire_all()
+        row = db.query(User).filter(User.username == "alice").one()
+        assert (row.city, row.operator) == ("惠州", "电信")
+        assert (payload["city"], payload["operator"]) == ("惠州", "电信")
+    finally:
+        db.close()

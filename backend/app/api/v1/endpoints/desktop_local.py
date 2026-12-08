@@ -404,11 +404,12 @@ def _mirror_local_user(db: Session, incoming: dict, mode: str, password: Optiona
 
 
 def _sync_permissions_from_remote(incoming: Optional[dict]) -> Optional[dict]:
-    """把服务器上的最新权限位与授权到期日同步到本机镜像账号，返回同步后的账号载荷。
+    """把服务器上的最新权限位、数据组与授权到期日同步到本机镜像账号。
 
-    管理员在网页端「用户管理 → 编辑」改动权限位/到期日后，运行中的桌面端在下一次
-    心跳（session-check）就会拿到新值，无需重新登录：到期日变化会让前端门禁
-    （licenseStore）当场判定"已过期"并拦下界面；断网时拿不到新值，沿用本机上次同步的结果。
+    管理员在网页端「用户管理 → 编辑」改动权限位/数据组/到期日后，运行中的桌面端
+    在下一次心跳（session-check）就会拿到新值，无需重新登录。数据组必须同步：
+    诊断与数据集同步都按 (city, operator) 过滤，旧组会让本机指标行对当前用户不可见。
+    断网时拿不到新值，沿用本机上次同步的结果。
     """
     if not incoming or not incoming.get("username"):
         return None
@@ -422,6 +423,13 @@ def _sync_permissions_from_remote(incoming: Optional[dict]) -> Optional[dict]:
             return None
         row.is_admin = bool(incoming.get("is_admin"))
         row.nickname = incoming.get("nickname")
+        # 服务器改组后必须同步：同步服务与诊断都按组过滤，本机旧组会导致
+        # 已同步的指标行被 catalog.available_metric_ids() 全部过滤掉。
+        # 用 key 存在性判断，兼容旧版服务器心跳载荷不带组字段的情况。
+        if "city" in incoming:
+            row.city = incoming.get("city")
+        if "operator" in incoming:
+            row.operator = incoming.get("operator")
         if "avatar" in incoming:
             row.avatar = incoming.get("avatar")
         server_id = incoming.get("id")

@@ -51,6 +51,25 @@ def test_metric_columns_get_metric_id(ingested):
     assert "call_drop_rate" in ids
 
 
+def test_reingest_same_window_keeps_other_workbook_rows(ingested):
+    """同组两份指标文件含相同小区/时间窗时，重传其中一份不能删掉另一份。"""
+    from app.models.database import StationMetricRow
+    from app.services.assistant import ingest_service
+
+    path = ingested["tmp"] / "metrics2.csv"
+    path.write_text(CSV, encoding="utf-8")
+    ingest_service.ingest_file(str(path), "metrics2.csv", 1, "河源", "移动")
+
+    session = ingested["session"]
+    db = session()
+    try:
+        rows = db.query(StationMetricRow).filter(
+            StationMetricRow.city == "河源", StationMetricRow.operator == "移动").all()
+        assert len(rows) == 18  # 两份工作簿各 9 行，互不覆盖
+    finally:
+        db.close()
+
+
 def test_workbook_metadata_records_metric_ids_and_profile(ingested):
     meta = ingested["summary"]
     assert meta["fileType"] == "station_metrics"

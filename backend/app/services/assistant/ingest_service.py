@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple
 
 import pandas as pd
-from sqlalchemy import delete
+from sqlalchemy import delete, or_
 
 from app.core.config import settings
 from app.core.database import SessionLocal
@@ -308,11 +308,13 @@ def _cell_network_map(city: Optional[str], operator: Optional[str]) -> Dict[str,
 
 def _replace_metric_window(city: Optional[str], operator: Optional[str],
                            granularity: str, cells: List[str],
-                           tmin: datetime, tmax: datetime) -> int:
-    """时间窗增量去重：删除同组、同粒度、同小区集合、时间落在新文件窗口内的旧指标。
+                           tmin: datetime, tmax: datetime,
+                           workbook_id: str, source_name: str) -> int:
+    """时间窗增量去重：只替换同一数据集或同名文件内同组同窗口的旧指标。
 
-    网管周文件按固定时间窗导出：重传同一窗口即幂等替换，追加新窗口只插不删，
-    避免每次更新都全量重传且产生重复行。返回删除行数。
+    网管周文件按固定时间窗导出：重传同名文件即幂等替换，追加新窗口只插不删。
+    不能无差别按小区+时间窗删除：同组多份不同名指标文件常有相同小区与时间窗，
+    桌面端逐包 pull 时会把其它文件已入库的指标清空。返回删除行数。
     """
     if not cells:
         return 0
@@ -320,6 +322,9 @@ def _replace_metric_window(city: Optional[str], operator: Optional[str],
     with SessionLocal() as db:
         for start in range(0, len(cells), _IN_BATCH):
             q = db.query(StationMetricRow).filter(
+                or_(StationMetricRow.workbook_id == workbook_id,
+                    StationMetricRow.workbook_id.in_(
+                        db.query(Workbook.id).filter(Workbook.name == source_name))),
                 StationMetricRow.granularity == granularity,
                 StationMetricRow.cell_name.in_(cells[start:start + _IN_BATCH]),
                 StationMetricRow.metric_time >= tmin,
@@ -451,7 +456,8 @@ def _ingest_metrics(df: pd.DataFrame, col: Dict[str, Optional[str]],
     if window_cells and len(window_times):
         replaced = _replace_metric_window(
             city, operator, granularity, window_cells,
-            window_times.min().to_pydatetime(), window_times.max().to_pydatetime())
+            window_times.min().to_pydatetime(), window_times.max().to_pydatetime(),
+            wb_id, fname)
 
     rows: List[Dict[str, Any]] = []
     count = 0

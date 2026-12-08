@@ -141,6 +141,17 @@ def test_package_install_rebuilds_metric_rows(station_env, monkeypatch):
             StationMetricRow.workbook_id == data_id).all()
         assert len(rows) == 4  # 2 小区 × 2 指标
         assert {(r.city, r.operator, r.user_id) for r in rows} == {("深圳", "联通", 2)}
+        assert all(r.metric_id for r in rows)
+
+        # 同步后接收方诊断必须能解析出口径，不能只看到索引条目
+        from app.services.assistant import catalog
+
+        peer = type("PeerUser", (), {
+            "id": 2, "city": "深圳", "operator": "联通", "is_admin": False,
+        })()
+        ids = catalog.available_metric_ids(peer)
+        assert "rrc_conn_setup_success" in ids
+        assert "call_drop_rate" in ids
     finally:
         db.close()
 
