@@ -283,7 +283,69 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
     if notify_sync:
         _register_sync_entry(wb_id, wb_type, original_name, meta, saved,
                              summary.get("size"), user_id, city, operator, created)
+        _prune_old_datasets(wb_id, wb_type)
     return summary
+
+
+def _network_set(workbook_id: str) -> frozenset:
+    """数据集的制式集合（用于判断两个指标文件是否同类）。"""
+    with SessionLocal() as db:
+        rows = db.query(StationMetricRow.network_type).filter(
+            StationMetricRow.workbook_id == workbook_id).distinct().all()
+    return frozenset(r[0] for r in rows if r[0])
+
+
+def _dataset_granularity(workbook_id: str) -> Optional[str]:
+    with SessionLocal() as db:
+        wb = db.query(Workbook).filter(Workbook.id == workbook_id).first()
+        if wb is None:
+            return None
+        return (json.loads(wb.metadata_json or "{}")).get("granularity")
+
+
+def _prune_old_datasets(workbook_id: str, file_type: str) -> None:
+    """导入后自动清理同类旧数据集：同组 + 同粒度 + 同制式，只保留最新 N 份。
+
+    仅对基站指标生效（膨胀主因，且粒度/制式能可靠区分）；参数与告警没有稳定
+    的区分维度，自动删除风险太高，仍由用户手动删。
+    """
+    if file_type != METRIC_TYPE:
+        return
+    keep = int(getattr(settings, "NPT_DATASET_KEEP_LATEST", 2) or 0)
+    if keep <= 0:
+        return
+    with SessionLocal() as db:
+        cur = db.query(Workbook).filter(Workbook.id == workbook_id).first()
+        if cur is None:
+            return
+        city, operator = cur.city, cur.operator
+    gran = _dataset_granularity(workbook_id)
+    new_networks = _network_set(workbook_id)
+    with SessionLocal() as db:
+        q = db.query(Workbook).filter(
+            Workbook.file_type == file_type,
+            Workbook.deleted_at.is_(None),
+            Workbook.id != workbook_id,
+        )
+        if city is not None:
+            q = q.filter(Workbook.city == city)
+        if operator is not None:
+            q = q.filter(Workbook.operator == operator)
+        olds = q.order_by(Workbook.created_at.desc()).all()
+    kept = 1  # 本次导入的算第一份
+    for old in olds:
+        if _dataset_granularity(old.id) != gran:
+            continue
+        if _network_set(old.id) != new_networks:
+            continue
+        if kept < keep:
+            kept += 1
+            continue
+        try:
+            if delete_dataset(old.id, notify_sync=True):
+                logger.info("自动清理同类旧指标数据集: %s (%s)", old.id, old.name)
+        except Exception:  # noqa: BLE001
+            logger.warning("自动清理旧数据集失败: %s", old.id, exc_info=True)
 
 
 def restore_dataset(workbook_id: str, source_path: Path, entry: Dict[str, Any],

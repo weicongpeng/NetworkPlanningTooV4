@@ -221,6 +221,10 @@ class Settings(BaseSettings):
     NPT_LLM_MODEL: str = ""          # 如 deepseek-chat / qwen-plus
     NPT_LLM_TIMEOUT: int = 60        # 单次对话超时（秒）
 
+    # 同类数据集保留份数（同 file_type + 粒度 + 制式）：导入新文件后自动软删更旧的。
+    # 0 = 关闭自动清理，全部保留。
+    NPT_DATASET_KEEP_LATEST: int = 2
+
     # 地市预设清单（逗号分隔）：注册/用户管理"地市"下拉的数据源。
     # 生产必须在 .env 中配置（如 NPT_CITY_PRESETS=郑州,洛阳,开封）；
     # 桌面版（NPT_DESKTOP=1）无 .env 时使用默认清单（见 _city_presets_default）。

@@ -645,7 +645,8 @@ class StationMetricRow(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     workbook_id = Column(String(36), ForeignKey("workbooks.id"), nullable=False, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    # user_id 单列索引被 idx_metric_rows_query(user_id, ...) 前缀覆盖，不再单独建
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=False)
     # 数据所属组（地市+运营商）归属快照；NULL=存量数据，仅管理员可见
     city = Column(String(100), nullable=True)
     operator = Column(String(50), nullable=True)

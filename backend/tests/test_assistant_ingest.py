@@ -215,3 +215,36 @@ def test_dataset_rows_db_mirrors_main_table_and_removed_on_delete(ingested):
 
     assert ingest_service.delete_dataset(data_id, FakeUser()) is True
     assert not dataset_rows.has_rows_db(data_id)
+
+
+def test_prune_keeps_latest_metric_dataset(assistant_db, monkeypatch):
+    """同类指标文件只保留最新 N 份：导入第二份后第一份自动软删。"""
+    from app.core.config import settings
+    from app.models.database import User, Workbook
+    from app.services.assistant import ingest_service
+
+    monkeypatch.setattr(settings, "NPT_DATASET_KEEP_LATEST", 1)
+
+    session = assistant_db["session"]
+    db = session()
+    db.add(User(id=1, username="tester", password_hash="x", city="河源",
+                operator="移动", can_assistant=True))
+    db.commit()
+    db.close()
+
+    tmp = assistant_db["tmp"]
+    first = tmp / "first.csv"
+    first.write_text(CSV, encoding="utf-8")
+    second = tmp / "second.csv"
+    second.write_text(CSV, encoding="utf-8")
+    ingest_service.ingest_file(str(first), "first.csv", 1, "河源", "移动")
+    latest = ingest_service.ingest_file(str(second), "second.csv", 1, "河源", "移动")
+
+    db = session()
+    try:
+        alive = db.query(Workbook).filter(
+            Workbook.file_type == "station_metrics",
+            Workbook.deleted_at.is_(None)).all()
+    finally:
+        db.close()
+    assert [wb.id for wb in alive] == [latest["id"]]
