@@ -185,6 +185,40 @@ def _run_desktop_deferred_startup() -> None:
     logger.info("✅ 桌面端延后维护完成")
 
 
+def _start_stall_watchdog(loop) -> None:
+    """事件循环连续无响应时 dump 所有线程栈，定位同步阻塞或死锁。
+
+    后端曾出现「网页端过一会卡死、进程自己持着 SQLite 写锁」但无法 attach 抓栈，
+    这里用进程内看门狗代替 py-spy：卡住 15 秒以上就把每个线程的 Python 调用栈
+    打到日志，便于定位是哪个同步函数卡住了事件循环。
+    """
+    import asyncio
+    import threading
+    import traceback
+
+    async def _noop() -> None:
+        return None
+
+    def _run() -> None:
+        while True:
+            time.sleep(5)
+            started = time.monotonic()
+            try:
+                asyncio.run_coroutine_threadsafe(_noop(), loop).result(timeout=15)
+            except Exception:  # noqa: BLE001
+                elapsed = time.monotonic() - started
+                frames = sys._current_frames()
+                logger.error("事件循环无响应 %.1fs，线程栈 dump（共 %d 线程）",
+                             elapsed, len(frames))
+                for tid, frame in frames.items():
+                    logger.error("----- 线程 %s -----\n%s", tid,
+                                 "".join(traceback.format_stack(frame)))
+                # 卡死期间不要每 5 秒刷一次，留出时间抓下一轮
+                time.sleep(60)
+
+    threading.Thread(target=_run, daemon=True, name="stall-watchdog").start()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期管理"""
@@ -416,6 +450,12 @@ async def lifespan(app: FastAPI):
         logger.warning(f"⚠️ 启动 IM 自动清理失败: {e}")
 
     logger.info("应用启动完成")
+    try:
+        import asyncio as _asyncio
+
+        _start_stall_watchdog(_asyncio.get_running_loop())
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"⚠️ 启动卡死看门狗失败: {e}")
     yield
 
     # 关闭时执行
