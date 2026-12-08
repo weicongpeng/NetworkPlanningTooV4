@@ -306,9 +306,10 @@ def test_contacts_only_expose_identity_projection(db):
     contacts = im_service.list_contacts(db, ids["alice"])
     assert {u["username"] for u in contacts["users"]} == {"alice", "bob", "carol"}
     for user in contacts["users"]:
-        # avatar / nickname 也是身份投影的一部分（用户自定义展示信息，不含任何权限/业务数据）
+        # avatar / nickname / remark 也是身份投影的一部分（展示信息，不含权限/业务数据）
         assert set(user.keys()) == {
-            "id", "username", "nickname", "is_online", "city", "operator", "avatar",
+            "id", "username", "nickname", "remark", "is_online", "city", "operator",
+            "avatar",
         }
     assert any(g["is_auto"] for g in contacts["groups"])
 
@@ -659,8 +660,61 @@ def test_nickname_is_im_display_name_only(db):
     assert exc.value.detail == "IM_INVALID_NICKNAME"
 
 
+def test_user_remark_is_private_and_falls_back_to_username(db):
+    """备注只对设置者生效；删除后回落对方昵称，昵称也为空则回落注册用户名。"""
+    ids = _users(db)
+    im_service.update_nickname(db, ids["alice"], "昵称A")
+    assert im_service.set_user_remark(
+        db, ids["bob"], ids["alice"], "  老王  ")["remark"] == "老王"
+
+    bob_contact = next(u for u in im_service.list_contacts(db, ids["bob"])["users"]
+                       if u["id"] == ids["alice"])
+    carol_contact = next(u for u in im_service.list_contacts(db, ids["carol"])["users"]
+                         if u["id"] == ids["alice"])
+    assert bob_contact["remark"] == "老王"
+    assert carol_contact["remark"] is None
+
+    cid = im_service.create_direct(db, ids["alice"], ids["bob"])["conversation"]["id"]
+    sent = im_service.send_message(db, cid, ids["alice"], "text", "在吗")
+    # 发送者看自己仍是昵称；备注只作用于查看者 bob
+    assert sent["message"]["sender_name"] == "昵称A"
+    bob_items = im_service.list_messages(db, cid, ids["bob"])["items"]
+    assert any(m["sender_name"] == "老王" for m in bob_items)
+    conv = next(c for c in im_service.list_conversations(db, ids["bob"])["items"]
+                if c["id"] == cid)
+    assert conv["other_user"]["remark"] == "老王"
+    # 对方视角仍是自己的昵称，私人备注不串到别的账号
+    own = im_service._load_sender_names(db, {ids["alice"]}, viewer_id=ids["alice"])
+    assert own[ids["alice"]] == "昵称A"
+
+    assert im_service.set_user_remark(db, ids["bob"], ids["alice"], "")["remark"] is None
+    assert im_service._load_sender_names(
+        db, {ids["alice"]}, viewer_id=ids["bob"])[ids["alice"]] == "昵称A"
+    im_service.update_nickname(db, ids["alice"], "")
+    assert im_service._load_sender_names(
+        db, {ids["alice"]}, viewer_id=ids["bob"])[ids["alice"]] == "alice"
+
+
+def test_remark_appears_in_group_members_and_rejects_invalid_targets(db):
+    ids = _users(db)
+    im_service.set_user_remark(db, ids["alice"], ids["bob"], "老张")
+    group = im_service.create_custom_group(db, ids["alice"], "项目群", [ids["bob"]])
+    members = im_service.list_members(db, group["id"], ids["alice"])
+    assert next(m for m in members if m["id"] == ids["bob"])["remark"] == "老张"
+    bob_view = im_service.list_members(db, group["id"], ids["bob"])
+    assert all(m.get("remark") is None for m in bob_view)
+
+    with pytest.raises(HTTPException) as exc:
+        im_service.set_user_remark(db, ids["alice"], ids["alice"], "自己")
+    assert exc.value.detail == "IM_INVALID_REMARK_TARGET"
+    with pytest.raises(HTTPException) as exc:
+        im_service.set_user_remark(db, ids["alice"], ids["bob"], "x" * 25)
+    assert exc.value.detail == "IM_INVALID_REMARK"
+
+
 def test_new_group_ops_are_whitelisted(db):
-    for op in ("leave_group", "dissolve_group", "update_group_avatar", "update_avatar"):
+    for op in ("leave_group", "dissolve_group", "update_group_avatar", "update_avatar",
+               "set_user_remark"):
         assert op in im_ops.OPS
 
 

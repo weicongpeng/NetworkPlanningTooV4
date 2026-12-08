@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
-  View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity, Modal, Alert, Image, ActivityIndicator,
+  View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity, TouchableWithoutFeedback,
+  Modal, Alert, Image, ActivityIndicator,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -19,6 +20,7 @@ export default function ContactsScreen({ embedded = false }: { embedded?: boolea
   const colors = useImColors();
   const darkMode = useMapStore((s) => s.darkMode);
   const contacts = useImStore((s) => s.contacts);
+  const myUserId = useImStore((s) => s.myUserId);
   const conversations = useImStore((s) => s.conversations);
   const error = useImStore((s) => s.error);
   const sessionExpired = useImStore((s) => s.sessionExpired);
@@ -26,11 +28,16 @@ export default function ContactsScreen({ embedded = false }: { embedded?: boolea
   const refreshConversations = useImStore((s) => s.refreshConversations);
   const openDirect = useImStore((s) => s.openDirect);
   const createGroup = useImStore((s) => s.createGroup);
+  const setContactRemark = useImStore((s) => s.setContactRemark);
   const [query, setQuery] = useState('');
   const [showCreate, setShowCreate] = useState(false);
   const [groupName, setGroupName] = useState('');
   const [selected, setSelected] = useState<number[]>([]);
   const [pendingUserId, setPendingUserId] = useState<number | null>(null);
+  const [remarkTarget, setRemarkTarget] = useState<ImUser | null>(null);
+  const [remarkEditing, setRemarkEditing] = useState(false);
+  const [remarkValue, setRemarkValue] = useState('');
+  const [savingRemark, setSavingRemark] = useState(false);
 
   useFocusEffect(useCallback(() => {
     void loadContacts();
@@ -88,6 +95,25 @@ export default function ContactsScreen({ embedded = false }: { embedded?: boolea
     setSelected((prev) => (prev.includes(id) ? prev.filter((v) => v !== id) : [...prev, id]));
   };
 
+  const saveRemark = async () => {
+    if (!remarkTarget) return;
+    const clean = remarkValue.trim();
+    setSavingRemark(true);
+    const ok = await setContactRemark(remarkTarget.id, clean || null);
+    setSavingRemark(false);
+    Alert.alert('提示', ok ? (clean ? '备注已保存' : '备注已删除，恢复原显示名') : '备注保存失败');
+    if (ok) { setRemarkTarget(null); setRemarkEditing(false); }
+  };
+
+  const removeRemark = async () => {
+    if (!remarkTarget) return;
+    setSavingRemark(true);
+    const ok = await setContactRemark(remarkTarget.id, null);
+    setSavingRemark(false);
+    Alert.alert('提示', ok ? '备注已删除，恢复原显示名' : '备注删除失败');
+    if (ok) setRemarkTarget(null);
+  };
+
   const renderUser = (user: ImUser) => {
     const avatar = avatarUri(user.avatar);
     return (
@@ -95,6 +121,11 @@ export default function ContactsScreen({ embedded = false }: { embedded?: boolea
         key={user.id}
         style={[styles.row, { backgroundColor: colors.card }]}
         onPress={() => void startChat(user.id, imDisplayName(user))}
+        onLongPress={() => {
+          if (user.id === myUserId) return;
+          setRemarkTarget(user);
+          setRemarkEditing(false);
+        }}
         activeOpacity={0.65}
       >
         {avatar ? <Image source={{ uri: avatar }} style={styles.avatar} /> : (
@@ -223,6 +254,64 @@ export default function ContactsScreen({ embedded = false }: { embedded?: boolea
           </View>
         </View>
       </Modal>
+
+      {/* 长按成员：备注操作面板 */}
+      <Modal visible={!!remarkTarget && !remarkEditing} transparent animationType="fade"
+             onRequestClose={() => setRemarkTarget(null)}>
+        <TouchableWithoutFeedback onPress={() => setRemarkTarget(null)}>
+          <View style={[styles.modalBg, { backgroundColor: colors.overlayBg }]}>
+            <TouchableWithoutFeedback>
+              <View style={[styles.actionSheet, { backgroundColor: colors.card }]}>
+                <Text style={[styles.actionTitle, { color: colors.textPrimary }]}>
+                  {remarkTarget ? imDisplayName(remarkTarget) : ''}
+                </Text>
+                <TouchableOpacity style={styles.actionItem} onPress={() => {
+                  setRemarkValue(remarkTarget?.remark || '');
+                  setRemarkEditing(true);
+                }}>
+                  <Text style={[styles.actionText, { color: colors.textPrimary }]}>设置备注名称</Text>
+                </TouchableOpacity>
+                {!!remarkTarget?.remark?.trim() && (
+                  <TouchableOpacity style={styles.actionItem} onPress={() => void removeRemark()}>
+                    <Text style={[styles.actionText, { color: colors.danger }]}>删除备注</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity style={styles.actionItem} onPress={() => setRemarkTarget(null)}>
+                  <Text style={[styles.actionText, { color: colors.textMuted }]}>取消</Text>
+                </TouchableOpacity>
+              </View>
+            </TouchableWithoutFeedback>
+          </View>
+        </TouchableWithoutFeedback>
+      </Modal>
+
+      {/* 备注输入弹窗；清空保存等同删除 */}
+      <Modal visible={remarkEditing} transparent animationType="slide"
+             onRequestClose={() => setRemarkEditing(false)}>
+        <View style={[styles.modalBg, { backgroundColor: colors.overlayBg }]}>
+          <View style={[styles.modal, { backgroundColor: colors.card }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>设置备注名称</Text>
+              <TouchableOpacity onPress={() => setRemarkEditing(false)}>
+                <Text style={[styles.modalClose, { color: colors.accent }]}>取消</Text>
+              </TouchableOpacity>
+            </View>
+            <TextInput
+              style={[styles.groupInput, { borderColor: colors.cardBorder, color: colors.textPrimary }]}
+              placeholder="输入备注名称，清空即删除备注"
+              placeholderTextColor={colors.textMuted}
+              value={remarkValue}
+              maxLength={24}
+              autoFocus
+              onChangeText={setRemarkValue}
+            />
+            <TouchableOpacity style={[styles.confirm, { backgroundColor: colors.accent }]}
+                              disabled={savingRemark} onPress={() => void saveRemark()}>
+              <Text style={styles.confirmText}>{savingRemark ? '保存中…' : '保存'}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </AuthGuard>
   );
 }
@@ -258,4 +347,8 @@ const styles = StyleSheet.create({
   check: { fontSize: 16 },
   confirm: { borderRadius: 8, paddingVertical: 12, alignItems: 'center', marginTop: 10 },
   confirmText: { color: '#FFFFFF', fontSize: 15, fontWeight: '600' },
+  actionSheet: { margin: 12, borderRadius: 14, paddingVertical: 6, elevation: 8 },
+  actionTitle: { fontSize: 13, fontWeight: '600', paddingHorizontal: 16, paddingVertical: 10 },
+  actionItem: { paddingHorizontal: 16, paddingVertical: 12 },
+  actionText: { fontSize: 15 },
 });

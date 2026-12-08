@@ -10,10 +10,14 @@ import { useAuthStore } from '../../store/authStore'
 import { useImStore } from '../../store/imStore'
 import { useThemeStore } from '../../store/themeStore'
 import { ImAvatar } from './ImAvatar'
+import { ImContactRemarkMenu } from './ImContactRemarkMenu'
+import type { ContactMenuState } from './ImContactRemarkMenu'
 import { systemNoticeText } from './ImSystemNotice'
 import { useImScrollbarHover } from './useImScrollbarHover'
 import { openUserSettings } from './userSettingsBus'
-import { conversationTitle, formatConversationTime, imDisplayName, parseSystemMessage } from './types'
+import {
+  conversationTitle, formatConversationTime, imDisplayName, imUserId, parseSystemMessage,
+} from './types'
 import type { ImGroup, ImLastMessage, ImUser } from './types'
 
 interface Props {
@@ -75,6 +79,7 @@ export function ImSidebar({ onOpenChat }: Props) {
   const setGroupDialog = useImStore(s => s.setGroupDialog)
   const currentUser = useAuthStore(s => s.user)
   const [query, setQuery] = useState('')
+  const [contactMenu, setContactMenu] = useState<ContactMenuState | null>(null)
 
   const titleLabels = useMemo(() => ({
     unknownUser: t('im.sidebar.unknownUser', '用户'),
@@ -126,6 +131,11 @@ export function ImSidebar({ onOpenChat }: Props) {
   const selectGroup = (id: number) => {
     onOpenChat()
     void openGroup(id)
+  }
+
+  const openContactMenu = (user: ImUser, x: number, y: number) => {
+    if (user.id === imUserId(currentUser)) return
+    setContactMenu({ user, x, y })
   }
 
   return (
@@ -232,7 +242,8 @@ export function ImSidebar({ onOpenChat }: Props) {
                 : t('im.sidebar.noContacts', '暂无联系人')} />
             )}
             {grouped.onlineUsers.map(user => (
-              <ContactRow key={user.id} user={user} online onSelect={selectContact} />
+              <ContactRow key={user.id} user={user} online onSelect={selectContact}
+                          onContextMenu={openContactMenu} />
             ))}
             {grouped.offlineUsers.length > 0 && (
               <SectionLabel text={t('im.sidebar.offlineCount', {
@@ -240,7 +251,8 @@ export function ImSidebar({ onOpenChat }: Props) {
               })} />
             )}
             {grouped.offlineUsers.map(user => (
-              <ContactRow key={user.id} user={user} online={false} onSelect={selectContact} />
+              <ContactRow key={user.id} user={user} online={false} onSelect={selectContact}
+                          onContextMenu={openContactMenu} />
             ))}
             {grouped.autoGroups.length > 0 && (
               <SectionLabel text={t('im.sidebar.autoGroups', '数据组群（按地市 · 运营商自动建立）')} />
@@ -278,6 +290,7 @@ export function ImSidebar({ onOpenChat }: Props) {
         onPointerCancel={onSidebarResizeUp}
         className="absolute -right-0.5 top-0 z-20 h-full w-1.5 cursor-col-resize touch-none transition-colors hover:bg-primary/40"
       />
+      <ImContactRemarkMenu state={contactMenu} onClose={() => setContactMenu(null)} />
     </aside>
   )
 }
@@ -290,14 +303,19 @@ function EmptyHint({ text }: { text: string }) {
   return <p className="px-3 py-8 text-center text-[11px] leading-relaxed text-muted-foreground">{text}</p>
 }
 
-function ContactRow({ user, online, onSelect }: {
+function ContactRow({ user, online, onSelect, onContextMenu }: {
   user: ImUser
   online: boolean
   onSelect: (id: number) => void
+  onContextMenu: (user: ImUser, x: number, y: number) => void
 }) {
   const { t } = useTranslation()
   return (
     <button type="button" onClick={() => void onSelect(user.id)}
+            onContextMenu={event => {
+              event.preventDefault()
+              onContextMenu(user, event.clientX, event.clientY)
+            }}
             className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left hover:bg-accent/60 cursor-pointer">
       <ImAvatar name={imDisplayName(user)} avatar={user.avatar} kind="user" size={32} online={online} />
       <div className="min-w-0 flex-1">

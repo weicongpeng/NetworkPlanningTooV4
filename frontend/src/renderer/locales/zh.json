@@ -40,6 +40,7 @@
       "autoGroups": "数据组群（按地市 · 运营商自动建立）",
       "customGroups": "自建群组",
       "unassignedGroup": "未分配数据组",
+      "resizeHint": "拖拽调整侧栏宽度",
       "unknownUser": "用户",
       "self": "自己",
       "unnamedGroup": "未命名群组",
@@ -224,6 +225,18 @@
       "work": "办公",
       "celebrate": "庆祝",
       "symbol": "符号"
+    },
+    "contactMenu": {
+      "setRemark": "设置备注名称",
+      "deleteRemark": "删除备注",
+      "title": "备注 · {{name}}",
+      "placeholder": "输入备注名称，清空即删除备注",
+      "save": "保存",
+      "saving": "保存中",
+      "cancel": "取消",
+      "saved": "备注已保存",
+      "removed": "备注已删除，恢复原显示名",
+      "saveFailed": "备注保存失败"
     },
     "message": {
       "me": "我",

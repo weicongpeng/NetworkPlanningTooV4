@@ -105,6 +105,11 @@ def op_update_nickname(db: Session, user_id: int, *, nickname: str | None = None
     return im_service.update_nickname(db, user_id, nickname)
 
 
+def op_set_user_remark(db: Session, user_id: int, *, target_user_id: int,
+                       remark: str | None = None, **_: Any) -> dict:
+    return im_service.set_user_remark(db, user_id, target_user_id, remark)
+
+
 def op_list_messages(db: Session, user_id: int, *, conversation_id: int,
                      after_id: int | None = None, before_id: int | None = None,
                      limit: int | None = None, ids: list[int] | None = None,
@@ -281,6 +286,7 @@ OPS: Dict[str, Callable] = {
     "update_group_avatar": op_update_group_avatar,
     "update_avatar": op_update_avatar,
     "update_nickname": op_update_nickname,
+    "set_user_remark": op_set_user_remark,
     "list_messages": op_list_messages,
     "send_message": op_send_message,
     "delete_message": op_delete_message,

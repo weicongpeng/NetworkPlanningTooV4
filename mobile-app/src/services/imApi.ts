@@ -176,6 +176,24 @@ export const imApi = {
     } catch (e) { throw toError(e, '更新昵称失败'); }
   },
 
+  /** 给联系人设私人备注（只有自己能看到） */
+  async setUserRemark(userId: number, remark: string): Promise<{ target_user_id: number; remark: string | null }> {
+    try {
+      return unwrap(await apiService.request({
+        method: 'PUT', url: `/im/contacts/${userId}/remark`, data: { remark }, timeout: TIMEOUT,
+      }));
+    } catch (e) { throw toError(e, '保存备注失败'); }
+  },
+
+  /** 删除联系人的私人备注，展示回落昵称 / 注册用户名 */
+  async deleteUserRemark(userId: number): Promise<{ target_user_id: number; remark: string | null }> {
+    try {
+      return unwrap(await apiService.request({
+        method: 'DELETE', url: `/im/contacts/${userId}/remark`, timeout: TIMEOUT,
+      }));
+    } catch (e) { throw toError(e, '删除备注失败'); }
+  },
+
   async contacts(params: { limit?: number; query?: string } = {}): Promise<ImContacts> {
     try {
       return unwrap(await apiService.request({

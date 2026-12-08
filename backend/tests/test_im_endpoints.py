@@ -95,6 +95,28 @@ def test_conversations_and_contacts_envelope(client):
     assert next(c for c in items if c["id"] == gid)["member_count"] == 2
 
 
+def test_contact_remark_endpoint_is_private_and_deletable(client):
+    alice_id, bob_id = client.users[0].id, client.users[1].id
+    saved = client.put(f"/api/v1/im/contacts/{bob_id}/remark",
+                       json={"remark": "  老张  "})
+    assert saved.status_code == 200
+    assert saved.json()["data"] == {"target_user_id": bob_id, "remark": "老张"}
+
+    alice_view = client.get("/api/v1/im/contacts").json()["data"]["users"]
+    assert next(u for u in alice_view if u["id"] == bob_id)["remark"] == "老张"
+    client.current["user"] = client.users[1]
+    bob_view = client.get("/api/v1/im/contacts").json()["data"]["users"]
+    assert next(u for u in bob_view if u["id"] == alice_id)["remark"] is None
+    client.current["user"] = client.users[0]
+
+    deleted = client.delete(f"/api/v1/im/contacts/{bob_id}/remark")
+    assert deleted.json()["data"]["remark"] is None
+    after = client.get("/api/v1/im/contacts").json()["data"]["users"]
+    assert next(u for u in after if u["id"] == bob_id)["remark"] is None
+    assert client.put(f"/api/v1/im/contacts/{bob_id}/remark",
+                      json={"remark": "x" * 25}).status_code == 400
+
+
 def test_create_direct_returns_201_then_200_on_repeat(client):
     peer = client.users[1].id
     first = client.post("/api/v1/im/conversations",

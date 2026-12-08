@@ -12,6 +12,8 @@ import { useAuthStore } from '../../store/authStore'
 import { useImStore } from '../../store/imStore'
 import { useToastStore } from '../../store/toastStore'
 import { ImAvatar } from './ImAvatar'
+import { ImContactRemarkMenu } from './ImContactRemarkMenu'
+import type { ContactMenuState } from './ImContactRemarkMenu'
 import { prepareAvatar } from './avatarUtils'
 import { imDisplayName, imUserId } from './types'
 import type { ImConversation, ImMember } from './types'
@@ -43,6 +45,7 @@ export function ImGroupMembersDialog({ conversation, onClose }: Props) {
   const [addQuery, setAddQuery] = useState('')
   const [selected, setSelected] = useState<number[]>([])
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null)
+  const [contactMenu, setContactMenu] = useState<ContactMenuState | null>(null)
   // 不用 window.confirm：WebView2 / pywebview 可能禁用 JS 原生对话框，导致按钮静默失效
   const [confirmState, setConfirmState] = useState<{
     message: string
@@ -167,7 +170,15 @@ export function ImGroupMembersDialog({ conversation, onClose }: Props) {
             </p>
           )}
           {members.map(member => (
-            <div key={member.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-accent/50">
+            <div key={member.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-accent/50"
+                 onContextMenu={event => {
+                   if (member.id === myId) return
+                   event.preventDefault()
+                   setContactMenu({
+                     user: member, x: event.clientX, y: event.clientY,
+                     conversationId: conversation.id,
+                   })
+                 }}>
               <ImAvatar name={imDisplayName(member)} avatar={member.avatar} kind="user" size={28} />
               <span className="min-w-0 flex-1 truncate text-xs">
                 {imDisplayName(member)}{member.id === myId ? ` (${t('im.message.me', '我')})` : ''}
@@ -350,6 +361,7 @@ export function ImGroupMembersDialog({ conversation, onClose }: Props) {
         <input ref={fileRef} type="file" accept="image/*" hidden
                onChange={event => { void onPickAvatar(event.target.files?.[0]); event.target.value = '' }} />
       </div>
+      <ImContactRemarkMenu state={contactMenu} onClose={() => setContactMenu(null)} />
     </div>
   )
 }

@@ -96,7 +96,8 @@ def init_db():
         User, UserSession, Workbook, Site, Sector, GeoFile, Layer, UserSettings, TaskResult,
         TaskResultRow, TaskResultSourceGroup, DatasetRevision, SystemSetting,
         ImConversation, ImConversationMember, ImAttachment, ImMessage, ImMessageMention,
-        ImMessageHidden, ImGroupMeta, StationParamRow, StationMetricRow, StationAlarmRow,
+        ImMessageHidden, ImGroupMeta, ImUserRemark, StationParamRow, StationMetricRow,
+        StationAlarmRow,
         AssistantReport, AssistantCallLog,
     )  # noqa: F401
     Base.metadata.create_all(bind=engine)

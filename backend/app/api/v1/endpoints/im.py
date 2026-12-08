@@ -87,6 +87,11 @@ class NicknameRequest(BaseModel):
     nickname: Optional[str] = None
 
 
+class RemarkRequest(BaseModel):
+    """给联系人的私人备注；空串 / None 删除备注并回落用户名。"""
+    remark: Optional[str] = None
+
+
 class SendMessageRequest(BaseModel):
     kind: str
     content_text: Optional[str] = None
@@ -236,6 +241,25 @@ def update_nickname(payload: NicknameRequest, db: Session = Depends(get_db),
             local.nickname = im_service.normalize_nickname(payload.nickname)
             db.commit()
     return _ok(result)
+
+
+@router.put("/contacts/{target_user_id}/remark")
+def set_contact_remark(target_user_id: int, payload: RemarkRequest,
+                       db: Session = Depends(get_db),
+                       user: User = Depends(get_current_user)):
+    """给联系人设私人备注；仅当前用户可见，不改对方资料。"""
+    return _ok(_run("set_user_remark", {
+        "target_user_id": target_user_id, "remark": payload.remark,
+    }, db, user, limit=30))
+
+
+@router.delete("/contacts/{target_user_id}/remark")
+def delete_contact_remark(target_user_id: int, db: Session = Depends(get_db),
+                          user: User = Depends(get_current_user)):
+    """删除备注，展示回落到对方昵称 / 注册用户名。"""
+    return _ok(_run("set_user_remark", {
+        "target_user_id": target_user_id, "remark": None,
+    }, db, user, limit=30))
 
 
 @router.get("/conversations/{conversation_id}/members")

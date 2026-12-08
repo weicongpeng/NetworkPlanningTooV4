@@ -3085,6 +3085,16 @@ export const imApi = {
   updateNickname: (nickname: string): Promise<ImEnvelope<{ nickname: string | null }>> =>
     apiClient.put('/im/nickname', { nickname }) as any,
 
+  /** 给联系人设私人备注（只有自己能看到） */
+  setUserRemark: (userId: number, remark: string): Promise<ImEnvelope<{
+    target_user_id: number; remark: string | null
+  }>> => apiClient.put(`/im/contacts/${userId}/remark`, { remark }) as any,
+
+  /** 删除联系人的私人备注，展示回落昵称 / 注册用户名 */
+  deleteUserRemark: (userId: number): Promise<ImEnvelope<{
+    target_user_id: number; remark: string | null
+  }>> => apiClient.delete(`/im/contacts/${userId}/remark`) as any,
+
   /** 桌面端：把附件写到临时目录并交给系统默认应用打开（Excel / Word / PPT / 视频） */
   openAttachment: (id: number): Promise<ImEnvelope<{ opened: boolean; path: string }>> =>
     apiClient.post(`/im/attachments/${id}/open`) as any,

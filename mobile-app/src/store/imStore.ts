@@ -11,7 +11,7 @@ import {
   presentMessageNotification, playMessageSound, requestNotificationPermission,
 } from '../services/imNotification';
 import { useMapStore } from './mapStore';
-import { IM_PAGE_SIZE, conversationTitle, type DiagnosisReportRef, type ImContacts, type ImConversation, type ImMessage, type ImReplyPreview, type ImUser, type PendingAttachment } from '../types/im';
+import { IM_PAGE_SIZE, conversationTitle, imDisplayName, type DiagnosisReportRef, type ImContacts, type ImConversation, type ImMessage, type ImReplyPreview, type ImUser, type PendingAttachment } from '../types/im';
 import { createOptimisticMessage, maxMessageId, mergeConversations, mergeMessages } from './imStore.helpers';
 
 interface ConversationCursor {
@@ -48,6 +48,8 @@ interface ImState {
   resync: () => Promise<void>
   refreshConversations: (withAvatars?: boolean) => Promise<void>
   loadContacts: () => Promise<void>
+  /** 设置 / 删除对联系人的私人备注；成功后同步通讯录、会话与已加载消息 */
+  setContactRemark: (userId: number, remark: string | null) => Promise<boolean>
   loadMessages: (id: number, mode?: 'initial' | 'older' | 'incremental', maxRounds?: number) => Promise<void>
   setActiveConversation: (id: number | null) => Promise<void>
   markRead: (id: number) => Promise<void>
@@ -174,6 +176,29 @@ export const useImStore = create<ImState>((set, get) => ({
       set({ contacts, error: null });
     } catch (e) {
       set({ error: errorMessage(e) });
+    }
+  },
+
+  setContactRemark: async (userId, remark) => {
+    try {
+      if (remark === null) await imApi.deleteUserRemark(userId);
+      else await imApi.setUserRemark(userId, remark);
+      await Promise.all([get().loadContacts(), get().refreshConversations()]);
+      const user = get().contacts?.users.find((u) => u.id === userId);
+      if (user) {
+        const name = imDisplayName(user);
+        const messages = { ...get().messages };
+        Object.keys(messages).forEach((key) => {
+          const id = Number(key);
+          messages[id] = messages[id].map((m) => m.sender_id === userId
+            ? { ...m, sender_name: name } : m);
+        });
+        set({ messages });
+      }
+      return true;
+    } catch (e) {
+      set({ error: errorMessage(e) });
+      return false;
     }
   },
 

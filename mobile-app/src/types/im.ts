@@ -30,6 +30,8 @@ export interface ImUser {
   id: number
   username: string
   nickname?: string | null
+  /** 当前查看者给该用户的私人备注；空则回落 nickname / username */
+  remark?: string | null
   is_online?: boolean
   city?: string
   operator?: string
@@ -161,7 +163,7 @@ export interface PendingAttachment {
 
 export function imDisplayName(user?: ImUser | ImMember | null): string {
   if (!user) return '用户'
-  return user.nickname || user.username || '用户'
+  return user.remark?.trim() || user.nickname || user.username || '用户'
 }
 
 export function conversationTitle(conv: ImConversation): string {

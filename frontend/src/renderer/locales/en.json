@@ -40,6 +40,7 @@
       "autoGroups": "Data groups (auto-created by city · operator)",
       "customGroups": "Custom groups",
       "unassignedGroup": "No data group",
+      "resizeHint": "Drag to resize the sidebar",
       "unknownUser": "User",
       "self": "Yourself",
       "unnamedGroup": "Unnamed group",
@@ -224,6 +225,18 @@
       "work": "Work",
       "celebrate": "Party",
       "symbol": "Symbols"
+    },
+    "contactMenu": {
+      "setRemark": "Set remark",
+      "deleteRemark": "Delete remark",
+      "title": "Remark · {{name}}",
+      "placeholder": "Enter a remark; clear to remove it",
+      "save": "Save",
+      "saving": "Saving",
+      "cancel": "Cancel",
+      "saved": "Remark saved",
+      "removed": "Remark removed, original name restored",
+      "saveFailed": "Failed to save remark"
     },
     "message": {
       "me": "Me",

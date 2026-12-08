@@ -11,7 +11,7 @@ import {
   IM_MESSAGE_EVENT, IM_PRESENCE_EVENT, IM_RECALL_EVENT, IM_RESYNC_EVENT,
 } from '../services/websocketService'
 import { playImMessageSound } from '../utils/messageSound'
-import { imUserId } from '../components/Im/types'
+import { imDisplayName, imUserId } from '../components/Im/types'
 import type {
   ImContactsData, ImConversation, ImGroup, ImLightboxSource, ImMember, ImMessage,
   ImSendMention, ImTab, ImUser,
@@ -92,6 +92,8 @@ interface ImState {
   bootstrap: () => Promise<void>
   refreshConversations: () => Promise<void>
   refreshContacts: () => Promise<void>
+  /** 设置 / 删除对联系人的私人备注；成功后同步通讯录、会话与已加载消息 */
+  setContactRemark: (userId: number, remark: string | null) => Promise<boolean>
   loadMessages: (id: number, direction?: 'initial' | 'older' | 'incremental') => Promise<void>
   /** 按已加载的 message_id 对账撤回状态，兜底漏掉的 im_recall 事件 */
   reconcileRecalls: (conversationId?: number) => Promise<void>
@@ -762,6 +764,30 @@ export const useImStore = create<ImState>()(
         contacts.users.forEach((user: ImUser) => { online[user.id] = user.is_online })
         set({ contacts, online })
         persistMeta(metaKey('contacts'), contacts)
+      },
+
+      setContactRemark: async (userId, remark) => {
+        try {
+          const response = remark === null
+            ? await imApi.deleteUserRemark(userId)
+            : await imApi.setUserRemark(userId, remark)
+          if (response && response.success === false) return false
+          // 备注在后端按查看者返回，各展示处统一从通讯录 / 会话重新取一次
+          await Promise.all([get().refreshContacts(), get().refreshConversations()])
+          const user = get().contacts?.users.find(u => u.id === userId)
+          const name = user ? imDisplayName(user) : ''
+          if (name) {
+            const messages: Record<number, ImMessage[]> = {}
+            Object.entries(get().messages).forEach(([key, list]) => {
+              messages[Number(key)] = list.map(m => m.sender_id === userId
+                ? { ...m, sender_name: name } : m)
+            })
+            set({ messages })
+          }
+          return true
+        } catch {
+          return false
+        }
       },
 
       ensureMembers: async id => {

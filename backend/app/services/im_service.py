@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models.database import (
     ImAttachment, ImConversation, ImConversationMember, ImGroupMeta, ImMessage,
-    ImMessageHidden, ImMessageMention, User, UserSession,
+    ImMessageHidden, ImMessageMention, ImUserRemark, User, UserSession,
 )
 
 KINDS = ("direct", "auto_group", "custom_group")
@@ -316,18 +316,22 @@ def _message_brief(message: Optional[ImMessage], sender_names: Dict[int, str],
     }
 
 
-def _load_sender_names(db: Session, user_ids: set) -> Dict[int, str]:
-    """消息展示名：优先协作沟通昵称，未设置则回落登录账号 username。
+def _load_sender_names(db: Session, user_ids: set,
+                       viewer_id: Optional[int] = None) -> Dict[int, str]:
+    """消息展示名：我的备注 > 协作沟通昵称 > 登录账号 username。
 
-    sender_name 只用于 IM 展示，不影响 @ 名单、登录与权限判定，所以直接在这里
-    完成「昵称优先」的解析，避免给每条消息 / 每个序列化点再透传一份昵称字典。
+    viewer_id 缺省（系统消息正文）时按「昵称 > username」固化，避免把某个操作者
+    的私人备注写进群内所有人可见的系统提示。
     """
     if not user_ids:
         return {}
+    rows = (db.query(User.id, User.username, User.nickname)
+            .filter(User.id.in_(user_ids)).all())
+    remarks = _load_remarks(db, viewer_id, user_ids) if viewer_id is not None else {}
     return {
-        row.id: (row.nickname or "").strip() or row.username
-        for row in db.query(User.id, User.username, User.nickname)
-        .filter(User.id.in_(user_ids)).all()
+        row.id: (remarks.get(row.id) or "").strip()
+        or (row.nickname or "").strip() or row.username
+        for row in rows
     }
 
 
@@ -385,7 +389,7 @@ def list_conversations(db: Session, user_id: int,
                 last_messages[msg.id] = msg
         preview_by_conv[conv.id] = msg
     sender_ids = {m.sender_id for m in last_messages.values()}
-    sender_names = _load_sender_names(db, sender_ids)
+    sender_names = _load_sender_names(db, sender_ids, viewer_id=user_id)
 
     # 批量预取附件摘要与群成员数，避免列表逐行 N+1
     attachment_ids = {m.attachment_id for m in last_messages.values() if m.attachment_id}
@@ -418,9 +422,10 @@ def list_conversations(db: Session, user_id: int,
             )
             .all()
         )
+        remarks = _load_remarks(db, user_id, {int(row[1]) for row in rows})
         other_users = {
             int(cid): {"id": int(uid), "username": uname,
-                       "nickname": nick,
+                       "nickname": nick, "remark": remarks.get(int(uid)),
                        "avatar": avatar if include_avatars else None}
             for cid, uid, uname, nick, avatar in rows
         }
@@ -544,8 +549,10 @@ def list_members(db: Session, conversation_id: int, user_id: int) -> List[Dict[s
         .all()
     )
     online = _online_user_ids(db)
+    remarks = _load_remarks(db, user_id, {int(row[0].user_id) for row in rows})
     return [{
         "id": m.user_id, "username": uname, "nickname": nick,
+        "remark": remarks.get(int(m.user_id)),
         "role": m.role, "avatar": avatar,
         "is_online": m.user_id in online, "joined_at": m.joined_at,
     } for m, uname, nick, avatar in rows]
@@ -637,6 +644,62 @@ def update_nickname(db: Session, user_id: int,
     user.nickname = normalize_nickname(nickname)
     db.commit()
     return {"nickname": user.nickname}
+
+
+def normalize_remark(value: Optional[str]) -> Optional[str]:
+    """备注复用昵称的长度/字符约束，错误码独立便于前端区分。"""
+    try:
+        return normalize_nickname(value)
+    except HTTPException:
+        raise _err(400, "IM_INVALID_REMARK") from None
+
+
+def set_user_remark(db: Session, user_id: int, target_user_id: int,
+                    remark: Optional[str]) -> Dict[str, Any]:
+    """设置 / 删除我对某人的私人备注；空值删行，展示回落到昵称或 username。"""
+    try:
+        target_id = int(target_user_id)
+    except (TypeError, ValueError):
+        raise _err(400, "IM_INVALID_REMARK_TARGET") from None
+    if target_id == user_id:
+        raise _err(400, "IM_INVALID_REMARK_TARGET")
+    target = db.query(User.id).filter(
+        User.id == target_id,
+        User.is_active == True,  # noqa: E712
+        User.is_desktop_shadow == False,  # noqa: E712
+    ).first()
+    if target is None:
+        raise _err(404, "IM_INVALID_REMARK_TARGET")
+    clean = normalize_remark(remark)
+    row = db.query(ImUserRemark).filter(
+        ImUserRemark.owner_id == user_id,
+        ImUserRemark.target_user_id == target_id,
+    ).first()
+    if clean is None:
+        if row is not None:
+            db.delete(row)
+            db.commit()
+        return {"target_user_id": target_id, "remark": None}
+    if row is None:
+        db.add(ImUserRemark(owner_id=user_id, target_user_id=target_id, remark=clean))
+    else:
+        row.remark = clean
+        row.updated_at = _now()
+    db.commit()
+    return {"target_user_id": target_id, "remark": clean}
+
+
+def _load_remarks(db: Session, owner_id: int, target_ids: set) -> Dict[int, str]:
+    """批量取当前查看者的备注，供通讯录 / 群成员 / 会话列表共用（零 N+1）。"""
+    if not target_ids:
+        return {}
+    return {
+        int(row.target_user_id): row.remark
+        for row in db.query(ImUserRemark).filter(
+            ImUserRemark.owner_id == owner_id,
+            ImUserRemark.target_user_id.in_(list(target_ids)),
+        ).all()
+    }
 
 
 def update_group_avatar(db: Session, conversation_id: int, user_id: int,
@@ -872,7 +935,7 @@ def list_messages(db: Session, conversation_id: int, user_id: int,
         prev_cursor = items[0].id if has_more and items else None
 
     sender_ids = {m.sender_id for m in items}
-    sender_names = _load_sender_names(db, sender_ids)
+    sender_names = _load_sender_names(db, sender_ids, viewer_id=user_id)
     sender_avatars = _load_user_avatars(db, sender_ids)
     attachment_ids = {m.attachment_id for m in items if m.attachment_id}
     attachments = (
@@ -952,7 +1015,7 @@ def send_message(db: Session, conversation_id: int, user_id: int, kind: str,
     reply_map: Dict[int, ImMessage] = {}
 
     def _serialize(m: ImMessage) -> Dict[str, Any]:
-        names = _load_sender_names(db, {m.sender_id})
+        names = _load_sender_names(db, {m.sender_id}, viewer_id=user_id)
         if m.reply_to_id and m.reply_to_id not in reply_map:
             replied = _visible_messages_query(db, user_id).filter(
                 ImMessage.id == m.reply_to_id).first()
@@ -1036,7 +1099,7 @@ def send_message(db: Session, conversation_id: int, user_id: int, kind: str,
                 .first()
             )
             if existing:
-                names = _load_sender_names(db, {existing.sender_id})
+                names = _load_sender_names(db, {existing.sender_id}, viewer_id=user_id)
                 return {"message": _serialize_message(db, existing, names, viewer_id=user_id), "created": False}
         raise
 
@@ -1099,7 +1162,7 @@ def recall_message(db: Session, conversation_id: int, message_id: int,
             raise _err(403, "IM_RECALL_EXPIRED")
         message.recalled_at = _now()
         db.commit()
-    names = _load_sender_names(db, {message.sender_id})
+    names = _load_sender_names(db, {message.sender_id}, viewer_id=user_id)
     return {
         "message": _serialize_message(db, message, names, viewer_id=user_id),
         "recalled": True,
@@ -1214,11 +1277,14 @@ def list_contacts(db: Session, user_id: int, limit: Optional[int] = None,
     users_query = users_query.order_by(User.username.asc())
     if limit is not None:
         users_query = users_query.limit(max(1, min(int(limit), 500)))
+    found_users = users_query.all()
+    remarks = _load_remarks(db, user_id, {int(u.id) for u in found_users})
     users = [
         {"id": u.id, "username": u.username, "nickname": u.nickname,
+         "remark": remarks.get(int(u.id)),
          "is_online": u.id in online,
          "city": u.city or "", "operator": u.operator or "", "avatar": u.avatar}
-        for u in users_query.all()
+        for u in found_users
     ]
     joined = {
         int(row[0]) for row in db.query(ImConversationMember.conversation_id)

@@ -902,3 +902,17 @@ class ImGroupMeta(Base):
     city = Column(String(100), nullable=True)
     operator = Column(String(50), nullable=True)
     member_count = Column(Integer, nullable=False, default=0)
+
+
+class ImUserRemark(Base):
+    """协作沟通 - 我给其他用户设的私人备注（仅 owner 可见，不改对方资料）。
+
+    复合主键即唯一约束；remark 为空时删行，展示回落到昵称 / username。
+    """
+    __tablename__ = "im_user_remarks"
+
+    owner_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    target_user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    remark = Column(String(64), nullable=False)
+    created_at = Column(String(30), nullable=False, default=_utcnow_iso)
+    updated_at = Column(String(30), nullable=False, default=_utcnow_iso)

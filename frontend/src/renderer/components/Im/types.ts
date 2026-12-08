@@ -70,6 +70,8 @@ export interface ImUser {
   username: string
   /** 协作沟通昵称；空则回落 username。仅 IM 展示用，不影响登录账号 */
   nickname?: string | null
+  /** 当前查看者给该用户的私人备注；空则回落 nickname / username */
+  remark?: string | null
   is_online: boolean
   city: string
   operator: string
@@ -80,15 +82,17 @@ export interface ImUser {
 }
 
 /**
- * 协作沟通内统一的展示名：有昵称用昵称，否则登录账号 username。
- * 昵称只在协作沟通模块生效；应用其它位置一律直接用 username，不要调用此函数。
+ * 协作沟通内统一的展示名：我的备注 > 昵称 > 登录账号 username。
+ * 备注由后端按查看者返回，自己永远拿不到自己的备注，所以本人显示仍走昵称。
+ * 昵称 / 备注只在协作沟通模块生效；应用其它位置一律直接用 username。
  */
 export function imDisplayName(user: {
   username: string
   nickname?: string | null
+  remark?: string | null
 } | null | undefined): string {
   if (!user) return ''
-  return user.nickname?.trim() || user.username
+  return user.remark?.trim() || user.nickname?.trim() || user.username
 }
 
 /** 群成员（list_members 响应），供 @ 下拉与群成员弹窗共用 */
