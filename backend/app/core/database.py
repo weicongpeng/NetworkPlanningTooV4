@@ -31,6 +31,9 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 def _set_sqlite_pragma(dbapi_connection, connection_record):
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
+    # WAL 下 NORMAL 只把事务写进 WAL、checkpoint 时才 fsync：断电最多丢最后一个
+    # checkpoint 之后的事务，不会损坏库；换来百万行批量入库时 commit 不再逐次 fsync。
+    cursor.execute("PRAGMA synchronous=NORMAL")
     cursor.execute("PRAGMA foreign_keys=ON")
     cursor.close()
 

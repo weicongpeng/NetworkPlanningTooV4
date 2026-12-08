@@ -90,8 +90,8 @@ def _ddl(model) -> str:
 
 def _ensure_schema(conn, model) -> None:
     conn.execute(text(_ddl(model)))
-    for sql in _INDEXES.get(model.__tablename__, ()):
-        conn.execute(text(sql))
+    # 第 1 期独立库只做副本/删除依据，查询仍走主库，因此**不建索引**：
+    # 索引会显著拖慢百万行插入。等查询真正切过来之前再建（_INDEXES 保留备用）。
 
 
 def insert_rows(workbook_id: str, model, rows: List[Dict[str, Any]]) -> None:

@@ -46,7 +46,7 @@ PARAM_TYPE = "station_params"
 METRIC_TYPE = "station_metrics"
 ALARM_TYPE = "station_alarms"
 DATASET_TYPES = (PARAM_TYPE, METRIC_TYPE, ALARM_TYPE)
-_BATCH = 1000
+_BATCH = 5000
 _TABLE_SUFFIXES = (".xlsx", ".xls", ".csv", ".txt")
 
 # 维度列识别关键词（小写包含匹配）
@@ -534,37 +534,42 @@ def _ingest_metrics(df: pd.DataFrame, col: Dict[str, Optional[str]],
             window_times.min().to_pydatetime(), window_times.max().to_pydatetime(),
             wb_id, fname)
 
-    rows: List[Dict[str, Any]] = []
-    count = 0
-    valid_times: List[pd.Timestamp] = []
-    for _, r in df.iterrows():
-        cell = _clean(r[col["cell_name"]])
-        ts = pd.to_datetime(r[time_col], errors="coerce")
-        if not cell or pd.isna(ts):
-            continue
-        valid_times.append(ts)
-        cell_str = str(cell)
-        base = {
-            "workbook_id": wb_id, "user_id": user_id, "city": city, "operator": operator,
-            "cell_name": cell_str,
-            "site_id": _clean(r[col["site_id"]]) if col["site_id"] else None,
-            "cell_id": _clean(r[col["cell_id"]]) if col["cell_id"] else None,
-            "granularity": granularity, "metric_time": ts.to_pydatetime(),
-            "network_type": network_map.get(cell_str),
-            "created_at": created,
-        }
-        for mc in metric_cols:
-            val = pd.to_numeric(r[mc], errors="coerce")
-            if pd.isna(val):
-                continue
-            rows.append({**base, "metric_name": mc, "metric_id": metric_ids.get(mc),
-                         "metric_value": float(val)})
-            count += 1
-            if len(rows) >= _BATCH:
-                _bulk_insert(StationMetricRow, rows)
-                rows = []
-    if rows:
-        _bulk_insert(StationMetricRow, rows)
+    # 向量化展开（原先逐行 iterrows + 逐单元格 to_numeric，百万行要几十分钟）：
+    # 先筛出有效行压成一个 DataFrame，再用 stack 一次性摊成长表。
+    valid = df.loc[valid_mask].copy()
+    valid["_cell"] = valid[col["cell_name"]].map(_clean)
+    valid["_ts"] = pd.to_datetime(valid[time_col], errors="coerce")
+    valid = valid[valid["_cell"].notna() & valid["_ts"].notna()]
+    if valid.empty:
+        return metric_cols, 0, granularity, "", "", replaced
+
+    metric_values = valid[metric_cols].apply(pd.to_numeric, errors="coerce")
+    long = metric_values.stack().rename_axis(["row_idx", "metric_name"]).reset_index(
+        name="metric_value")
+    base = pd.DataFrame({
+        "workbook_id": wb_id,
+        "user_id": user_id,
+        "city": city,
+        "operator": operator,
+        "cell_name": valid["_cell"].astype(str),
+        "site_id": valid[col["site_id"]].map(_clean) if col["site_id"] else None,
+        "cell_id": valid[col["cell_id"]].map(_clean) if col["cell_id"] else None,
+        "granularity": granularity,
+        "metric_time": valid["_ts"].dt.to_pydatetime(),
+        "network_type": valid["_cell"].astype(str).map(network_map),
+        "created_at": created,
+    }, index=valid.index)
+    merged = long.merge(base, left_on="row_idx", right_index=True, how="inner")
+    merged["metric_id"] = merged["metric_name"].map(metric_ids)
+    merged["metric_value"] = merged["metric_value"].astype(float)
+
+    count = len(merged)
+    for start in range(0, count, _BATCH):
+        chunk = merged.iloc[start:start + _BATCH].astype(object)
+        chunk = chunk.where(pd.notna(chunk), None)  # NaN → None，避免写字符串列失败
+        _bulk_insert(StationMetricRow, chunk.to_dict("records"))
+
+    valid_times = list(valid["_ts"])
 
     tmin = min(valid_times).isoformat() if valid_times else ""
     tmax = max(valid_times).isoformat() if valid_times else ""
