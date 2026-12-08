@@ -645,7 +645,7 @@ def _ensure_row_cleanup_worker() -> None:
                         finally:
                             db.close()  # 每批归还连接，避免清理线程长期占满连接池
                         # 让出 GIL 并给其它请求留出数据库写窗口
-                        time.sleep(0.15)
+                        time.sleep(0.3)
                 logger.info("dataset row cleanup done: %s", workbook_id)
             except Exception:  # noqa: BLE001
                 logger.exception("dataset row cleanup failed: %s", workbook_id)

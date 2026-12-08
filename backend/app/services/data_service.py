@@ -419,6 +419,7 @@ class DataService:
             import threading
 
             def _startup_scan() -> None:
+                self._mark_stale_processing()
                 self._scan_uploads_directory()
                 self._cleanup_soft_deleted()
 
@@ -8292,10 +8293,36 @@ class DataService:
         # 8. 如果是强制删除且有错误，仍然返回成功（因为索引已更新）
         return True
 
+    def _mark_stale_processing(self) -> None:
+        """把上次进程中断留下的 processing 导入标记为失败。
+
+        进程被杀后这些导入任务已经不存在，状态却停在 processing，前端会永远转圈。
+        启动时（此时还没有新请求）统一置为 failed，用户可删除后重新导入。
+        """
+        db = SessionLocal()
+        try:
+            stale = db.query(Workbook).filter(Workbook.status == "processing").all()
+            for wb in stale:
+                wb.status = "failed"
+                wb.error_message = "导入被服务重启中断，请重新导入"
+            if stale:
+                db.commit()
+                safe_print(f"[DataService] 已把 {len(stale)} 个中断的导入标记为失败")
+        except Exception as e:  # noqa: BLE001
+            safe_print(f"[DataService] 标记中断导入失败: {e}")
+        finally:
+            db.close()
+
     def _cleanup_soft_deleted(self) -> None:
         """启动续清理：上次删除在后台清完前重启，留下的软删 workbook 在这里补删。"""
         db = SessionLocal()
         try:
+            # 有正在进行的导入就先让路：两边都写同一个库，清理会把导入拖慢
+            busy = db.query(Workbook).filter(
+                Workbook.status == "processing", Workbook.deleted_at.is_(None)).count()
+            if busy:
+                safe_print(f"[DataService] 有 {busy} 个导入进行中，延后清理软删数据")
+                return
             pending = [row[0] for row in db.query(Workbook.id).filter(
                 Workbook.deleted_at.isnot(None)).all()]
         except Exception:  # noqa: BLE001
@@ -8329,7 +8356,7 @@ class DataService:
                         finally:
                             db.close()  # 每批归还连接，避免连接池被清理线程长期占满
                         # 留出写窗口，避免清理期间其它请求排队超时
-                        time.sleep(0.15)
+                        time.sleep(0.3)
                     db = SessionLocal()
                     try:
                         db.query(StationParamRow).filter(
