@@ -871,12 +871,16 @@ async def data_changes(
     把「服务器 → 桌面端」从定时轮询改成即时推送：客户端带上自己已知的指纹，
     期间同组任何写入（上传 / 编辑 / 删除）都会让下一次比对命中并立即返回，
     客户端随即触发一次同步；无变化则到时返回，客户端重新挂起。
+
+    注意：读完授权与组信息后立刻归还连接。连接池只有 15 个，多个桌面端各挂
+    一个 25 秒长轮询就会把连接占满，网页端所有请求跟着排队超时。
     """
     from starlette.concurrency import run_in_threadpool
 
     _rate_limit(f"sync:{_client_ip(request)}", limit=120, window=300)
     record, _ = _verify_license(payload.license_file, payload.machine_code, db)
     group = _license_group(record)
+    db.close()
     if group is None:
         raise HTTPException(status_code=409, detail="尚未绑定数据组，请先调用 /data/session")
 
@@ -919,11 +923,14 @@ async def presence_online(
     到不了那里 —— 表现为「网页端有人登录会响敲门声，桌面端完全没反应」。
     桌面端用本接口按游标补齐事件（无事件则挂起到 wait_seconds），再用本机
     WebSocketManager 广播，前端气泡 / 敲门声逻辑无需改动。
+
+    注意：读完授权后立刻归还连接，理由同 /data/changes。
     """
     from app.services import presence_service
 
     _rate_limit(f"presence:{_client_ip(request)}", limit=120, window=300)
     _verify_license(payload.license_file, payload.machine_code, db)
+    db.close()
 
     since = max(0, int(payload.since or 0))
     batch = presence_service.events_since(since)
