@@ -335,12 +335,6 @@ class WebSocketManager:
         self._notify({"type": "im_message", "taskId": "", "data": payload},
                      user_ids=user_ids or [])
 
-    def notify_assistant_diagnose_complete(self, user_ids,
-                                           payload: Dict[str, Any]) -> None:
-        """线程安全：通知诊断任务结束（只带 taskId/reportId，正文走 REST 拉取）。"""
-        self._notify({"type": "assistant_diagnose_complete", "taskId": "", "data": payload},
-                     user_ids=user_ids or [])
-
     def notify_im_recall(self, user_ids, payload: Dict[str, Any]) -> None:
         """线程安全：通知会话成员某条消息已撤回（同样只带 id，不传正文）。"""
         self._notify({"type": "im_recall", "taskId": "", "data": payload},

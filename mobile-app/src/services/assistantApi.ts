@@ -176,28 +176,6 @@ export const assistantApi = {
     });
   },
 
-  /** 提交异步诊断任务：立即返回 task_id，避免长连接被代理 120 秒读超时打断。 */
-  startDiagnose(cellName: string, start?: string | null, end?: string | null): Promise<{
-    success?: boolean; task_id?: string; status?: string;
-  }> {
-    return apiService.request({
-      method: 'POST', url: '/assistant/diagnose/async',
-      data: { cell_name: cellName, start: start || undefined, end: end || undefined },
-      timeout: 30000,
-    });
-  },
-
-  /** 轮询诊断任务状态；完成后用 report_id 调 getReport 拉正文。 */
-  diagnoseTaskStatus(taskId: string): Promise<{
-    success?: boolean; task_id?: string; status: string; cell_name?: string;
-    report_id?: number | null; error?: string | null;
-  }> {
-    return apiService.request({
-      method: 'GET', url: `/assistant/diagnose/tasks/${encodeURIComponent(taskId)}`,
-      timeout: 30000,
-    });
-  },
-
   /** KPI 口径切换：只重算 KPI 槽位，不改规则结论、不新增报告 */
   recomputeKpi(cellName: string, granularity: 'busy_hour' | 'day',
     start?: string | null, end?: string | null): Promise<{
