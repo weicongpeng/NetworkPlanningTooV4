@@ -510,9 +510,20 @@ def _ingest_metrics(df: pd.DataFrame, col: Dict[str, Optional[str]],
 
 
 def _bulk_insert(model, rows: List[Dict[str, Any]]) -> None:
+    if not rows:
+        return
     with SessionLocal() as db:
         db.bulk_insert_mappings(model, rows)
         db.commit()
+    # 同批写一份独立库：后续删除可退化为删文件（O(1)），主表行仍保留供当前查询
+    workbook_id = rows[0].get("workbook_id")
+    if workbook_id:
+        try:
+            from . import dataset_rows
+
+            dataset_rows.insert_rows(workbook_id, model, rows)
+        except Exception:  # noqa: BLE001
+            logger.warning("独立库写入失败 %s（忽略）", workbook_id, exc_info=True)
 
 
 def _wb_summary(wb: Workbook) -> Dict[str, Any]:
@@ -610,6 +621,15 @@ def delete_dataset(workbook_id: str, user=None, *, notify_sync: bool = True) -> 
                 p.unlink()
             except OSError:
                 logger.warning("dataset file remove failed: %s", original_path)
+
+    # 独立库直接删文件，主表行仍由后台分批清理
+    try:
+        from . import dataset_rows
+
+        if dataset_rows.remove(workbook_id):
+            logger.info("dataset rows db removed: %s", workbook_id)
+    except Exception:  # noqa: BLE001
+        logger.warning("dataset rows db remove failed: %s", workbook_id, exc_info=True)
 
     if notify_sync:
         from app.services.data_service import data_service

@@ -8224,6 +8224,15 @@ class DataService:
         except Exception as e:
             deletion_errors.append(f"{upload_dir}/{data_id}.*: {str(e)}")
 
+        # 3.1 独立库（按数据集分库）：直接删文件，避免逐行删除
+        try:
+            from app.services.assistant import dataset_rows as _ds_rows
+
+            if _ds_rows.remove(data_id):
+                safe_print(f"[DataService] 独立库已删除: {data_id}")
+        except Exception as e:  # noqa: BLE001
+            deletion_errors.append(f"rows_db: {str(e)}")
+
         # 4. 清理 SQLite：小表同步删，指标行（可达数百万）交给后台分批物理删除。
         #    子表对 workbooks.id 有外键，所以 workbook 只打软删标记，等行数据清完再物理删。
         db = SessionLocal()

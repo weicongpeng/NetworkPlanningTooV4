@@ -185,3 +185,33 @@ def test_ingest_fills_network_type_snapshot(ingested):
     db.close()
     assert a1_nets == {"LTE"}
     assert a2_nets == {None}
+
+
+def test_dataset_rows_db_mirrors_main_table_and_removed_on_delete(ingested):
+    """入库时同步写独立库；删除时直接删文件（第 1 期：与主表行数一致）。"""
+    from sqlalchemy import func
+
+    from app.models.database import StationMetricRow
+    from app.services.assistant import dataset_rows, ingest_service
+
+    data_id = ingested["summary"]["id"]
+    assert dataset_rows.has_rows_db(data_id)
+
+    db = ingested["session"]()
+    try:
+        main_count = db.query(func.count(StationMetricRow.id)).filter(
+            StationMetricRow.workbook_id == data_id).scalar()
+    finally:
+        db.close()
+    assert main_count > 0
+
+    rows_db = dataset_rows.session(data_id)
+    try:
+        rows_count = rows_db.query(StationMetricRow).filter(
+            StationMetricRow.workbook_id == data_id).count()
+    finally:
+        rows_db.close()
+    assert rows_count == main_count
+
+    assert ingest_service.delete_dataset(data_id, FakeUser()) is True
+    assert not dataset_rows.has_rows_db(data_id)
