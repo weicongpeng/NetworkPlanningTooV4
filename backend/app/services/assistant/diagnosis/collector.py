@@ -10,7 +10,6 @@ from .. import catalog, executor, query_service
 from ..knowledge import loader
 from ..query_plan import MAX_METRICS_DIAGNOSIS
 from ..semantic import metric_registry
-from . import planning as planning_service
 
 _PRIORITY_CATEGORIES = ("drop", "access", "handover", "uplink", "coverage", "capacity")
 _MAX_METRICS = 6
@@ -164,6 +163,13 @@ def _kpi_block(cell: str, network_type: Optional[str], metrics: List[str],
     return block
 
 
+def _check_planning(resolved: str, network_type: Optional[str], user=None) -> Dict[str, Any]:
+    """按需导入规划核查：它连带 pandas/numpy/shapely，不能压在进程启动链上。"""
+    from . import planning as planning_service
+
+    return planning_service.check_planning(resolved, network_type, user)
+
+
 def collect(resolved: str, network_type: Optional[str], user=None,
             start: Optional[str] = None, end: Optional[str] = None) -> Dict[str, Any]:
     """采集各槽位，返回带 notes 的原始集合；不解析小区名（由 service 统一解析一次）。"""
@@ -197,7 +203,7 @@ def collect(resolved: str, network_type: Optional[str], user=None,
         notes.extend(kpi["notes"])
     # 规划参数核查（PCI 复用距离/模值、TAC 插花）：内部已全容错，返回结构化子块
     planning = _safe("规划核查",
-                     lambda: planning_service.check_planning(resolved, network_type, user))
+                     lambda: _check_planning(resolved, network_type, user))
     return {
         "cell_name": resolved, "network_type": network_type,
         "identity": identity, "params": params, "alarms": alarms,
