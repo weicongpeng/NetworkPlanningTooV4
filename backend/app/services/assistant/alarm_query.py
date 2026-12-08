@@ -39,7 +39,7 @@ def _parse_day(value: Any, end_of_day: bool = False) -> Optional[datetime]:
 
 def alarm_coverage(db, user=None) -> Optional[Dict[str, Any]]:
     """告警数据集覆盖范围（只读 Workbook 元数据，不扫行表）。无告警数据返回 None。"""
-    q = db.query(Workbook).filter(Workbook.file_type == ALARM_TYPE)
+    q = db.query(Workbook).filter(Workbook.file_type == ALARM_TYPE, Workbook.deleted_at.is_(None))
     f = group_sql_filter(Workbook.city, Workbook.operator, user)
     if f is not None:
         q = q.filter(f)

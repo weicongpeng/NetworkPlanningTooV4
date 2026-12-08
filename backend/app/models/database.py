@@ -158,6 +158,10 @@ class Workbook(Base):
     remark = Column(Text, nullable=True)
     created_at = Column(String(30), nullable=False)
     updated_at = Column(String(30), nullable=True)
+    # 软删除标记：非空表示已从列表移除、行数据正由后台分批物理清理。
+    # 大表（station_metric_rows 可达数百万行）不能在一次请求里同步删完，
+    # 先打标记让列表立即消失，再交给后台小事务清理。
+    deleted_at = Column(String(30), nullable=True)
 
     __table_args__ = (
         Index("idx_workbooks_user_type", "user_id", "file_type"),

@@ -956,10 +956,12 @@ async def delete_data(data_id: str, force: bool = False, current_user=Depends(re
     try:
         # 网优助手基站参数/指标数据集走独立删除路径
         from app.services.assistant import ingest_service as _ingest
-        if data_service.index.get(data_id) is None and _ingest.delete_dataset(data_id):
-            return {"success": True, "message": "删除成功"}
+        if data_service.index.get(data_id) is None:
+            if await run_in_threadpool(_ingest.delete_dataset, data_id):
+                return {"success": True, "message": "删除成功"}
 
-        result = data_service.delete_data(data_id, force=force)
+        # 删除会涉及大表的数据库清理，必须放线程池执行，否则阻塞事件循环拖死全部接口
+        result = await run_in_threadpool(data_service.delete_data, data_id, force)
         message = "删除成功" if result else "删除失败"
         if force and result:
             message = "已从索引中移除（部分文件可能需要手动清理）"

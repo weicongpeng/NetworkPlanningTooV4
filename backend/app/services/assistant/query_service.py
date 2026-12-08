@@ -36,7 +36,7 @@ _MAX_ROWS_FOR_MODEL = 30
 def data_overview(user=None) -> Dict[str, Any]:
     """汇总模型可读的全部数据：数据集 + 全量工参 + 数据目录。"""
     with SessionLocal() as db:
-        q = db.query(Workbook).filter(Workbook.file_type == "full_params")
+        q = db.query(Workbook).filter(Workbook.file_type == "full_params", Workbook.deleted_at.is_(None))
         f = group_sql_filter(Workbook.city, Workbook.operator, user)
         if f is not None:
             q = q.filter(f)

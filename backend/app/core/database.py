@@ -134,6 +134,9 @@ def init_db():
         wb_cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(workbooks)").fetchall()]
         if "remark" not in wb_cols:
             conn.exec_driver_sql("ALTER TABLE workbooks ADD COLUMN remark TEXT")
+        # 迁移：软删除标记（大表行数据改为后台分批清理）
+        if "deleted_at" not in wb_cols:
+            conn.exec_driver_sql("ALTER TABLE workbooks ADD COLUMN deleted_at VARCHAR(30)")
 
         # 迁移：geo_files 表添加导入提醒列（NULL=存量未检查，回填后写 JSON 数组）
         gf_cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(geo_files)").fetchall()]

@@ -531,7 +531,10 @@ def list_datasets(user=None) -> List[Dict[str, Any]]:
     """
     from app.services.data_group import group_sql_filter
     with SessionLocal() as db:
-        q = db.query(Workbook).filter(Workbook.file_type.in_(DATASET_TYPES))
+        q = db.query(Workbook).filter(
+            Workbook.file_type.in_(DATASET_TYPES),
+            Workbook.deleted_at.is_(None),
+        )
         f = group_sql_filter(Workbook.city, Workbook.operator, user)
         if f is not None:
             q = q.filter(f)

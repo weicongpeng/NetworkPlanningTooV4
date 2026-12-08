@@ -10,6 +10,7 @@ import shutil
 import glob
 import re
 import math
+import time
 from datetime import datetime
 from typing import List, Optional, Dict, Any, Set, Tuple
 from pathlib import Path
@@ -600,7 +601,8 @@ class DataService:
         try:
             users = db.query(User).all()
             user_name_map = {u.id: u.username for u in users}
-            for wb in db.query(Workbook).order_by(Workbook.created_at.desc()).all():
+            for wb in db.query(Workbook).filter(
+                    Workbook.deleted_at.is_(None)).order_by(Workbook.created_at.desc()).all():
                 entries[wb.id] = {
                     "id": wb.id, "name": wb.name, "type": "excel",
                     "fileType": wb.file_type, "size": wb.size,
@@ -643,7 +645,8 @@ class DataService:
             user_name_map: Dict[int, str] = {u.id: u.username for u in users}
 
             # 1) Workbooks (Excel 工参)
-            for wb in db.query(Workbook).order_by(Workbook.created_at.desc()).all():
+            for wb in db.query(Workbook).filter(
+                    Workbook.deleted_at.is_(None)).order_by(Workbook.created_at.desc()).all():
                 self.index[wb.id] = {
                     "id": wb.id,
                     "name": wb.name,
@@ -1131,7 +1134,8 @@ class DataService:
         """DB 里有记录的数据集 id（有记录说明条目不该被当成幽灵清掉）。"""
         db = SessionLocal()
         try:
-            ids = {row[0] for row in db.query(Workbook.id).all()}
+            ids = {row[0] for row in db.query(Workbook.id).filter(
+                Workbook.deleted_at.is_(None)).all()}
             ids |= {row[0] for row in db.query(GeoFile.id).all()}
             ids |= {row[0] for row in db.query(Layer.id).all()}
             return ids
@@ -8211,22 +8215,28 @@ class DataService:
         except Exception as e:
             deletion_errors.append(f"{upload_dir}/{data_id}.*: {str(e)}")
 
-        # 4. 清理 SQLite 中的数据
-        #    子表必须先于 workbooks 删除：station_param_rows / station_metric_rows
-        #    对 workbooks.id 有外键约束，漏删会让 DELETE FROM workbooks 抛
-        #    IntegrityError 并回滚整个事务（网优助手数据集删不掉的根因）。
+        # 4. 清理 SQLite：小表同步删，指标行（可达数百万）交给后台分批物理删除。
+        #    子表对 workbooks.id 有外键，所以 workbook 只打软删标记，等行数据清完再物理删。
         db = SessionLocal()
         try:
-            deleted_metrics = db.query(StationMetricRow).filter(StationMetricRow.workbook_id == data_id).delete()
-            deleted_params = db.query(StationParamRow).filter(StationParamRow.workbook_id == data_id).delete()
-            deleted_alarms = db.query(StationAlarmRow).filter(StationAlarmRow.workbook_id == data_id).delete()
-            deleted_sectors = db.query(Sector).filter(Sector.workbook_id == data_id).delete()
-            deleted_sites = db.query(Site).filter(Site.workbook_id == data_id).delete()
-            deleted_wb = db.query(Workbook).filter(Workbook.id == data_id).delete()
-            deleted_geo = db.query(GeoFile).filter(GeoFile.id == data_id).delete()
-            deleted_layer = db.query(Layer).filter(Layer.id == data_id).delete()
+            deleted_metrics = 0
+            deleted_params = db.query(StationParamRow).filter(
+                StationParamRow.workbook_id == data_id).delete(synchronize_session=False)
+            deleted_alarms = db.query(StationAlarmRow).filter(
+                StationAlarmRow.workbook_id == data_id).delete(synchronize_session=False)
+            deleted_sectors = db.query(Sector).filter(
+                Sector.workbook_id == data_id).delete(synchronize_session=False)
+            deleted_sites = db.query(Site).filter(
+                Site.workbook_id == data_id).delete(synchronize_session=False)
+            deleted_geo = db.query(GeoFile).filter(GeoFile.id == data_id).delete(synchronize_session=False)
+            deleted_layer = db.query(Layer).filter(Layer.id == data_id).delete(synchronize_session=False)
+            wb = db.query(Workbook).filter(Workbook.id == data_id).first()
+            if wb is not None:
+                wb.deleted_at = datetime.now().isoformat()
             db.commit()
-            safe_print(f"[DataService] SQLite 清理完成: workbook={deleted_wb}, sites={deleted_sites}, sectors={deleted_sectors}, geo={deleted_geo}, layer={deleted_layer}, metric_rows={deleted_metrics}, param_rows={deleted_params}, alarm_rows={deleted_alarms}")
+            safe_print(f"[DataService] SQLite 元数据清理完成: sites={deleted_sites}, sectors={deleted_sectors}, "
+                       f"geo={deleted_geo}, layer={deleted_layer}, param_rows={deleted_params}, "
+                       f"alarm_rows={deleted_alarms}, workbook={1 if wb else 0}（指标行转后台清理）")
         except Exception as e:
             db.rollback()
             deletion_errors.append(f"SQLite: {str(e)}")
@@ -8234,9 +8244,7 @@ class DataService:
         finally:
             db.close()
 
-        # 4.1 残留校验：DB 记录仍在说明删除并未真正生效。此时不能删索引假装成功——
-        #     列表接口会 merge _ingest.list_datasets()（直查 workbooks），启动时
-        #     _load_index() 又会把 DB 里的条目合并回 index.json，表现为「删了又回来」。
+        # 4.1 残留校验：软删标记已生效即视为删除成功；只有标记都没写进去才算失败。
         if data_id in self._known_db_ids():
             safe_print(f"[DataService] 数据 {data_id} 仍存在于 SQLite，取消删除（索引保持不变）")
             return False
@@ -8260,8 +8268,54 @@ class DataService:
 
         safe_print(f"[DataService] 数据 {data_id} 已从索引中移除")
 
-        # 7. 如果是强制删除且有错误，仍然返回成功（因为索引已更新）
+        # 7. 指标行与 workbook 物理删除转后台，避免几百万行的单事务把请求拖到超时
+        self._schedule_workbook_delete(data_id)
+
+        # 8. 如果是强制删除且有错误，仍然返回成功（因为索引已更新）
         return True
+
+    def _schedule_workbook_delete(self, data_id: str) -> None:
+        """后台分批物理删除已软删的 workbook 及其指标行。
+
+        单个指标文件可达数百万行，同步 DELETE 会把请求拖到 120 秒代理超时并锁住
+        整个数据库；这里按主键小批删除、逐批提交，删完行数据后再删 workbook 本身。
+        """
+        def _run() -> None:
+            try:
+                db = SessionLocal()
+                try:
+                    deleted = 0
+                    while True:
+                        batch = [row[0] for row in db.query(StationMetricRow.id).filter(
+                            StationMetricRow.workbook_id == data_id).limit(50000).all()]
+                        if not batch:
+                            break
+                        deleted += db.query(StationMetricRow).filter(
+                            StationMetricRow.id.in_(batch)).delete(synchronize_session=False)
+                        db.commit()
+                        # 让出 GIL 与数据库写窗口，避免清理期间其它请求排队
+                        time.sleep(0.02)
+                    db.query(StationParamRow).filter(
+                        StationParamRow.workbook_id == data_id).delete(synchronize_session=False)
+                    db.query(StationAlarmRow).filter(
+                        StationAlarmRow.workbook_id == data_id).delete(synchronize_session=False)
+                    db.query(Sector).filter(
+                        Sector.workbook_id == data_id).delete(synchronize_session=False)
+                    db.query(Site).filter(Site.workbook_id == data_id).delete(synchronize_session=False)
+                    db.query(Workbook).filter(Workbook.id == data_id).delete(synchronize_session=False)
+                    db.commit()
+                    safe_print(f"[DataService] 后台清理完成: {data_id}（指标行 {deleted}）")
+                finally:
+                    db.close()
+            except Exception as e:  # noqa: BLE001
+                safe_print(f"[DataService] 后台清理失败 {data_id}: {e}")
+
+        # 测试里同步执行：daemon 线程会在用例结束后继续写共享测试库，干扰后续用例
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            _run()
+            return
+        import threading
+        threading.Thread(target=_run, daemon=True, name=f"wb-del-{data_id[:8]}").start()
 
     def preview_data(self, data_id: str, rows: int = 100) -> Optional[Dict]:
         """预览数据（优先 SQLite，回退到 Excel 文件读取）"""
@@ -8349,7 +8403,8 @@ class DataService:
             results = []
 
             # 1) Workbooks (Excel 工参)
-            q_wb = db.query(Workbook).order_by(Workbook.created_at.desc())
+            q_wb = db.query(Workbook).filter(
+                Workbook.deleted_at.is_(None)).order_by(Workbook.created_at.desc())
             f_wb = group_sql_filter(Workbook.city, Workbook.operator, user)
             if f_wb is not None:
                 q_wb = q_wb.filter(f_wb)

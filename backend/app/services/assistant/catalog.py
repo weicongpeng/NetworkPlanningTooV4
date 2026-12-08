@@ -29,7 +29,7 @@ def _group(model, user):
 
 
 def _visible_metric_workbooks(db, user=None):
-    q = db.query(Workbook).filter(Workbook.file_type == METRIC_TYPE)
+    q = db.query(Workbook).filter(Workbook.file_type == METRIC_TYPE, Workbook.deleted_at.is_(None))
     f = _group(Workbook, user)
     if f is not None:
         q = q.filter(f)
@@ -136,7 +136,7 @@ def _sector_scope(user) -> Dict[str, Any]:
 def _param_scope(user) -> Dict[str, Any]:
     """参数数据集：从 Workbook.metadata_json 的列画像里取动态参数键。"""
     with SessionLocal() as db:
-        q = db.query(Workbook).filter(Workbook.file_type == PARAM_TYPE)
+        q = db.query(Workbook).filter(Workbook.file_type == PARAM_TYPE, Workbook.deleted_at.is_(None))
         f = _group(Workbook, user)
         if f is not None:
             q = q.filter(f)
