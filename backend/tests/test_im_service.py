@@ -664,6 +664,10 @@ def test_new_group_ops_are_whitelisted(db):
         assert op in im_ops.OPS
 
 
+def test_assistant_report_op_is_whitelisted():
+    assert "assistant_report_get" in im_ops.OPS
+
+
 def _unread_count(db, conv_id, user_id):
     return int(db.query(im_service.ImConversationMember).filter(
         im_service.ImConversationMember.conversation_id == conv_id,

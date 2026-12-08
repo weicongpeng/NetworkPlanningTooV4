@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from app.core.config import settings
 from app.core.security import require_assistant
-from app.services import chunk_upload_service
+from app.services import chunk_upload_service, im_desktop_proxy
 from app.services.assistant import (
     chat_service, diagnosis, ingest_service, llm_client, llm_config, planning_config,
     query_service, rule_admin, share_link,
@@ -311,8 +311,15 @@ async def list_reports(cell_name: str | None = None,
 
 
 @router.get("/reports/{report_id}")
-async def get_report(report_id: int, current_user=Depends(require_assistant)) -> Dict[str, Any]:
-    report = diagnosis.service.get_report(report_id, current_user)
+async def get_report(report_id: int, from_im: int = 0,
+                     current_user=Depends(require_assistant)) -> Dict[str, Any]:
+    # IM 卡片里的 report_id 来自服务器库（手机端生成）；桌面共享模式本机库
+    # 不同步 assistant_reports，需经 IM relay 回服务器按真实用户和数据组读取。
+    # from_im 只用于区分来源，避免本机历史报告被同号代理到服务器。
+    if from_im and im_desktop_proxy.is_shared_desktop():
+        report = im_desktop_proxy.forward("assistant_report_get", {"report_id": report_id})
+    else:
+        report = diagnosis.service.get_report(report_id, current_user)
     if report is None:
         raise HTTPException(status_code=404, detail="报告不存在或不属于当前数据组")
     return {"success": True, **report}

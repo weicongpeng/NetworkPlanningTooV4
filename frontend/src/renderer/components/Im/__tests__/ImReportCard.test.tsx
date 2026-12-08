@@ -54,7 +54,7 @@ describe('ImReportCard 摘要与展开', () => {
 
     const detail = await screen.findByTestId('report-detail')
     expect(detail.textContent).toBe('A1')
-    expect(mocks.getReport).toHaveBeenCalledWith(7)
+    expect(mocks.getReport).toHaveBeenCalledWith(7, true)
 
     fireEvent.click(screen.getByTitle('关闭'))
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -76,6 +76,9 @@ describe('ImReportCard 摘要与展开', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /诊断报告 · A1/ }))
 
-    expect((await screen.findByRole('dialog')).style.top).toBe('32px')
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.style.top).toBe('32px')
+    // IM 窗口是 z-[6000]，详情必须更高，否则被聊天窗口盖住
+    expect(dialog.className).toContain('z-[10020]')
   })
 })

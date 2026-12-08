@@ -127,6 +127,36 @@ def test_report_persisted_and_group_isolated(diag_db):
     db.close()
 
 
+def test_im_report_endpoint_uses_relay_in_shared_desktop(diag_db, monkeypatch):
+    """IM 分享的报告在桌面共享模式必须回服务器读，不能查本机库。"""
+    import asyncio
+
+    from app.api.v1.endpoints import assistant
+    from app.services import im_desktop_proxy
+
+    report = _build(diag_db)
+    calls = []
+    monkeypatch.setattr(im_desktop_proxy, "is_shared_desktop", lambda: True)
+    monkeypatch.setattr(
+        im_desktop_proxy, "forward",
+        lambda op, args: calls.append((op, args)) or {
+            "report_id": report["report_id"], "cell_name": CELL,
+        },
+    )
+
+    result = asyncio.run(assistant.get_report(
+        report["report_id"], from_im=1, current_user=FakeUser()))
+
+    assert result["success"] is True
+    assert calls == [("assistant_report_get", {"report_id": report["report_id"]})]
+
+    calls.clear()
+    result = asyncio.run(assistant.get_report(
+        report["report_id"], from_im=0, current_user=FakeUser()))
+    assert calls == []
+    assert result["report_id"] == report["report_id"]
+
+
 def test_unknown_cell_is_reported_with_candidates(diag_db):
     from app.services.assistant.diagnosis import service
 

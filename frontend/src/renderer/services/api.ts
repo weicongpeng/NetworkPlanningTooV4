@@ -2882,8 +2882,10 @@ export const assistantApi = {
     success: boolean; data: DiagnosisReportSummary[]; total: number
   }> => apiClient.get('/assistant/reports', { params: { cell_name: cellName } }),
 
-  getReport: async (id: number): Promise<{ success: boolean } & DiagnosisReport> =>
-    apiClient.get(`/assistant/reports/${id}`),
+  getReport: async (id: number, fromIm = false): Promise<{ success: boolean } & DiagnosisReport> =>
+    apiClient.get(`/assistant/reports/${id}`, {
+      params: fromIm ? { from_im: 1 } : undefined,
+    }),
 
   /** 切换 KPI 口径（忙时/全天）：只重算指标槽位，规则结论不变 */
   recomputeKpi: async (payload: {

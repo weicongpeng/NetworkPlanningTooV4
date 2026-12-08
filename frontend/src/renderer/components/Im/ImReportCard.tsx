@@ -29,7 +29,7 @@ export function ImReportCard({ contentText }: { contentText: string | null | und
     setFailed(false)
     setLoading(true)
     try {
-      const res = await assistantApi.getReport(reportId)
+      const res = await assistantApi.getReport(reportId, true)
       if (res.success) setReport(res)
       else setFailed(true)
     } catch {
@@ -67,7 +67,7 @@ export function ImReportCard({ contentText }: { contentText: string | null | und
           role="dialog"
           aria-modal="true"
           aria-label={t('im.message.reportDetailTitle', '诊断报告详情')}
-          className="fixed inset-x-0 bottom-0 z-[120] flex items-center justify-center bg-black/60 p-4"
+          className="fixed inset-x-0 bottom-0 z-[10020] flex items-center justify-center bg-black/60 p-4"
           style={{ top: desktopMode ? DESKTOP_TITLEBAR_HEIGHT : 0 }}
           onMouseDown={event => { if (event.target === event.currentTarget) close() }}
         >

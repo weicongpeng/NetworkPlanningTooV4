@@ -240,6 +240,34 @@ def op_forward_messages(db: Session, user_id: int, *, message_ids: list,
     return result
 
 
+def op_assistant_report_get(db: Session, user_id: int, *, report_id: int, **_: Any) -> dict:
+    """IM relay 白名单：按 relay 解析出的真实用户读取诊断报告。
+
+    桌面共享模式只同步数据集/任务，不同步 assistant_reports；手机端分享的
+    report_id 属于服务器库，必须经 relay 回服务器按同一数据组读取。
+    """
+    from fastapi import HTTPException
+
+    from app.models.database import User
+    from app.services.assistant.diagnosis import service as diagnosis_service
+
+    if isinstance(report_id, bool):
+        raise HTTPException(status_code=400, detail="IM_BAD_REPORT_ID")
+    try:
+        rid = int(report_id)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="IM_BAD_REPORT_ID")
+    if rid <= 0:
+        raise HTTPException(status_code=400, detail="IM_BAD_REPORT_ID")
+    user = db.query(User).filter(User.id == int(user_id)).first()
+    if user is None:
+        raise HTTPException(status_code=404, detail="IM_RELAY_NO_USER")
+    report = diagnosis_service.get_report(rid, user)
+    if report is None:
+        raise HTTPException(status_code=404, detail="报告不存在或不属于当前数据组")
+    return report
+
+
 OPS: Dict[str, Callable] = {
     "list_conversations": op_list_conversations,
     "get_conversation": op_get_conversation,
@@ -266,6 +294,7 @@ OPS: Dict[str, Callable] = {
     "attachment_cancel": op_attachment_cancel,
     "attachment_download": op_attachment_download,
     "attachment_urls": op_attachment_urls,
+    "assistant_report_get": op_assistant_report_get,
 }
 
 
