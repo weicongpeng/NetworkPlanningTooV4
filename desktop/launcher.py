@@ -344,9 +344,18 @@ def _create_bound_socket(data_root: Optional[Path] = None) -> Tuple[socket.socke
 def _start_server(sock: socket.socket) -> Tuple[Any, threading.Thread]:
     import uvicorn
 
-    from app.api import create_app
+    try:
+        from app.api import create_app
+    except Exception:
+        _log.exception("后端模块导入失败，应用无法启动")
+        raise
+    try:
+        app = create_app()
+    except Exception:
+        _log.exception("后端应用初始化失败，应用无法启动")
+        raise
 
-    config = uvicorn.Config(create_app(), log_config=None, log_level="warning", access_log=False)
+    config = uvicorn.Config(app, log_config=None, log_level="warning", access_log=False)
     server = uvicorn.Server(config)
     thread = threading.Thread(
         target=server.run, kwargs={"sockets": [sock]}, name="npt-uvicorn", daemon=True

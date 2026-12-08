@@ -62,6 +62,8 @@ hiddenimports = [
     "h11",
     # pandas 按引擎名动态导入；现网工参合并改用 xlsxwriter 流式写出
     "xlsxwriter",
+    # 0.0.106 启动卡死排查：新增的诊断子模块显式收集，避免冻结环境相对导入漏收
+    "app.services.assistant.diagnosis.carrier_balance",
 ]
 
 a = Analysis(
