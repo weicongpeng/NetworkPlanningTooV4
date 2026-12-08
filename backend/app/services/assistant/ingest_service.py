@@ -552,9 +552,10 @@ def _ensure_row_cleanup_worker() -> None:
         while True:
             workbook_id = _ROW_CLEANUP_QUEUE.get()
             try:
-                with SessionLocal() as db:
-                    for model in (StationParamRow, StationMetricRow, StationAlarmRow):
-                        while True:
+                for model in (StationParamRow, StationMetricRow, StationAlarmRow):
+                    while True:
+                        db = SessionLocal()
+                        try:
                             ids = db.execute(
                                 select(model.id).where(model.workbook_id == workbook_id)
                                 .limit(_ROW_CLEANUP_BATCH)
@@ -563,8 +564,10 @@ def _ensure_row_cleanup_worker() -> None:
                                 break
                             db.execute(delete(model).where(model.id.in_(ids)))
                             db.commit()
-                            # 让出 GIL 并给其它请求留出数据库写窗口
-                            time.sleep(0.02)
+                        finally:
+                            db.close()  # 每批归还连接，避免清理线程长期占满连接池
+                        # 让出 GIL 并给其它请求留出数据库写窗口
+                        time.sleep(0.15)
                 logger.info("dataset row cleanup done: %s", workbook_id)
             except Exception:  # noqa: BLE001
                 logger.exception("dataset row cleanup failed: %s", workbook_id)

@@ -16,6 +16,10 @@ engine = create_engine(
     DATABASE_URL,
     # 批量入库与桌面同步会并发写 SQLite；默认 5 秒锁等待过短，直接报 database is locked
     connect_args={"check_same_thread": False, "timeout": 60},
+    # 长轮询与后台清理会让连接占用时间变长，扩大池避免 QueuePool 耗尽（默认 5+10）
+    pool_size=10,
+    max_overflow=20,
+    pool_timeout=60,
     echo=False,
 )
 

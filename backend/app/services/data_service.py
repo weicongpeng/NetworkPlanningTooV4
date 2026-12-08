@@ -11,6 +11,7 @@ import glob
 import re
 import math
 import time
+import threading
 from datetime import datetime
 from typing import List, Optional, Dict, Any, Set, Tuple
 from pathlib import Path
@@ -24,6 +25,9 @@ from app.models.database import Workbook, Site, Sector, GeoFile, Layer, StationP
 from app.models.schemas import DataItem, DataType, DataStatus, SiteData
 from app.utils.excel_columns import dedupe_column_names
 from app.utils.file_integrity import save_workbook_atomic
+
+# 后台删除清理全局串行：SQLite 是单写库，并发清理只会互相抢写锁把连接池拖满
+_ROW_DELETE_LOCK = threading.Lock()
 
 # 设置stdout编码为utf-8，避免Windows下GBK编码问题
 if sys.platform == "win32":
@@ -8296,43 +8300,48 @@ class DataService:
         """后台分批物理删除已软删的 workbook 及其指标行。
 
         单个指标文件可达数百万行，同步 DELETE 会把请求拖到 120 秒代理超时并锁住
-        整个数据库；这里按主键小批删除、逐批提交，删完行数据后再删 workbook 本身。
+        整个数据库；这里按主键小批删除、每批用独立短连接（不长期占用连接池）、
+        全局串行执行并限速，删完行数据后再删 workbook 本身。
         """
         def _run() -> None:
-            try:
-                db = SessionLocal()
+            with _ROW_DELETE_LOCK:
                 try:
                     deleted = 0
                     while True:
-                        batch = [row[0] for row in db.query(StationMetricRow.id).filter(
-                            StationMetricRow.workbook_id == data_id).limit(50000).all()]
-                        if not batch:
-                            break
-                        deleted += db.query(StationMetricRow).filter(
-                            StationMetricRow.id.in_(batch)).delete(synchronize_session=False)
+                        db = SessionLocal()
+                        try:
+                            batch = [row[0] for row in db.query(StationMetricRow.id).filter(
+                                StationMetricRow.workbook_id == data_id).limit(20000).all()]
+                            if not batch:
+                                break
+                            deleted += db.query(StationMetricRow).filter(
+                                StationMetricRow.id.in_(batch)).delete(synchronize_session=False)
+                            db.commit()
+                        finally:
+                            db.close()  # 每批归还连接，避免连接池被清理线程长期占满
+                        # 留出写窗口，避免清理期间其它请求排队超时
+                        time.sleep(0.15)
+                    db = SessionLocal()
+                    try:
+                        db.query(StationParamRow).filter(
+                            StationParamRow.workbook_id == data_id).delete(synchronize_session=False)
+                        db.query(StationAlarmRow).filter(
+                            StationAlarmRow.workbook_id == data_id).delete(synchronize_session=False)
+                        db.query(Sector).filter(
+                            Sector.workbook_id == data_id).delete(synchronize_session=False)
+                        db.query(Site).filter(Site.workbook_id == data_id).delete(synchronize_session=False)
+                        db.query(Workbook).filter(Workbook.id == data_id).delete(synchronize_session=False)
                         db.commit()
-                        # 让出 GIL 与数据库写窗口，避免清理期间其它请求排队
-                        time.sleep(0.02)
-                    db.query(StationParamRow).filter(
-                        StationParamRow.workbook_id == data_id).delete(synchronize_session=False)
-                    db.query(StationAlarmRow).filter(
-                        StationAlarmRow.workbook_id == data_id).delete(synchronize_session=False)
-                    db.query(Sector).filter(
-                        Sector.workbook_id == data_id).delete(synchronize_session=False)
-                    db.query(Site).filter(Site.workbook_id == data_id).delete(synchronize_session=False)
-                    db.query(Workbook).filter(Workbook.id == data_id).delete(synchronize_session=False)
-                    db.commit()
+                    finally:
+                        db.close()
                     safe_print(f"[DataService] 后台清理完成: {data_id}（指标行 {deleted}）")
-                finally:
-                    db.close()
-            except Exception as e:  # noqa: BLE001
-                safe_print(f"[DataService] 后台清理失败 {data_id}: {e}")
+                except Exception as e:  # noqa: BLE001
+                    safe_print(f"[DataService] 后台清理失败 {data_id}: {e}")
 
         # 测试里同步执行：daemon 线程会在用例结束后继续写共享测试库，干扰后续用例
         if os.environ.get("PYTEST_CURRENT_TEST"):
             _run()
             return
-        import threading
         threading.Thread(target=_run, daemon=True, name=f"wb-del-{data_id[:8]}").start()
 
     def preview_data(self, data_id: str, rows: int = 100) -> Optional[Dict]:
