@@ -2,8 +2,10 @@
  * KPI 趋势图：WebView 内联 SVG 绘制，不新增绘图原生依赖。
  * 数据映射与网页端 Charts.tsx 一致；null 处断线（connectNulls:false）。
  */
-import React, { useMemo } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  View, Text, StyleSheet, ScrollView, TouchableOpacity, TouchableWithoutFeedback, Modal,
+} from 'react-native';
 import { WebView } from 'react-native-webview';
 
 import type { AssistantChart } from '../../services/assistantApi';
@@ -149,7 +151,10 @@ function chartSvg(chart: AssistantChart, colors: AppColors): string {
 }
 
 /** 完整图表文档：手机端 WebView 与分享出去的 HTML 报告共用，保留点击预览 */
-export function chartHtml(chart: AssistantChart, colors: AppColors): string {
+export function chartHtml(chart: AssistantChart, colors: AppColors,
+  options?: { nativeTip?: boolean }): string {
+  // nativeTip=true 时由 RN 层渲染悬浮指标列表：WebView 高度有限，HTML 浮层会被裁掉。
+  const nativeTip = !!options?.nativeTip;
   const categories = chart.x?.categories || [];
   const names = (chart.series || []).filter((s) => Array.isArray(s.data))
     .map((s) => s.name || '序列');
@@ -160,7 +165,8 @@ var CATS=${jsJson(categories)};
 var DATA=${jsJson(values)};
 var NAMES=${jsJson(names)};
 var COLORS=${jsJson(SERIES_COLORS.slice(0, names.length))};
-var W=${WIDTH}, X0=${PAD.l}, X1=${WIDTH - PAD.r}, Y0=${PAD.t}, Y1=${HEIGHT - PAD.b}, MIN=${min}, MAX=${max};
+var W=${WIDTH}, H=${HEIGHT}, X0=${PAD.l}, X1=${WIDTH - PAD.r}, Y0=${PAD.t}, Y1=${HEIGHT - PAD.b}, MIN=${min}, MAX=${max};
+var NATIVE_TIP=${nativeTip ? 'true' : 'false'};
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 function fmt(v){
   if(v===null||v===undefined||!isFinite(v))return '—';
@@ -168,36 +174,63 @@ function fmt(v){
 }
 function cx(i){return X0+(X1-X0)*(CATS.length===1?0.5:i/(CATS.length-1));}
 function cy(v){return Y0+(MAX-v)/(MAX-MIN)*(Y1-Y0);}
-function hideTip(){document.getElementById('tip').style.display='none';}
+function hideCursor(){var c=document.getElementById('cursor');if(c)c.style.display='none';}
+function hideTip(){var t=document.getElementById('tip');if(t)t.style.display='none';}
 function showAt(clientX){
   var svg=document.querySelector('svg');
-  if(!svg||!CATS.length)return;
+  if(!svg||!CATS.length)return -1;
   var rect=svg.getBoundingClientRect();
-  if(!rect.width)return;
+  if(!rect.width)return -1;
   var sx=(clientX-rect.left)/rect.width*W;
   var i=Math.max(0,Math.min(CATS.length-1,Math.round((sx-X0)/(X1-X0)*(CATS.length-1))));
   var px=cx(i);
-  document.getElementById('cursor').style.display='';
-  document.getElementById('cursorLine').setAttribute('x1',px);
-  document.getElementById('cursorLine').setAttribute('x2',px);
+  var cursor=document.getElementById('cursor');
+  if(cursor)cursor.style.display='';
+  var line=document.getElementById('cursorLine');
+  if(line){line.setAttribute('x1',px);line.setAttribute('x2',px);}
   DATA.forEach(function(row,k){
     var dot=document.getElementById('dot'+k), v=row[i];
     if(!dot)return;
     if(v!==null&&isFinite(v)){dot.style.display='';dot.setAttribute('cx',px);dot.setAttribute('cy',cy(v));}
     else dot.style.display='none';
   });
-  var tip=document.getElementById('tip');
-  tip.innerHTML='<div class="head"><span>'+esc(CATS[i])+'</span><span class="close" onclick="event.stopPropagation();hideTip()">×</span></div>'
-    +DATA.map(function(row,k){
-      return '<div class="row"><i style="background:'+COLORS[k%COLORS.length]+'"></i><span class="nm">'+esc(NAMES[k])+'</span><b>'+fmt(row[i])+'</b></div>';
-    }).join('');
-  tip.style.display='block';
-  var left=Math.max(4,Math.min(px/W*rect.width+10,rect.width-tip.offsetWidth-4));
-  tip.style.left=left+'px';
+  if(!NATIVE_TIP){
+    var tip=document.getElementById('tip');
+    if(tip){
+      tip.innerHTML='<div class="head"><span>'+esc(CATS[i])+'</span><span class="close" onclick="event.stopPropagation();hideTip()">×</span></div>'
+        +DATA.map(function(row,k){
+          return '<div class="row"><i style="background:'+COLORS[k%COLORS.length]+'"></i><span class="nm">'+esc(NAMES[k])+'</span><b>'+fmt(row[i])+'</b></div>';
+        }).join('');
+      tip.style.display='block';
+      var left=Math.max(4,Math.min(px/W*rect.width+10,rect.width-tip.offsetWidth-4));
+      tip.style.left=left+'px';
+    }
+  }
+  return i;
+}
+function inPlot(e){
+  var svg=document.querySelector('svg');
+  if(!svg)return false;
+  var r=svg.getBoundingClientRect();
+  if(!r.width||!r.height)return false;
+  var sx=(e.clientX-r.left)/r.width*W;
+  var sy=(e.clientY-r.top)/r.height*H;
+  return sx>=X0-8&&sx<=X1+8&&sy>=Y0-8&&sy<=Y1+26;
+}
+function notify(type,index){
+  if(NATIVE_TIP&&window.ReactNativeWebView){
+    window.ReactNativeWebView.postMessage(JSON.stringify(index===undefined?{type:type}:{type:type,index:index}));
+  }
 }
 document.addEventListener('click',function(e){
   if(e.target.closest&&e.target.closest('#tip'))return;
-  showAt(e.clientX);
+  if(!inPlot(e)){
+    hideCursor();
+    if(NATIVE_TIP)notify('hide');else hideTip();
+    return;
+  }
+  var i=showAt(e.clientX);
+  if(i>=0)notify('show',i);
 });
 `;
   const style = `html,body{height:100%;margin:0;overflow:hidden}`
@@ -214,29 +247,106 @@ document.addEventListener('click',function(e){
     + `<script>${script}</script></body></html>`;
 }
 
+function formatTipValue(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—';
+  const n = Number(value);
+  return Math.abs(n) >= 1000 ? n.toFixed(0) : String(Number(n.toFixed(4)));
+}
+
 export default function TrendChart({ chart, colors }: { chart: AssistantChart; colors: AppColors }) {
-  const html = useMemo(() => chartHtml(chart, colors), [chart, colors]);
+  const html = useMemo(() => chartHtml(chart, colors, { nativeTip: true }), [chart, colors]);
   const series = (chart.series || []).filter((s) => Array.isArray(s.data));
+  const categories = chart.x?.categories || [];
+  const cardRef = useRef<View>(null);
+  const webviewRef = useRef<WebView>(null);
+  const [tipIndex, setTipIndex] = useState<number | null>(null);
+  const [tipTop, setTipTop] = useState(8);
+
+  const closeTip = () => {
+    setTipIndex(null);
+    webviewRef.current?.injectJavaScript('hideCursor();true;');
+  };
+
+  const onMessage = (event: any) => {
+    try {
+      const data = JSON.parse(event.nativeEvent.data);
+      if (data.type === 'show' && Number.isInteger(data.index)) {
+        // Modal 是独立全屏层，这里拿到的 pageY 正好是屏幕坐标
+        cardRef.current?.measure((_x, _y, _w, _h, _pageX, pageY) => setTipTop(pageY + 6));
+        setTipIndex(data.index);
+      } else {
+        setTipIndex(null);
+      }
+    } catch {
+      setTipIndex(null);
+    }
+  };
+
   return (
-    <View style={[styles.card, { borderColor: colors.cardBorder, backgroundColor: colors.card }]}>
-      <WebView
-        source={{ html }}
-        style={styles.chart}
-        scrollEnabled={false}
-        originWhitelist={['*']}
-      />
-      {series.length > 1 && (
-        <View style={styles.legend}>
-          {series.map((s, i) => (
-            <View key={i} style={styles.legendItem}>
-              <View style={[styles.swatch, { backgroundColor: SERIES_COLORS[i % SERIES_COLORS.length] }]} />
-              <Text style={[styles.legendText, { color: colors.textSecondary }]} numberOfLines={1}>
-                {s.name || `序列${i + 1}`}
-              </Text>
+    <View style={styles.wrap}>
+      <View ref={cardRef} collapsable={false}
+            style={[styles.card, { borderColor: colors.cardBorder, backgroundColor: colors.card }]}>
+          <WebView
+            ref={webviewRef}
+            source={{ html }}
+            style={styles.chart}
+          scrollEnabled={false}
+          originWhitelist={['*']}
+          onMessage={onMessage}
+        />
+        {series.length > 1 && (
+          <View style={styles.legend}>
+            {series.map((s, i) => (
+              <View key={i} style={styles.legendItem}>
+                <View style={[styles.swatch, { backgroundColor: SERIES_COLORS[i % SERIES_COLORS.length] }]} />
+                <Text style={[styles.legendText, { color: colors.textSecondary }]} numberOfLines={1}>
+                  {s.name || `序列${i + 1}`}
+                </Text>
+              </View>
+            ))}
+          </View>
+        )}
+      </View>
+
+      <Modal visible={tipIndex !== null} transparent animationType="none"
+             onRequestClose={closeTip}>
+        <View style={styles.modalOverlay}>
+          <TouchableWithoutFeedback onPress={closeTip}>
+            <View style={StyleSheet.absoluteFill} />
+          </TouchableWithoutFeedback>
+          {tipIndex !== null && (
+            <View style={[
+              styles.tip,
+              { marginTop: tipTop, backgroundColor: colors.card, borderColor: colors.cardBorder },
+            ]}>
+              <View style={styles.tipHead}>
+                <Text style={[styles.tipHeadText, { color: colors.textPrimary }]}>
+                  {categories[tipIndex] || ''}
+                </Text>
+                <TouchableOpacity onPress={closeTip}
+                                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <Text style={[styles.tipClose, { color: colors.textMuted }]}>×</Text>
+                </TouchableOpacity>
+              </View>
+              <ScrollView style={styles.tipList} nestedScrollEnabled showsVerticalScrollIndicator>
+                {series.map((s, i) => (
+                  <View key={i} style={styles.tipRow}>
+                    <View style={[styles.tipDot, {
+                      backgroundColor: SERIES_COLORS[i % SERIES_COLORS.length],
+                    }]} />
+                    <Text style={[styles.tipName, { color: colors.textSecondary }]}>
+                      {s.name || `序列${i + 1}`}
+                    </Text>
+                    <Text style={[styles.tipValue, { color: colors.textPrimary }]}>
+                      {formatTipValue((s.data || [])[tipIndex])}
+                    </Text>
+                  </View>
+                ))}
+              </ScrollView>
             </View>
-          ))}
+          )}
         </View>
-      )}
+      </Modal>
     </View>
   );
 }
@@ -248,4 +358,18 @@ const styles = StyleSheet.create({
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '48%' },
   swatch: { width: 12, height: 3, borderRadius: 2 },
   legendText: { fontSize: 11 },
+  wrap: { position: 'relative' },
+  modalOverlay: { flex: 1, alignItems: 'flex-start' },
+  tip: {
+    width: 250, maxWidth: '94%', marginLeft: 8, maxHeight: 360,
+    borderWidth: 1, borderRadius: 8, padding: 8,
+  },
+  tipHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 },
+  tipHeadText: { fontSize: 12, fontWeight: '600' },
+  tipClose: { fontSize: 16, lineHeight: 16 },
+  tipList: { maxHeight: 310 },
+  tipRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, paddingVertical: 2 },
+  tipDot: { width: 8, height: 8, borderRadius: 2, marginTop: 3, flexShrink: 0 },
+  tipName: { flex: 1, fontSize: 12 },
+  tipValue: { width: 56, fontSize: 12, fontWeight: '600', textAlign: 'right' },
 });
