@@ -64,6 +64,8 @@ hiddenimports = [
     "xlsxwriter",
     # 0.0.106 启动卡死排查：新增的诊断子模块显式收集，避免冻结环境相对导入漏收
     "app.services.assistant.diagnosis.carrier_balance",
+    # 诊断规划核查改为按需导入，冻结包仍需显式收集
+    "app.services.assistant.diagnosis.planning",
 ]
 
 a = Analysis(

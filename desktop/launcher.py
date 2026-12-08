@@ -49,10 +49,16 @@ PROFILE_PREFERRED_PORT = {"shared": 18789, "standalone": 18809}
 _MUTEX_HANDLE: Optional[int] = None
 _log = logging.getLogger("desktop")
 
-# 后端服务句柄：由 _boot_backend_and_open 在后台线程里填，main() 关窗后用它收尾
+# 后端服务句柄：由 _boot_server 在后台线程里填，main() 关窗后用它收尾
 _SERVER: Any = None
 _SERVER_THREAD: Optional[threading.Thread] = None
+_BACKEND_BOOT_THREAD: Optional[threading.Thread] = None
+# 冻结包上 app 导入实测可能数分钟：就绪等待按「服务起来后的 lifespan 耗时」判定，
+# 导入阶段单独给足上限，避免慢机器被误报启动超时。
+BACKEND_BOOT_TIMEOUT_SECONDS = 15 * 60
+_BACKEND_BOOT_AT = time.monotonic()
 _STARTUP_FAILED = False
+_EXIT_REQUESTED = False
 
 
 # ---------------------------------------------------------------- 环境与日志
@@ -364,11 +370,27 @@ def _start_server(sock: socket.socket) -> Tuple[Any, threading.Thread]:
     return server, thread
 
 
+def _boot_server(sock: socket.socket) -> None:
+    """后台线程完成后端导入/初始化；主线程只管先把启动页窗口显示出来。"""
+    global _SERVER, _SERVER_THREAD, _STARTUP_FAILED
+    try:
+        server, thread = _start_server(sock)
+    except Exception:
+        _log.exception("后端启动失败")
+        _STARTUP_FAILED = True
+        return
+    _SERVER, _SERVER_THREAD = server, thread
+
+
 def _wait_ready(port: int, timeout: float = READY_TIMEOUT_SECONDS) -> bool:
     url = f"http://127.0.0.1:{port}{READY_PATH}"
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        # 用户在后端就绪前就关了窗：main() 已置 should_exit，别傻等到超时
+    hard_deadline = _BACKEND_BOOT_AT + BACKEND_BOOT_TIMEOUT_SECONDS
+    while True:
+        now = time.monotonic()
+        # 用户提前关窗 / 后端已收退 / 导入超过硬上限：都别再等
+        if _EXIT_REQUESTED or _STARTUP_FAILED or now >= hard_deadline or now >= deadline:
+            return False
         if _SERVER is not None and getattr(_SERVER, "should_exit", False):
             return False
         try:
@@ -376,8 +398,10 @@ def _wait_ready(port: int, timeout: float = READY_TIMEOUT_SECONDS) -> bool:
                 if resp.status == 200:
                     return True
         except (urllib.error.URLError, OSError):
-            time.sleep(0.15)  #  lifespan 一结束（服务可接客）尽快感知，缩短重启后白屏等待
-    return False
+            time.sleep(0.15)  # lifespan 一结束（服务可接客）尽快感知，缩短重启后白屏等待
+        # 后端还在导入/建表：不断续期，慢启动本身不算服务超时
+        if _BACKEND_BOOT_THREAD is not None and _BACKEND_BOOT_THREAD.is_alive():
+            deadline = time.monotonic() + timeout
 
 
 def _force_exit_after(delay: float) -> None:
@@ -1081,6 +1105,8 @@ def _make_close_handler() -> Callable[[], None]:
     """
 
     def _on_closing() -> None:
+        global _EXIT_REQUESTED
+        _EXIT_REQUESTED = True
         if _background_update_armed():
             _log.info("后台更新进行中：窗口关闭不启动强制退出看门狗，等待下载完成后再退出")
             return
@@ -1536,10 +1562,12 @@ def _create_window() -> Any:
 def _open_when_ready(window: Any, port: int, url: str) -> None:
     """GUI 线程外执行：等后端就绪 → 把启动页导航到真正的应用页面。
 
-    后端线程在 main() 里、创建窗口**之前**就已启动：import app + lifespan（数秒）
-    与 WebView2 运行时冷启动并行进行，切模式重启时启动页停留时间最短。
+    后端导入/初始化在 _boot_server 后台线程里跑，与 WebView2 冷启动并行；
+    慢机器上 app 导入可能数分钟，启动页先把窗口亮出来，就绪后再导航。
     """
     global _STARTUP_FAILED
+    if _EXIT_REQUESTED:
+        return
     if not _wait_ready(port):
         _log.error("后端启动超时（%s 秒），日志: %s", READY_TIMEOUT_SECONDS, _log_path_hint())
         _STARTUP_FAILED = True
@@ -1677,10 +1705,14 @@ def main(argv: Optional[list] = None) -> int:
         _log.info("后端就绪")
         return _run_selftest(port)
 
-    # 后端先在独立线程起跑（import app + lifespan 要数秒），与随后的 WebView2 运行时
-    # 初始化并行——窗口出现时后端通常已就绪大半，切模式重启的启动页停留时间最短
-    global _SERVER, _SERVER_THREAD
-    _SERVER, _SERVER_THREAD = _start_server(sock)
+    # 后端导入 + create_app 放到后台线程（冻结包上实测可能数分钟）：
+    # 主线程先把窗口和启动页亮出来，避免用户误以为程序没启动。
+    global _SERVER, _SERVER_THREAD, _BACKEND_BOOT_THREAD, _BACKEND_BOOT_AT
+    _BACKEND_BOOT_AT = time.monotonic()
+    _BACKEND_BOOT_THREAD = threading.Thread(
+        target=_boot_server, args=(sock,), name="npt-backend-boot", daemon=True
+    )
+    _BACKEND_BOOT_THREAD.start()
 
     import webview
 
@@ -1704,7 +1736,7 @@ def main(argv: Optional[list] = None) -> int:
     # 释放单实例互斥体：收尾阶段（停服务、解释器退出）不再阻止用户重新启动，
     # 也避免安装器的 AppMutex 检测把安装挡下来
     _release_single_instance()
-    # 后端由 _boot_backend_and_open 在后台线程启动：窗口可能在它起来之前就被关掉
+    # 后端由 _boot_server 在后台线程启动：窗口可能在它起来之前就被关掉
     # （用户等不及直接关窗），这里按实际拿到的句柄收尾，拿不到就交给进程退出
     if _SERVER is not None:
         _SERVER.should_exit = True

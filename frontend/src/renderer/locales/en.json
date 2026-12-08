@@ -248,6 +248,8 @@
       "recallExpired": "Cannot recall a message sent more than 5 minutes ago",
       "reportLoading": "Loading report…",
       "reportUnavailable": "Report unavailable or access denied",
+      "reportOpenHint": "Click to open the full report",
+      "reportDetailTitle": "Diagnosis report details",
       "recalledByMe": "Recalled — click to edit again",
       "recalledByMeNoText": "You recalled a message",
       "recalledByOther": "This message was recalled",

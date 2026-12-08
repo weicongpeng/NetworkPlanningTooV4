@@ -5,7 +5,7 @@ import * as Sharing from 'expo-sharing';
 
 import { imApi } from './imApi';
 import { getToken } from './auth';
-import type { ImAttachmentBrief, PendingAttachment } from '../types/im';
+import type { ImAttachmentBrief, ImMessageKind, PendingAttachment } from '../types/im';
 
 /**
  * expo-image-picker 是新增的原生模块：旧 APK 里没有编译进 ExponentImagePicker，
@@ -18,6 +18,18 @@ try {
   ImagePicker = require('expo-image-picker') as ImagePickerModule;
 } catch {
   ImagePicker = null;
+}
+
+/** expo-clipboard 同理：旧 APK 未编入原生模块时惰性降级，避免启动即崩溃。 */
+type ClipboardModule = typeof import('expo-clipboard');
+let ExpoClipboard: ClipboardModule | null = null;
+try {
+  ExpoClipboard = require('expo-clipboard') as ClipboardModule;
+} catch {
+  ExpoClipboard = null;
+}
+export function getExpoClipboard(): ClipboardModule | null {
+  return ExpoClipboard;
 }
 
 const CHUNK_SIZE = 2 * 1024 * 1024;
@@ -42,6 +54,52 @@ function mimeOf(name: string, fallback?: string | null): string {
 async function infoOf(uri: string): Promise<number> {
   const info = await FileSystem.getInfoAsync(uri);
   return info.exists && typeof info.size === 'number' ? info.size : 0;
+}
+
+/** 把剪贴板/粘贴得到的本地或 content:// URI 复制成可上传的待发送附件。 */
+export async function attachmentFromUri(uri: string, name: string): Promise<PendingAttachment> {
+  const target = `${FileSystem.cacheDirectory}im/pasted-${Date.now()}-${name}`;
+  await FileSystem.makeDirectoryAsync(`${FileSystem.cacheDirectory}im/`, { intermediates: true });
+  const source = uri.trim();
+  if (/^https?:\/\//i.test(source)) {
+    await FileSystem.downloadAsync(source, target);
+  } else {
+    await FileSystem.copyAsync({ from: source, to: target });
+  }
+  return { uri: target, name, mime: mimeOf(name), size: await infoOf(target) };
+}
+
+/** 把剪贴板图片 data URL 落成可上传的附件。 */
+export async function attachmentFromBase64(dataUrl: string, name: string): Promise<PendingAttachment> {
+  const target = `${FileSystem.cacheDirectory}im/pasted-${Date.now()}-${name}`;
+  await FileSystem.makeDirectoryAsync(`${FileSystem.cacheDirectory}im/`, { intermediates: true });
+  const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+  await FileSystem.writeAsStringAsync(target, base64, {
+    encoding: FileSystem.EncodingType.Base64,
+  });
+  return { uri: target, name, mime: mimeOf(name), size: await infoOf(target) };
+}
+
+/** 旧版本复制到剪贴板的纯文件名（如 edited-*.jpg），尝试还原本地缓存文件。 */
+export async function attachmentFromLocalName(name: string): Promise<PendingAttachment | null> {
+  const safe = name.split(/[/\\]/).pop() || '';
+  if (!/^[\w.-]+\.(png|jpe?g|gif|webp|mp4|mov|m4v|webm|3gp)$/i.test(safe)) return null;
+  const uri = `${FileSystem.cacheDirectory}im/${safe}`;
+  const size = await infoOf(uri);
+  if (!size) return null;
+  return { uri, name: safe, mime: mimeOf(safe), size };
+}
+
+/** 复制聊天图片/视频时写入剪贴板的可解析引用，粘贴时再转成附件。 */
+export async function clipboardRefForAttachment(
+  attachment: ImAttachmentBrief,
+  kind: ImMessageKind,
+): Promise<string> {
+  const uri = kind === 'image'
+    ? await resolveImageUri(attachment.id, false)
+    : await resolveVideoUri(attachment.id);
+  if (!uri) return attachment.original_name;
+  return JSON.stringify({ nptAttachment: { id: attachment.id, name: attachment.original_name, uri } });
 }
 
 /** 拍照：拒绝权限时返回 null，由 UI 提示用户改用相册。 */
@@ -145,6 +203,9 @@ type MediaVariant = 'thumb' | 'full' | 'video';
 
 /** 本次启动已落盘的媒体，供画廊相邻页同步命中，不必等签名请求。 */
 const localMedia = new Map<string, string>();
+/** 同一附件的并发解析合并为一次下载，避免多个组件抢同一个临时文件。 */
+const pendingMedia = new Map<string, Promise<string>>();
+let pendingCacheClear: Promise<void> | null = null;
 const variantKey = (id: number, variant: MediaVariant) => `${id}-${variant}`;
 
 export function peekCachedMediaUri(attachmentId: number, variant: MediaVariant): string | null {
@@ -156,7 +217,33 @@ async function ensureCacheDir(): Promise<void> {
   if (!info.exists) await FileSystem.makeDirectoryAsync(imageCacheDir, { intermediates: true });
 }
 
-async function cachedOrDownload(
+async function downloadMedia(attachmentId: number, thumb: boolean, temp: string): Promise<void> {
+  const signed = await imApi.signedImageUrl(attachmentId, thumb);
+  if (signed) {
+    await FileSystem.downloadAsync(signed, temp);
+    return;
+  }
+  const token = await getToken();
+  const url = await imApi.attachmentDownloadPath(attachmentId, thumb);
+  await FileSystem.downloadAsync(url, temp, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+}
+
+async function commitMediaCache(key: string, target: string, temp: string): Promise<string> {
+  const settled = await FileSystem.getInfoAsync(target);
+  if (settled.exists && settled.size > 0) {
+    localMedia.set(key, target);
+    return target;
+  }
+  await ensureCacheDir();
+  if (settled.exists) await FileSystem.deleteAsync(target, { idempotent: true });
+  await FileSystem.moveAsync({ from: temp, to: target });
+  localMedia.set(key, target);
+  return target;
+}
+
+async function downloadMediaToCache(
   attachmentId: number,
   variant: MediaVariant,
   thumb: boolean,
@@ -170,26 +257,38 @@ async function cachedOrDownload(
     localMedia.delete(key);
   }
   const cached = await FileSystem.getInfoAsync(target);
+  // 有文件但为空说明上次下载中断，先清掉再重下，避免坏缓存被当成有效图片
   if (cached.exists && cached.size > 0) {
     localMedia.set(key, target);
     return target;
   }
-  // 有文件但为空说明上次下载中断，先清掉再重下，避免坏缓存被当成有效图片
   if (cached.exists) await FileSystem.deleteAsync(target, { idempotent: true });
-  const temp = `${target}.tmp`;
-  const signed = await imApi.signedImageUrl(attachmentId, thumb);
-  if (signed) {
-    await FileSystem.downloadAsync(signed, temp);
-  } else {
-    const token = await getToken();
-    const url = await imApi.attachmentDownloadPath(attachmentId, thumb);
-    await FileSystem.downloadAsync(url, temp, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
+
+  await ensureCacheDir();
+  const temp = `${target}.${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    await downloadMedia(attachmentId, thumb, temp);
+    return await commitMediaCache(key, target, temp);
+  } finally {
+    await FileSystem.deleteAsync(temp, { idempotent: true });
   }
-  await FileSystem.moveAsync({ from: temp, to: target });
-  localMedia.set(key, target);
-  return target;
+}
+
+async function cachedOrDownload(
+  attachmentId: number,
+  variant: MediaVariant,
+  thumb: boolean,
+  target: string,
+): Promise<string> {
+  if (pendingCacheClear) await pendingCacheClear;
+  const key = variantKey(attachmentId, variant);
+  const pending = pendingMedia.get(key);
+  if (pending) return pending;
+  const task = downloadMediaToCache(attachmentId, variant, thumb, target).finally(() => {
+    pendingMedia.delete(key);
+  });
+  pendingMedia.set(key, task);
+  return task;
 }
 
 /** 图片缩略图/全图都落本地；打开过的图再次浏览直接读手机文件。 */
@@ -229,8 +328,21 @@ export async function getMediaCacheSize(): Promise<number> {
 }
 
 export async function clearMediaCache(): Promise<void> {
-  await FileSystem.deleteAsync(imageCacheDir, { idempotent: true });
-  localMedia.clear();
+  if (pendingCacheClear) {
+    await pendingCacheClear;
+    return;
+  }
+  const task = (async () => {
+    await Promise.allSettled([...pendingMedia.values()]);
+    await FileSystem.deleteAsync(imageCacheDir, { idempotent: true });
+    localMedia.clear();
+  })();
+  pendingCacheClear = task;
+  try {
+    await task;
+  } finally {
+    pendingCacheClear = null;
+  }
 }
 
 export async function downloadAndShare(attachmentId: number, filename: string): Promise<void> {

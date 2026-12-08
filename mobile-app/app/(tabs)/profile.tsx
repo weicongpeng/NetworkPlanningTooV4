@@ -349,6 +349,7 @@ export default function ProfileScreen() {
     currentApiUrl,
     checkingUpdate: update.checkingUpdate,
     handleCheckUpdate: update.handleCheckUpdate,
+    getAppDownloadUrl: update.getAppDownloadUrl,
     downloadVisible: update.downloadModalVisible,
     setDownloadVisible: update.setDownloadModalVisible,
     downloadPhase: update.downloadPhase,
@@ -437,8 +438,21 @@ export default function ProfileScreen() {
           />
           <Divider colors={COLORS} />
           <SettingRow
+            icon="◫" title="历史报告" subtitle="网优助手诊断报告（本地保存）"
+            onPress={() => navigation.navigate('HistoryReports')}
+            colors={COLORS}
+          />
+          <Divider colors={COLORS} />
+          <SettingRow
             icon="★" title="我的收藏" subtitle={favoriteCount > 0 ? `${favoriteCount} 个收藏点` : '暂无收藏点'}
             onPress={() => navigation.navigate('Favorites')}
+            colors={COLORS}
+          />
+          <Divider colors={COLORS} />
+          <SettingRow
+            icon={<FootprintIcon color={COLORS.textPrimary} size={18} />}
+            title="我的足迹" subtitle={navTracks.length > 0 ? `${navTracks.length} 条轨迹` : '暂无足迹'}
+            onPress={() => setTracksModalVisible(true)}
             colors={COLORS}
           />
         </View>
@@ -449,13 +463,6 @@ export default function ProfileScreen() {
           <SettingRow
             icon="◐" title="设置" subtitle={`深色 ${darkMode ? '开' : '关'} · 同步 ${appSettings.autoSync ? '开' : '关'} · 语音 ${appSettings.ttsEnabled ? '开' : '关'}`}
             onPress={() => setAppSettingsModalVisible(true)}
-            colors={COLORS}
-          />
-          <Divider colors={COLORS} />
-          <SettingRow
-            icon={<FootprintIcon color={COLORS.textPrimary} size={18} />}
-            title="我的足迹" subtitle={navTracks.length > 0 ? `${navTracks.length} 条轨迹` : '暂无足迹'}
-            onPress={() => setTracksModalVisible(true)}
             colors={COLORS}
           />
         </View>

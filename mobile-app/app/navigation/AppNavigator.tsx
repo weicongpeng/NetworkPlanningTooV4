@@ -8,6 +8,8 @@ import FavoritesScreen from '../(tabs)/favorites';
 import ChatScreen from '../chat/ChatScreen';
 import GroupInfoScreen from '../chat/GroupInfoScreen';
 import ForwardScreen from '../chat/ForwardScreen';
+import DiagnosisScreen from '../assistant/DiagnosisScreen';
+import HistoryReportsScreen from '../assistant/HistoryReportsScreen';
 
 const Stack = createNativeStackNavigator();
 
@@ -20,6 +22,8 @@ export default function AppNavigator() {
       <Stack.Screen name="Forward" component={ForwardScreen} />
       <Stack.Screen name="DataCenter" component={DataScreen} />
       <Stack.Screen name="Favorites" component={FavoritesScreen} />
+      <Stack.Screen name="Diagnosis" component={DiagnosisScreen} />
+      <Stack.Screen name="HistoryReports" component={HistoryReportsScreen} />
     </Stack.Navigator>
   );
 }

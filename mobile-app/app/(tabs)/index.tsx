@@ -1,13 +1,14 @@
 // mobile-app/app/(tabs)/index.tsx
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  View, StyleSheet, Alert, Clipboard, TouchableOpacity, Text,
+  View, StyleSheet, Alert, Clipboard, TouchableOpacity, TouchableWithoutFeedback, Text,
   Modal, FlatList, Switch, TextInput, Platform, StatusBar as RNStatusBar,
   Appearance
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MapViewComponent, { MapViewRef } from '../../src/components/Map/MapView';
+import DraggableFab from '../../src/components/Map/DraggableFab';
 import LayerControl from '../../src/components/Map/LayerControl';
 import SectorInfoPanel from '../../src/components/Map/SectorInfoPanel';
 import SearchBar, { SearchResult } from '../../src/components/Search/SearchBar';
@@ -44,7 +45,11 @@ const DARK_COLORS = {
 export default function MapScreen() {
   const insets = useSafeAreaInsets();
   const darkMode = useMapStore((s) => s.darkMode);
+  const isLoggedIn = useMapStore((s) => s.isLoggedIn);
+  const currentUsername = useMapStore((s) => s.currentUser?.username);
+  const autoSyncEnabled = useMapStore((s) => s.appSettings.autoSync);
   const COLORS = darkMode ? DARK_COLORS : LIGHT_COLORS;
+  const fabIconColor = `${COLORS.textPrimary}80`;
 
   useEffect(() => {
     Appearance.setColorScheme(darkMode ? 'dark' : 'light');
@@ -55,7 +60,7 @@ export default function MapScreen() {
     measureMode, measureFinished, addMarker, addMeasurePoint,
     toggleMeasureMode, setMeasureMode, finishMeasure, clearMeasure,
     layers, toggleLayer, lteSectors, nrSectors,
-    setSectors, setSelectedSector, selectedSector,
+    setSectors, setSelectedSector, setHighlightedSector,
     setSearchMarker, markers, coordinateMode, setCoordinateMode,
     clearMarkers, measurePoints,
     markerMode, toggleMarkerMode, setMarkerMode,
@@ -69,6 +74,7 @@ export default function MapScreen() {
     lat: number; lng: number; name: string;
   } | null>(null);
   const [mapCenter, setMapCenter] = useState<[number, number] | undefined>(undefined);
+  const [mapSize, setMapSize] = useState({ width: 0, height: 0 });
   const [searchMode, setSearchMode] = useState<SearchMode>('parameter');
   const [overlapSectors, setOverlapSectors] = useState<SectorData[]>([]);
   const [showOverlapModal, setShowOverlapModal] = useState(false);
@@ -76,6 +82,7 @@ export default function MapScreen() {
   const [sectorMenuPos, setSectorMenuPos] = useState({ x: 0, y: 0 });
   const sectorBtnRef = useRef<View>(null);
   const mapRef = useRef<MapViewRef>(null);
+  const autoCacheUserRef = useRef<string | null>(null);
 
   // 打点重命名弹框状态
   const [showMarkerNameModal, setShowMarkerNameModal] = useState(false);
@@ -103,6 +110,67 @@ export default function MapScreen() {
     }
   }, [pendingNavi]);
 
+  const applySectorsToStore = useCallback((cached: { lte: any[]; nr: any[] } | null) => {
+    if (!cached) return;
+    const toSector = (s: any, networkType: 'LTE' | 'NR'): SectorData => ({
+      id: s.id, name: s.name || '未命名', siteName: s.siteName, siteId: s.siteId, sectorId: s.sectorId,
+      vendor: s.vendor,
+      latitude: s.latitude, longitude: s.longitude, networkType,
+      frequency: s.frequency, pci: s.pci, tac: s.tac, azimuth: s.azimuth,
+      beamwidth: s.beamwidth, height: s.height, cell_cover_type: s.cell_cover_type,
+      earfcn: s.earfcn, ssbFrequency: s.ssbFrequency, mcc: s.mcc, mnc: s.mnc, is_shared: s.is_shared,
+      extraFields: s.extraFields,
+    });
+    const lte = (cached.lte || []).map((s: any) => toSector(s, 'LTE'));
+    const nr = (cached.nr || []).map((s: any) => toSector(s, 'NR'));
+    setSectors(lte, nr);
+    console.log(`[MapScreen] 扇区装填: LTE=${lte.length}, NR=${nr.length}`);
+  }, [setSectors]);
+
+  // 登录态恢复或重新登录后再拉远程数据：401 导致的首次失败必须能靠重新登录自愈
+  const autoCacheAfterLogin = useCallback(async () => {
+    try {
+      await cacheService.init();
+      const cachedSectors = await cacheService.getCachedSectors();
+      const hasLocalData = !!cachedSectors &&
+        ((cachedSectors.lte?.length || 0) > 0 || (cachedSectors.nr?.length || 0) > 0);
+      const currentMeta = await cacheService.getMeta();
+      const needInitialCache = await cacheService.isFirstLaunch() || !currentMeta.dataTypes.fullParams;
+
+      if (!needInitialCache) {
+        if (!hasLocalData) await loadSectorsFromBackend();
+        else applySectorsToStore(await cacheService.getCachedSectors());
+        return;
+      }
+
+      const fromPhone = currentMeta.fullParamsInfo?.fromPhone === true;
+      let cached = false;
+      if (fromPhone) {
+        await cacheService.cacheGeoDataFromBackend();
+        await cacheService.cacheLayersFromBackend();
+        cached = currentMeta.dataTypes.fullParams;
+        console.log('[AutoCache] 自动缓存完成（保留本地上传工参）');
+      } else {
+        cached = await cacheService.cacheAllFromBackend((msg) => console.log('[AutoCache]', msg));
+        console.log(`[AutoCache] 自动缓存${cached ? '完成' : '失败'}`);
+      }
+      if (cached) await cacheService.markFirstLaunchDone();
+      applySectorsToStore(await cacheService.getCachedSectors());
+    } catch (error) {
+      console.error('[AutoCache] 自动缓存异常:', error);
+    }
+  }, [applySectorsToStore]);
+
+  useEffect(() => {
+    if (!isLoggedIn || !currentUsername || !autoSyncEnabled) {
+      autoCacheUserRef.current = null;
+      return;
+    }
+    if (autoCacheUserRef.current === currentUsername) return;
+    autoCacheUserRef.current = currentUsername;
+    void autoCacheAfterLogin();
+  }, [isLoggedIn, currentUsername, autoSyncEnabled, autoCacheAfterLogin]);
+
   useEffect(() => {
     initializeApp();
     return () => {
@@ -120,40 +188,11 @@ export default function MapScreen() {
   }, []);
 
   const initializeApp = async () => {
-    // 1. 初始化缓存系统
     await cacheService.init();
 
-    // 2. 尝试从缓存加载数据（优先）
     const cachedSectors = await cacheService.getCachedSectors();
-    // 检查缓存数据来源：手动上传的文件优先，不应用后端数据覆盖
-    const meta = await cacheService.getMeta();
-    const isFromPhone = meta?.fullParamsInfo?.fromPhone === true;
+    applySectorsToStore(cachedSectors);
 
-    if (cachedSectors) {
-      const lte = (cachedSectors.lte || []).map((s: any) => ({
-        id: s.id, name: s.name || '未命名', siteName: s.siteName, siteId: s.siteId, sectorId: s.sectorId,
-        vendor: s.vendor,
-        latitude: s.latitude, longitude: s.longitude, networkType: 'LTE' as const,
-        frequency: s.frequency, pci: s.pci, tac: s.tac, azimuth: s.azimuth,
-        beamwidth: s.beamwidth, height: s.height, cell_cover_type: s.cell_cover_type,
-        earfcn: s.earfcn, ssbFrequency: s.ssbFrequency, mcc: s.mcc, mnc: s.mnc, is_shared: s.is_shared,
-        extraFields: s.extraFields,
-      }));
-      const nr = (cachedSectors.nr || []).map((s: any) => ({
-        id: s.id, name: s.name || '未命名', siteName: s.siteName, siteId: s.siteId, sectorId: s.sectorId,
-        vendor: s.vendor,
-        latitude: s.latitude, longitude: s.longitude, networkType: 'NR' as const,
-        frequency: s.frequency, pci: s.pci, tac: s.tac, azimuth: s.azimuth,
-        beamwidth: s.beamwidth, height: s.height, cell_cover_type: s.cell_cover_type,
-        earfcn: s.earfcn, ssbFrequency: s.ssbFrequency, mcc: s.mcc, mnc: s.mnc, is_shared: s.is_shared,
-        extraFields: s.extraFields,
-      }));
-      setSectors(lte, nr);
-      console.log(`[MapScreen] 从缓存加载扇区: LTE=${lte.length}, NR=${nr.length}, 来源=${isFromPhone ? '本地上传' : '后端缓存'}`);
-    }
-
-    // 3. 读取"自动同步"开关（关闭后只读本地缓存，不发起远程请求）
-    const autoSyncEnabled = useMapStore.getState().appSettings.autoSync;
     if (!autoSyncEnabled) {
       console.log('[MapScreen] 自动同步已关闭，跳过远程同步');
       // 仍探测一次后端可达性，仅更新连接状态供 UI 展示（不下载任何数据）
@@ -170,38 +209,10 @@ export default function MapScreen() {
       return;
     }
 
-    // 4. 尝试连接后端获取最新数据
     try {
       const info = await apiService.getSystemInfo();
       setBackendInfo(info.backend_ip, info.backend_port);
       setConnected(true);
-
-      // autoSync 开启时：已有工参数据则不覆盖，只有工参数据为空才从后端拉取。
-      // 用户手动删除工参缓存后，cachedSectors 为 null，下次启动会自动重新拉取。
-      const hasLocalData = cachedSectors &&
-        ((cachedSectors.lte && cachedSectors.lte.length > 0) ||
-         (cachedSectors.nr && cachedSectors.nr.length > 0));
-      if (hasLocalData) {
-        console.log('[MapScreen] 本地已有工参数据，跳过后端同步');
-      } else {
-        await loadSectorsFromBackend();
-      }
-
-      // 4. 首次启动自动缓存（手动上传的数据不覆盖）
-      const isFirst = await cacheService.isFirstLaunch();
-      if (isFirst) {
-        console.log('[MapScreen] 首次启动，自动缓存数据...');
-        if (isFromPhone) {
-          // 手动上传的数据保留，只缓存地理化数据和图层
-          await cacheService.cacheGeoDataFromBackend();
-          await cacheService.cacheLayersFromBackend();
-          console.log('[MapScreen] 首次缓存完成（保留本地上传工参）');
-        } else {
-          await cacheService.cacheAllFromBackend((msg) => console.log('[AutoCache]', msg));
-          console.log('[MapScreen] 首次缓存完成');
-        }
-        await cacheService.markFirstLaunchDone();
-      }
     } catch (error) {
       console.error('Failed to connect to backend:', error);
       setConnected(false);
@@ -367,17 +378,25 @@ export default function MapScreen() {
     }
   }, [measureMode, markerMode, coordinateMode, addMarker]);
 
-  const handleSectorOverlap = useCallback((sectors: SectorData[], lat: number, lng: number) => {
+  const handleSectorOverlap = useCallback((sectors: SectorData[]) => {
+    setSelectedLocation(null);
     setOverlapSectors(sectors);
     setShowOverlapModal(true);
-    setSelectedLocation({ lat, lng, name: `${sectors.length} 个重叠扇区` });
   }, []);
 
-  const handleSelectOverlapSector = useCallback((sector: SectorData) => {
-    setSelectedSector(sector);
+  const handleDismissOverlap = useCallback(() => {
+    // 取消/点空白只收起列表：清掉面板选中态，但不清持久高亮（高亮仍由"清除"按钮控制）
+    setSelectedSector(null);
     setShowOverlapModal(false);
     setOverlapSectors([]);
   }, [setSelectedSector]);
+
+  const handleSelectOverlapSector = useCallback((sector: SectorData) => {
+    setSelectedSector(sector);
+    setHighlightedSector(sector);
+    setShowOverlapModal(false);
+    setOverlapSectors([]);
+  }, [setSelectedSector, setHighlightedSector]);
 
   const handleResultSelect = (result: SearchResult) => {
     const [lng, lat] = result.location.split(',').map(Number);
@@ -393,8 +412,8 @@ export default function MapScreen() {
           mapRef.current.moveCamera(gcjLat, gcjLng, 16);
         }
       } else if (searchMode === 'parameter') {
-        // parameter: 后端返回 WGS84，转换为 GCJ-02 用于高德地图定位
-        // searchMarker 存原始 WGS84，由地图 JS 端统一转换后渲染
+        // parameter: 结果是选中扇区内的代表点(WGS84),转换为 GCJ-02 用于高德地图定位
+        // searchMarker 存原始 WGS84，由地图 JS 端统一转换后渲染标签
         // 不设置 selectedLocation（避免触发底部 NavControl），改用 SectorInfoPanel 展示扇区属性
         const [gcjLat, gcjLng] = wgs84ToGcj02(lat, lng);
         setSearchMarker({ lat, lng, name: result.name });
@@ -402,12 +421,24 @@ export default function MapScreen() {
         if (mapRef.current) {
           mapRef.current.moveCamera(gcjLat, gcjLng, 16);
         }
-        // 若存在 sectorId，在 lteSectors + nrSectors 中查找对应扇区并弹出属性面板
-        if (result.sectorId) {
-          const sector = [...lteSectors, ...nrSectors].find((s) => s.id === result.sectorId);
-          if (sector) {
-            setSelectedSector(sector);
-          }
+        // 按小区选中:与点击扇区走同一命中分发,边框高亮渲染一致
+        const sector = result.sector ||
+          (result.sectorId ? [...lteSectors, ...nrSectors].find((s) => s.id === result.sectorId) : null);
+        // 两个扇区图层都关闭时，自动打开命中小区所属网络图层，否则高亮无图层可渲染
+        let layerToggled = false;
+        if (sector && !layers.lte.visible && !layers.nr.visible) {
+          toggleLayer(sector.networkType === 'NR' ? 'nr' : 'lte');
+          layerToggled = true;
+        }
+        setShowOverlapModal(false);
+        setOverlapSectors([]);
+        if (mapRef.current && sector) {
+          // 图层刚打开时先同步索引与渲染，再做命中判定，避免高亮/重叠判定落在旧索引上
+          if (layerToggled) mapRef.current.refreshSectors();
+          mapRef.current.probeAt(gcjLat, gcjLng, sector);
+        } else if (sector) {
+          setSelectedSector(sector);
+          setHighlightedSector(sector);
         }
       } else {
         // place 模式：高德 POI 接口返回的已是 GCJ-02，直接使用（isGcj: true 让地图端跳过转换）
@@ -546,6 +577,7 @@ export default function MapScreen() {
     setSelectedLocation(null);
     setSearchMarker(null);
     setSelectedSector(null);
+    setHighlightedSector(null);
     setFocusLocation(null);
 
     // 地图窗口层：只清除测距/打点/导航/搜索标记，保留扇区图层
@@ -631,18 +663,21 @@ export default function MapScreen() {
       animationType="slide"
       transparent={true}
       visible={showOverlapModal}
-      onRequestClose={() => setShowOverlapModal(false)}
+      onRequestClose={handleDismissOverlap}
       statusBarTranslucent={true}
     >
       <View style={[styles.modalOverlay, { backgroundColor: COLORS.overlayBg }]}>
+        <TouchableWithoutFeedback onPress={handleDismissOverlap}>
+          <View style={StyleSheet.absoluteFill} />
+        </TouchableWithoutFeedback>
         <View style={[styles.modalContent, { backgroundColor: COLORS.card }]}>
-          <Text style={[styles.modalTitle, { color: COLORS.textPrimary }]}>选择扇区</Text>
+          <Text style={[styles.modalTitle, { color: COLORS.textPrimary }]}>重叠小区</Text>
           <Text style={[styles.modalSubtitle, { color: COLORS.textMuted }]}>
-            该位置有 {overlapSectors.length} 个重叠扇区
+            该位置有 {overlapSectors.length} 个重叠小区，请选择要查看的小区
           </Text>
           <FlatList
             data={overlapSectors}
-            keyExtractor={(item) => item.id}
+            keyExtractor={(item, index) => `${item.siteId || ''}_${item.sectorId || item.id || ''}_${index}`}
             renderItem={({ item }) => (
               <TouchableOpacity
                 style={[styles.overlapItem, { borderBottomColor: COLORS.divider }]}
@@ -654,7 +689,7 @@ export default function MapScreen() {
                 <View style={styles.overlapItemInfo}>
                   <Text style={[styles.overlapItemName, { color: COLORS.textPrimary }]}>{item.name}</Text>
                   <Text style={[styles.overlapItemDetail, { color: COLORS.textSecondary }]}>
-                    {item.networkType} | {item.siteId || ''} | PCI: {item.pci || 'N/A'}
+                    基站ID: {item.siteId || 'N/A'} | 小区ID: {item.sectorId || item.id || 'N/A'}
                   </Text>
                 </View>
               </TouchableOpacity>
@@ -663,7 +698,7 @@ export default function MapScreen() {
           />
           <TouchableOpacity
             style={[styles.modalCancelBtn, { backgroundColor: COLORS.inputBg }]}
-            onPress={() => setShowOverlapModal(false)}
+            onPress={handleDismissOverlap}
           >
             <Text style={[styles.modalCancelText, { color: COLORS.textSecondary }]}>取消</Text>
           </TouchableOpacity>
@@ -676,7 +711,13 @@ export default function MapScreen() {
     <AuthGuard>
       <View style={[styles.container, { backgroundColor: COLORS.bg }]}>
         <StatusBar style={darkMode ? 'light' : 'dark'} />
-      <View style={styles.mapContainer}>
+      <View
+        style={styles.mapContainer}
+        onLayout={(event) => {
+          const { width, height } = event.nativeEvent.layout;
+          setMapSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+        }}
+      >
         <MapViewComponent
           ref={mapRef}
           initialCenter={mapCenter}
@@ -685,6 +726,8 @@ export default function MapScreen() {
           onMapPress={handleMapPress}
           onLongPress={handleLongPress}
           onSectorOverlap={handleSectorOverlap}
+          overlapModalVisible={showOverlapModal}
+          onDismissOverlap={handleDismissOverlap}
           onMeasureFinish={finishMeasure}
           onMeasureClear={clearMeasure}
           onMapInteraction={handleMapInteraction}
@@ -752,10 +795,36 @@ export default function MapScreen() {
         )}
         <MeasureControl />
         <MarkerList />
-        {!navUiHidden && (
-          <TouchableOpacity style={[styles.locateBtn, { backgroundColor: COLORS.card, borderColor: COLORS.cardBorder }]} onPress={handleLocateMe}>
-            <Text style={styles.locateBtnText}>📍</Text>
-          </TouchableOpacity>
+        {!navUiHidden && mapSize.width > 0 && mapSize.height > 0 && (
+          <DraggableFab
+            initialPosition={{ x: mapSize.width - 48, y: mapSize.height / 2 - 64 }}
+            bounds={mapSize}
+            width={40}
+            height={128}
+            borderRadius={20}
+            onPress={({ y }) => {
+              if (y < 43) mapRef.current?.zoomIn();
+              else if (y < 86) mapRef.current?.zoomOut();
+              else handleLocateMe();
+            }}
+            accessibilityLabel="地图快捷操作"
+            backgroundColor={COLORS.card}
+            borderColor={COLORS.cardBorder}
+          >
+            <View style={styles.zoomGroup}>
+              <View style={styles.zoomHalf}>
+                <Text style={[styles.fabIcon, { color: fabIconColor }]}>+</Text>
+              </View>
+              <View style={[styles.zoomDivider, { backgroundColor: COLORS.divider }]} />
+              <View style={styles.zoomHalf}>
+                <Text style={[styles.fabIcon, { color: fabIconColor }]}>−</Text>
+              </View>
+              <View style={[styles.zoomDivider, { backgroundColor: COLORS.divider }]} />
+              <View style={styles.zoomHalf}>
+                <Text style={[styles.fabIcon, { color: fabIconColor }]}>◉</Text>
+              </View>
+            </View>
+          </DraggableFab>
         )}
       </View>
       {!navUiHidden && showSectorMenu && (
@@ -815,7 +884,7 @@ export default function MapScreen() {
           name={selectedLocation.name}
         />
       )}
-      {!navUiHidden && <SectorInfoPanel />}
+      {!navUiHidden && !showOverlapModal && <SectorInfoPanel />}
       {renderOverlapModal()}
       <NavigationPanel
         visible={showNaviPanel}
@@ -1107,27 +1176,23 @@ const styles = StyleSheet.create({
   markerNameModalBtnPrimaryText: {
     color: '#fff',
   },
-  locateBtn: {
-    position: 'absolute',
-    bottom: 62,
-    right: 6,
-    backgroundColor: 'rgba(255,255,255,0.95)',
+  zoomGroup: {
     width: 40,
-    height: 40,
-    borderRadius: 20,
+    height: 128,
+  },
+  zoomHalf: {
+    height: 42,
     justifyContent: 'center',
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#ddd',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.15,
-    shadowRadius: 4,
-    elevation: 6,
-    zIndex: 60,
   },
-  locateBtnText: {
+  zoomDivider: {
+    height: 1,
+    marginHorizontal: 8,
+  },
+  fabIcon: {
     fontSize: 20,
+    fontWeight: '600',
+    lineHeight: 22,
   },
   // 图层选择弹框样式
   layerModalContent: {

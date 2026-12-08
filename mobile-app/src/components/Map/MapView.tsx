@@ -19,6 +19,8 @@ export interface MapViewRef {
   clearUserLocation: () => void;
   fitRouteBounds: (polyline: [number, number][], totalDistance: number) => void;
   locateMe: (lat: number, lng: number, zoom: number) => void;
+  zoomIn: () => void;
+  zoomOut: () => void;
   startAutoFit: () => void;
   stopAutoFit: () => void;
   injectJavaScript: (script: string) => void;
@@ -28,6 +30,10 @@ export interface MapViewRef {
   setNavMode: (mode: string) => void;
   clearAll: () => void;
   clearOverlays: () => void;
+  /** 按 GCJ02 坐标做小区命中分发（与地图点击同一链路），搜索定位到扇区时使用 */
+  probeAt: (lat: number, lng: number, fallbackSector?: any) => void;
+  /** 按当前图层状态刷新扇区索引与渲染（搜索自动打开图层后调用） */
+  refreshSectors: () => void;
   /** 通过 WebView 内 AMap.Geolocation 做室内模糊定位，返回 WGS84 坐标 */
   requestAmapLocation: () => Promise<{ lat: number; lng: number; accuracy: number; source: string } | null>;
 }
@@ -41,11 +47,14 @@ interface Props {
   onMeasureFinish: () => void;
   onMeasureClear: () => void;
   onSectorOverlap: (sectors: any[], lat: number, lng: number) => void;
+  /** 重叠列表打开期间，地图点击只用于收起列表，不再命中/选中扇区 */
+  overlapModalVisible?: boolean;
+  onDismissOverlap?: () => void;
   onMapInteraction: () => void;
   onMapReady: () => void;
 }
 
-const AMAP_KEY = '9fa8b08372c3c764fd14d0bc74862ad1';
+export const AMAP_KEY = '9fa8b08372c3c764fd14d0bc74862ad1';
 
 const _T0 = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><style>*{margin:0;padding:0;}html,body{width:100%;height:100%;overflow:hidden;overscroll-behavior:none;position:fixed}#map{width:100%;height:100%;overflow:hidden;touch-action:none}.amap-logo,.amap-copyright{display:none!important}</style><script id="amap-script" src="https://webapi.amap.com/maps?v=2.0&key=9fa8b08372c3c764fd14d0bc74862ad1&callback=onAMapLoaded&plugin=AMap.Geolocation" onerror="window._amapScriptError=true"></script></head><body><div id="map"></div><script>(function(){
 var map=null;
@@ -54,9 +63,6 @@ var sctx=null;
 var sectorCanvas=null;
 var _sectorCustomLayer=null;
 var _log=function(m){if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(JSON.stringify({type:'log',message:m}))};
-/* batch log: collects logs and sends at once every 500ms to avoid flooding the bridge */
-var _logBatch=[],_logTimer=null;
-function _logLater(m){_logBatch.push(m);if(!_logTimer){_logTimer=setTimeout(function(){if(_logBatch.length>0){_log(_logBatch.join('|'));_logBatch=[]}_logTimer=null},500)}}
 var _ready=false;
 /* WGS84 to GCJ-02 */
 function wgs84ToGcj02(lat,lng){
@@ -110,106 +116,6 @@ pts.push([lng+dLng,lat+dLat])
 pts.push([lng,lat]);
 return{overlay:new AMap.Polygon({path:pts,fillColor:color,fillOpacity:0.35,strokeColor:stroke,strokeWeight:1,bubble:true}),path:pts,type:'poly',gcjLat:lat,gcjLng:lng,data:sector}
 }
-/* Ray-casting point-in-polygon test */
-function _inPoly(lng,lat,poly){
-var inside=false;
-for(var i=0,j=poly.length-1;i<poly.length;j=i++){
-var xi=poly[i][0],yi=poly[i][1],xj=poly[j][0],yj=poly[j][1];
-if(yj===yi)continue;
-if((yi>lat)!==(yj>lat)&&lng<(xj-xi)*(lat-yi)/(yj-yi)+xi)inside=!inside
-}
-return inside
-}
-/* Compass bearing from A to B (degrees, 0=North, clockwise) */
-function _bearing(lat1,lng1,lat2,lng2){
-var dLng=(lng2-lng1)*Math.PI/180;
-var la1=lat1*Math.PI/180;var la2=lat2*Math.PI/180;
-var y=Math.sin(dLng)*Math.cos(la2);
-var x=Math.cos(la1)*Math.sin(la2)-Math.sin(la1)*Math.cos(la2)*Math.cos(dLng);
-return(Math.atan2(y,x)*180/Math.PI+360)%360
-}
-/* Angular difference between two bearings (0-180) */
-function _angleDiff(b1,b2){
-var d=Math.abs(b1-b2);
-return d>180?360-d:d
-}
-/* Distance-based nearest sector (fallback) */
-function _nearestSector(lng,lat,maxDist){
-var best=null,bestD=maxDist;
-for(var id in sectorOverlayMap){
-var e=sectorOverlayMap[id];
-var d=_dist(e.gcjLat,e.gcjLng,lat,lng);
-if(d<bestD){bestD=d;best=e}
-}
-return best
-}
-/* Hit-test: find sector at point
-   Priority: 1) inside polygon  2) bearing within beam  3) near distance  4) nearest fallback
-   增加手动导入场景下的命中容差(原 200m/500m 在密集扇区下太严) */
-function _hitTest(lng,lat){
-/* Canvas 模式:从 _viewportSectors 查找(sectorOverlayMap 为空时) */
-if(window._viewportSectors&&window._viewportSectors.length>0){
-var _hasOverlay=false;
-for(var _k in sectorOverlayMap){_hasOverlay=true;break}
-if(!_hasOverlay){
-var best=null,bestDist=Infinity;
-for(var i=0;i<window._viewportSectors.length;i++){
-var s=window._viewportSectors[i];
-/* 注入数据已预转 GCJ02(gcjLat/gcjLng);桥模式数据仅有 WGS84,需现场转换 */
-var glat=s.gcjLat,glng=s.gcjLng;
-if(glat==null||glng==null){
-if(s.latitude==null||s.longitude==null)continue;
-var gcj=wgs84ToGcj02(s.latitude,s.longitude);
-glat=gcj[0];glng=gcj[1];
-}
-var d=_dist(glat,glng,lat,lng);
-if(d<bestDist){bestDist=d;best=s}
-}
-if(best&&bestDist<=800){
-_log('hitTest(canvas): id='+best.id+' d='+bestDist.toFixed(1)+'m');
-return{data:best}
-}
-_log('hitTest(canvas): no hit, nearest d='+(best?bestDist.toFixed(1):'none'));
-return null
-}
-}
-/* 原有逻辑:从 sectorOverlayMap 查找(fallback / 降级模式) */
-var bestInside=null,bestInsideDist=Infinity;
-var bestBearing=null,bestBearingDist=Infinity,bestBearingDiff=Infinity;
-var bestNear=null,bestNearDist=Infinity;
-var checked=0;
-for(var id in sectorOverlayMap){
-var e=sectorOverlayMap[id];
-var d=_dist(e.gcjLat,e.gcjLng,lat,lng);
-checked++;
-if(e.type==='circle'){
-if(d<=e.radius&&d<bestInsideDist){bestInsideDist=d;bestInside=e}
-else if(d<=150&&d<bestNearDist){bestNearDist=d;bestNear=e}
-} else {
-if(e.path&&_inPoly(lng,lat,e.path)){
-if(d<bestInsideDist){bestInsideDist=d;bestInside=e}
-_logLater('hit: id='+id+' INSIDE d='+d.toFixed(1)+'m');
-} else {
-var az=e.data.azimuth==null?0:Number(e.data.azimuth);
-var bw=e.data.beamwidth==null?65:Number(e.data.beamwidth);
-var bearing=_bearing(e.gcjLat,e.gcjLng,lat,lng);
-var aDiff=_angleDiff(bearing,az);
-if(aDiff<=bw/2&&d<=300){
-if(aDiff<bestBearingDiff||(aDiff===bestBearingDiff&&d<bestBearingDist)){
-bestBearingDiff=aDiff;bestBearingDist=d;bestBearing=e
-}
-_logLater('hit: id='+id+' bearing aDiff='+aDiff.toFixed(1)+' d='+d.toFixed(1)+'m');
-} else if(d<=300&&d<bestNearDist){
-bestNearDist=d;bestNear=e
-}
-}
-}
-}
-_log('hitTest: checked='+checked+' inside='+(bestInside?bestInside.data.id:'no')+' bearing='+(bestBearing?bestBearing.data.id:'no')+' near='+(bestNear?bestNear.data.id:'no'));
-var best=bestInside||bestBearing||bestNear;
-if(!best){best=_nearestSector(lng,lat,800);if(best)_log('hitTest: fallback id='+best.data.id)}
-return best
-}
 function selectSector(id){
 if(selectedSectorId&&sectorOverlayMap[selectedSectorId]){
 var e=sectorOverlayMap[selectedSectorId];var p=e.data;
@@ -226,7 +132,8 @@ selectedSectorId=id
 }
 }
 window.selectSector=function(id){selectSector(id)};
-window.deselectSector=function(){selectSector(null)};
+/* 取消高亮时同步清 Canvas 模式记录并重绘,保证"清除"后立即去掉红色边框 */
+window.deselectSector=function(){selectSector(null);window._selectedSectorId=null;_redrawSectors()};
 window.updateSectors=function(sectors){
 _log('updateSectors:'+sectors.length);
 if(!map||!window.sectorGroup)return;
@@ -431,6 +338,12 @@ function _gestureRequestEnd(){
   if(_gestureEndTimer)clearTimeout(_gestureEndTimer);
   _gestureEndTimer=setTimeout(_gestureFinish,250);
 }
+/* 视窗终态统一刷新:双指缩放走 moveend,按钮缩放走 zoomend,共用同一入口 */
+function _onViewChanged(){
+  if(_gestureActive||_gestureEndTimer){_gestureFinish()}
+  else if(_useLocalIndex){_redrawLocal()}
+  else{window.scheduleRedraw()}
+}
 /* 数据更新入口:接收 native 下发的渲染指令,更新视窗扇区并重绘 */
 window.drawSectors=function(cmd){
   if(!map)return;
@@ -510,21 +423,15 @@ map.add(window._measurePanelMarker)
 }
 };
 window.updateSearchMarker=function(marker){
-if(window._searchMarkerDot){map.remove(window._searchMarkerDot);window._searchMarkerDot=null}
 if(window._searchMarker){map.remove(window._searchMarker);window._searchMarker=null}
 if(!marker)return
 /* 搜索标记中心点坐标：工参/用户输入为 WGS84，此处统一转换为 GCJ02 后再标记；isGcj=true（高德 POI）跳过转换 */
 var src=marker;
 var lat=src.lat,lng=src.lng;
 if(!src.isGcj){var gcj=wgs84ToGcj02(src.lat,src.lng);lat=gcj[0];lng=gcj[1]}
-/* 搜索圆点改为 DOM Marker，避免被扇区 Canvas 覆盖 */
-var sDot=document.createElement('div');
-sDot.style.cssText='width:14px;height:14px;background:#E53935;border:2px solid #fff;border-radius:50%;box-shadow:0 1px 4px rgba(0,0,0,0.4)';
-var dot=new AMap.Marker({position:[lng,lat],content:sDot,offset:new AMap.Pixel(-7,-7),zIndex:220,bubble:true});
-map.add(dot);
-window._searchMarkerDot=dot;
+/* 只保留文字标签，不再叠加红色圆点；背景透明、橘红文字，用描边保证底图上可读 */
 var label=document.createElement('div');
-label.style.cssText='background:rgba(33,150,243,0.9);color:#fff;padding:3px 8px;border-radius:10px;font-size:11px;font-weight:600;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,0.15);border:1.5px solid rgba(255,255,255,0.6);transform:translateX(-50%)';
+label.style.cssText='background:transparent;color:#FF5722;padding:0;font-size:11px;font-weight:600;white-space:nowrap;text-shadow:0 1px 2px rgba(0,0,0,0.85),0 0 3px rgba(0,0,0,0.55);transform:translateX(-50%)';
 label.innerHTML=marker.name||'搜索结果';
 window._searchMarker=new AMap.Marker({position:[lng,lat],content:label,offset:new AMap.Pixel(0,-28),zIndex:221,bubble:true});
 map.add(window._searchMarker)
@@ -624,8 +531,7 @@ window.clearRoute=function(){
 window.showDestinationMarker=function(lat,lng,name){
   if(!map)return;
   /* 终点标记显示时移除搜索标记,避免同一位置出现重复文字标签 */
-  if(window._searchMarkerDot){map.remove(window._searchMarkerDot);window._searchMarkerDot=null}
-  if(window._searchMarker){map.remove(window._searchMarker);window._searchMarker=null}
+    if(window._searchMarker){map.remove(window._searchMarker);window._searchMarker=null}
   if(_destinationPin){map.remove(_destinationPin);_destinationPin=null}
   if(_destinationMarker){map.remove(_destinationMarker);_destinationMarker=null}
   /* 终点圆点改为 DOM Marker，避免被扇区 Canvas 覆盖 */
@@ -715,7 +621,6 @@ window.setNavSpeed=function(s){_lastNavSpeed=s||0};
 window.setNavMode=function(m){_lastNavMode=m||''};
 window.clearAll=function(){
 _log('clearAll')
-if(window._searchMarkerDot){map.remove(window._searchMarkerDot);window._searchMarkerDot=null}
 if(window._searchMarker){map.remove(window._searchMarker);window._searchMarker=null}
 if(window._measurePanelMarker){map.remove(window._measurePanelMarker);window._measurePanelMarker=null}
 if(window._satLayer){map.remove(window._satLayer);window._satLayer=null}
@@ -734,7 +639,6 @@ if(sctx&&sectorCanvas){sctx.clearRect(0,0,sectorCanvas.width,sectorCanvas.height
 /* Clear only overlays (measure/marker/nav/search), keep sector layers */
 window.clearOverlays=function(){
 _log('clearOverlays')
-if(window._searchMarkerDot){map.remove(window._searchMarkerDot);window._searchMarkerDot=null}
 if(window._searchMarker){map.remove(window._searchMarker);window._searchMarker=null}
 if(window._measurePanelMarker){map.remove(window._measurePanelMarker);window._measurePanelMarker=null}
 if(window.markerGroup){window.markerGroup.clearOverlays()}
@@ -834,25 +738,22 @@ if(!sctx){
     if(id)window.selectSector(id);else window.deselectSector();
   };
 }
-/* Map click with hit-testing for sectors (300ms debounce to prevent double-firing on mobile) */
+/* Map click: 命中判定交给 Native(完整小区数据 + 几何判定),WebView 只上报点击坐标
+ * 300ms debounce 防止移动端双击重复触发 */
 var _lastClickTime=0;
 map.on('click',function(e){
 var now=Date.now();
 if(now-_lastClickTime<300){_log('click: debounce skip, dt='+(now-_lastClickTime)+'ms');return}
 _lastClickTime=now;
 var lat=e.lnglat.getLat(),lng=e.lnglat.getLng();
-var cnt=0;for(var k in sectorOverlayMap)cnt++;
-_log('click: sectors='+cnt+' pt='+lat.toFixed(6)+','+lng.toFixed(6));
-/* In measure/marker mode, always send mapClick (not sectorClick) */
+_log('click: pt='+lat.toFixed(6)+','+lng.toFixed(6));
+/* In measure/marker mode, always send mapClick (not sectorProbe) */
 if(window._measureMode||window._markerMode){
 _log('click: measure/marker mode, sending mapClick');
 if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(JSON.stringify({type:'mapClick',lat:lat,lng:lng}));
 return
 }
-var hit=_hitTest(lng,lat);
-if(hit){_log('sectorHit: id='+hit.data.id+' name='+(hit.data.name||''));selectSector(hit.data.id);if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(JSON.stringify({type:'sectorClick',sector:hit.data}));return}
-_log('click: no sector hit, sending mapClick');
-if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(JSON.stringify({type:'mapClick',lat:lat,lng:lng}))
+if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(JSON.stringify({type:'sectorProbe',lat:lat,lng:lng}))
 });
 map.on('longpress',function(e){
 /* In measure/marker mode, suppress longpress to avoid conflicts */
@@ -901,13 +802,12 @@ window.scheduleRedraw=function(){
 map.on('dragstart',_gestureStart);
 map.on('zoomstart',_gestureStart);
 map.on('movestart',_gestureStart);
-map.on('moveend',function(){
-  if(_gestureActive||_gestureEndTimer){_gestureFinish()}
-  else if(_useLocalIndex){_redrawLocal()}
-  else{window.scheduleRedraw()}
-});
+map.on('moveend',_onViewChanged);
 map.on('dragend',_gestureRequestEnd);
-map.on('zoomend',_gestureRequestEnd);
+map.on('zoomend',function(){
+  _gestureRequestEnd();
+  if(!_gestureActive&&!_gestureEndTimer){_onViewChanged()}
+});
 _ready=true;
 if(window.ReactNativeWebView){window.ReactNativeWebView.postMessage(JSON.stringify({type:'mapReady'}));_log('mapReady sent')}
 }catch(e){_log('Init error:'+(e.message||e));if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(JSON.stringify({type:'mapError',message:e.message||String(e)}))}
@@ -949,6 +849,15 @@ const _MapView = (forwardRef as any)(function MapView(props: any, ref: any) {
   const amapLocReqId = useRef(0);
   const amapLocPending = useRef<Map<number, (v: { lat: number; lng: number; accuracy: number; source: string } | null) => void>>(new Map());
 
+  // 重叠列表刚收起时短暂吞掉地图点击，防止同一次点击穿透后误选其它扇区
+  const overlapDismissedAtRef = useRef(0);
+  const overlapWasVisibleRef = useRef(false);
+  useEffect(() => {
+    const visible = !!props.overlapModalVisible;
+    if (!visible && overlapWasVisibleRef.current) overlapDismissedAtRef.current = Date.now();
+    overlapWasVisibleRef.current = visible;
+  }, [props.overlapModalVisible]);
+
   // 通过 WebView 内 AMap.Geolocation 做室内模糊定位，返回 WGS84
   const requestAmapLocationAsync = useCallback(() => new Promise<{ lat: number; lng: number; accuracy: number; source: string } | null>((resolve) => {
     if (!mapReady || !webViewRef.current) { resolve(null); return; }
@@ -976,8 +885,9 @@ const _MapView = (forwardRef as any)(function MapView(props: any, ref: any) {
   const measureFinished = useMapStore((s: any) => s.measureFinished);
   const searchMarker = useMapStore((s: any) => s.searchMarker);
   const layers = useMapStore((s: any) => s.layers);
-  const selectedSector = useMapStore((s: any) => s.selectedSector);
+  const highlightedSector = useMapStore((s: any) => s.highlightedSector);
   const setSelectedSector = useMapStore((s: any) => s.setSelectedSector);
+  const setHighlightedSector = useMapStore((s: any) => s.setHighlightedSector);
   const markerMode = useMapStore((s: any) => s.markerMode);
 
   // 一次性全量注入扇区数据(字段裁剪+GCJ02 预转+顶点预计算),
@@ -1004,11 +914,55 @@ const _MapView = (forwardRef as any)(function MapView(props: any, ref: any) {
     else injectJS('window.updateSearchMarker(null);');
   }, [mapReady, injectJS, injectAllSectors]);
 
+  // 选中小区:属性面板(selectedSector)与地图持久高亮(highlightedSector)同时写入,
+  // 关闭面板只清前者,高亮一直保留到"清除"按钮
+  const applySectorSelection = useCallback((sector: any) => {
+    setSelectedSector?.(sector);
+    setHighlightedSector?.(sector);
+  }, [setSelectedSector, setHighlightedSector]);
+
+  // 点击与搜索共用:GCJ02 坐标 → 小区几何命中 → 单选/重叠列表/空白点击
+  // 命中后统一走 applySectorSelection,高亮重绘与点击扇区完全一致
+  const resolveSectorHit = useCallback((gcjLat: number, gcjLng: number, fallbackSector?: any) => {
+    const [wgsLat, wgsLng] = gcj02ToWgs84(gcjLat, gcjLng);
+    const hits = sectorRenderer.queryAt(wgsLat, wgsLng);
+    if (hits.length > 1) {
+      // 重叠时先高亮一个小区(搜索定位优先高亮搜索命中的那个,否则取第一个),
+      // 用户从列表选中后再按选中的小区精确重绘
+      const preferred = fallbackSector
+        ? (hits.find(h => h.sector.id === fallbackSector.id)?.sector || hits[0].sector)
+        : hits[0].sector;
+      console.log('[MapView] sectorOverlap:', hits.length, 'initial=' + preferred?.id);
+      propsRef.current.onSectorOverlap?.(hits.map(h => h.sector), gcjLat, gcjLng);
+      applySectorSelection(preferred);
+    } else if (hits.length === 1) {
+      console.log('[MapView] sectorClick:', hits[0].sector?.id);
+      applySectorSelection(hits[0].sector);
+    } else if (fallbackSector) {
+      // 搜索代表点异常落在扇形外时,仍按搜索命中的小区高亮
+      applySectorSelection(fallbackSector);
+    } else {
+      propsRef.current.onMapPress?.(gcjLat, gcjLng);
+    }
+    resetNavUiAutoHide();
+  }, [applySectorSelection]);
+
   // Handle message from WebView
   const handleMessage = useCallback((event: WebViewMessageEvent) => {
     try {
       const data = JSON.parse(event.nativeEvent.data);
       const currentProps = propsRef.current;
+      // 重叠列表打开时地图点击只收起列表；收起后 350ms 内的同一点击也不做命中/打点
+      const dismissOverlapIfOpen = () => {
+        const wasVisible = !!currentProps.overlapModalVisible;
+        if (!wasVisible && Date.now() - overlapDismissedAtRef.current >= 350) return false;
+        if (wasVisible) {
+          currentProps.onDismissOverlap?.();
+          overlapDismissedAtRef.current = Date.now();
+        }
+        resetNavUiAutoHide();
+        return true;
+      };
       switch (data.type) {
         case 'mapReady':
           setMapReady(true);
@@ -1027,17 +981,19 @@ const _MapView = (forwardRef as any)(function MapView(props: any, ref: any) {
           if (data.zoom == null || !data.bounds) break;
           const cmd = sectorRenderer.computeRender(data.zoom, data.bounds);
           injectJS(`window.drawSectors(${JSON.stringify(cmd)});`);
-          if (selectedSector) {
-            injectJS(`window.highlightSector(${JSON.stringify(selectedSector.id)});`);
+          if (highlightedSector) {
+            injectJS(`window.highlightSector(${JSON.stringify(highlightedSector.id)});`);
           }
           break;
         }
         case 'mapClick':
+          if (dismissOverlapIfOpen()) break;
           console.log('[MapView] mapClick:', data.lat, data.lng);
           currentProps.onMapPress?.(data.lat, data.lng);
           resetNavUiAutoHide();
           break;
         case 'mapLongPress':
+          if (dismissOverlapIfOpen()) break;
           currentProps.onLongPress?.(data.lat, data.lng);
           resetNavUiAutoHide();
           break;
@@ -1045,19 +1001,11 @@ const _MapView = (forwardRef as any)(function MapView(props: any, ref: any) {
           if (data.marker) currentProps.onMarkerClick?.(data.marker);
           resetNavUiAutoHide();
           break;
-        case 'sectorClick': {
-          console.log('[MapView] sectorClick:', data.sector?.id);
-          // 注入数据是字段裁剪版(仅渲染+hitTest 所需),详情面板需要完整字段,
-          // 按 id 从 store 查完整扇区;查不到(桥模式已带完整字段)则直接用回传数据
-          const clickedId = data.sector?.id;
-          const state = useMapStore.getState();
-          const full = clickedId
-            ? [...(state.lteSectors || []), ...(state.nrSectors || [])].find((s: any) => s.id === clickedId)
-            : null;
-          setSelectedSector?.(full || data.sector);
-          resetNavUiAutoHide();
+        case 'sectorProbe':
+          if (dismissOverlapIfOpen()) break;
+          if (typeof data.lat !== 'number' || typeof data.lng !== 'number') break;
+          resolveSectorHit(data.lat, data.lng);
           break;
-        }
         case 'amapLocation': {
           const resolver = amapLocPending.current.get(data.reqId);
           if (resolver) {
@@ -1086,7 +1034,7 @@ const _MapView = (forwardRef as any)(function MapView(props: any, ref: any) {
         case 'mapInteraction': currentProps.onMapInteraction?.(); resetNavUiAutoHide(); break;
       }
     } catch(err) { console.error('[MapView] message error:', err); }
-  }, [setSelectedSector, selectedSector]);
+  }, [highlightedSector, resolveSectorHit]);
 
   const handleError = useCallback((syntheticEvent: any) => {
     console.error('[MapView] WebView onError:', syntheticEvent?.nativeEvent);
@@ -1123,15 +1071,15 @@ const _MapView = (forwardRef as any)(function MapView(props: any, ref: any) {
     injectAllSectors();
   }, [lteSectors, nrSectors, layers?.lte?.visible, layers?.nr?.visible, mapReady, injectAllSectors]);
 
-  // 选中扇区变化时触发 Canvas 高亮重绘
+  // 高亮态独立于属性面板:关闭面板不再清高亮,只有"清除"按钮会清空 highlightedSector
   useEffect(() => {
     if (!mapReady) return;
-    if (selectedSector) {
-      injectJS(`window.highlightSector(${JSON.stringify(selectedSector.id)});`);
+    if (highlightedSector) {
+      injectJS(`window.highlightSector(${JSON.stringify(highlightedSector.id)});`);
     } else {
       injectJS(`window.highlightSector(null);`);
     }
-  }, [selectedSector, mapReady]);
+  }, [highlightedSector, mapReady]);
 
   // Re-sync markers
   useEffect(() => {
@@ -1188,6 +1136,8 @@ const _MapView = (forwardRef as any)(function MapView(props: any, ref: any) {
       injectJS(`window.moveCamera(${lat}, ${lng}, ${zoom || 16});`);
       injectJS(`window.showMyLocationDot(${lat}, ${lng});`);
     },
+    zoomIn: () => injectJS('window.map && window.map.zoomIn && window.map.zoomIn();'),
+    zoomOut: () => injectJS('window.map && window.map.zoomOut && window.map.zoomOut();'),
     startAutoFit: () => injectJS('window.enableAutoFit();'),
     stopAutoFit: () => injectJS('window.disableAutoFit();'),
     setNavRemainingDistance: (dist: number, approachingTurn: boolean) => injectJS(`window.setNavRemainingDistance(${dist}, ${!!approachingTurn});`),
@@ -1196,6 +1146,8 @@ const _MapView = (forwardRef as any)(function MapView(props: any, ref: any) {
     setNavContext: (remainingDistance: number, approachingTurn: boolean, mode: string, speedMps: number) => injectJS(`window.setNavContext(${remainingDistance}, ${!!approachingTurn}, ${JSON.stringify(mode)}, ${speedMps});`),
     clearAll: () => injectJS('window.clearAll();'),
     clearOverlays: () => injectJS('window.clearOverlays();'),
+    probeAt: resolveSectorHit,
+    refreshSectors: injectAllSectors,
     requestAmapLocation: requestAmapLocationAsync,
     injectJavaScript: (script: string) => injectJS(script),
   }));

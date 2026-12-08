@@ -15,6 +15,7 @@ import { useAuthStore } from '../../store/authStore'
 import { formatBytes, formatClock } from './types'
 import type { ImAttachmentInfo, ImMessage } from './types'
 import { ImAvatar } from './ImAvatar'
+import { ImReportCard } from './ImReportCard'
 import {
   cacheAttachmentOnOpen, isOpenableDocument, isVideoFile, openReceivedFile,
 } from './attachmentKinds'
@@ -413,7 +414,8 @@ function ImMessageItemBase({
         rounded="full"
         className="mt-0.5"
       />
-      <div className={`flex min-w-0 max-w-[76%] flex-col ${isMine ? 'items-end' : 'items-start'}`}>
+      <div className={`flex min-w-0 flex-col max-w-[76%]
+        ${isMine ? 'items-end' : 'items-start'}`}>
         <div className="mb-1 flex items-center gap-2 text-[11px] text-muted-foreground">
           <span>{message.sender_name || selfName || t('im.message.me', '我')}</span>
           <span>{formatClock(message.created_at)}</span>
@@ -425,7 +427,7 @@ function ImMessageItemBase({
           ${message.mentioned_me ? 'ring-1 ring-primary/60' : ''}`}>
           {message.recalled ? (
             isMine
-              ? message.content_text ? (
+              ? message.content_text && message.kind !== 'diagnosis_report' ? (
                 <button type="button" onClick={() => onEditRecalled?.(message)}
                         title={t('im.message.recalledEditHint', '点击回填到输入框重新编辑')}
                         className="block w-full cursor-pointer text-left opacity-75 hover:opacity-100">
@@ -486,6 +488,9 @@ function ImMessageItemBase({
                 <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                   {renderMessageContent(message.content_text || '', mentionNames)}
                 </p>
+              )}
+              {message.kind === 'diagnosis_report' && (
+                <ImReportCard contentText={message.content_text} />
               )}
               {message.kind === 'image' && attachment && (
                 <ImageBubble message={message} onPreview={onPreview} />

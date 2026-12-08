@@ -177,6 +177,9 @@ export default function DataScreen() {
     }, [loadMeta])
   );
 
+  // 后台自动同步写入缓存后自动刷新，无需重新进入页面
+  useEffect(() => cacheService.onMetaChange(() => { loadMeta(); }), [loadMeta]);
+
   const reloadMapSectors = useCallback(async () => {
     const setSectors = useMapStore.getState().setSectors;
     const cached = await cacheService.reloadSectorsFromCache();

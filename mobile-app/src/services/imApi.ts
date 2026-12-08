@@ -109,7 +109,7 @@ export const imApi = {
   },
 
   async send(conversationId: number, payload: {
-    kind: 'text' | 'image' | 'file';
+    kind: 'text' | 'image' | 'file' | 'diagnosis_report';
     content_text?: string;
     attachment_id?: number;
     client_msg_id?: string;
@@ -130,6 +130,14 @@ export const imApi = {
         method: 'POST', url: `/im/conversations/${conversationId}/messages/${messageId}/recall`, timeout: TIMEOUT,
       });
     } catch (e) { throw toError(e, '撤回失败'); }
+  },
+
+  async deleteMessage(conversationId: number, messageId: number): Promise<void> {
+    try {
+      await apiService.request({
+        method: 'DELETE', url: `/im/conversations/${conversationId}/messages/${messageId}`, timeout: TIMEOUT,
+      });
+    } catch (e) { throw toError(e, '删除失败'); }
   },
 
   async forward(messageIds: number[], conversationIds: number[]): Promise<void> {

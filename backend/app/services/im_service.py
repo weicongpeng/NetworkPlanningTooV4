@@ -26,7 +26,8 @@ from app.models.database import (
 )
 
 KINDS = ("direct", "auto_group", "custom_group")
-MESSAGE_KINDS = ("text", "image", "file")
+DIAGNOSIS_REPORT_KIND = "diagnosis_report"
+MESSAGE_KINDS = ("text", "image", "file", DIAGNOSIS_REPORT_KIND)
 MAX_TEXT_LENGTH = 8000
 # 发出 5 分钟内可撤回；前端菜单按同一时限置灰，服务端再做权威校验
 RECALL_WINDOW_SECONDS = 300
@@ -273,12 +274,32 @@ def get_conversation(db: Session, conversation_id: int, user_id: int) -> ImConve
     return conv
 
 
+def _report_payload(content_text: Optional[str]) -> Optional[Dict[str, Any]]:
+    """报告卡片正文只带 report_id 与展示用小区名，详情由 /assistant/reports 做数据组鉴权。"""
+    if not content_text:
+        return None
+    try:
+        data = json.loads(content_text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    report_id = data.get("report_id")
+    if isinstance(report_id, bool) or not isinstance(report_id, int) or report_id <= 0:
+        return None
+    return data
+
+
 def _message_brief(message: Optional[ImMessage], sender_names: Dict[int, str],
                    attachments: Dict[int, ImAttachment]) -> Optional[Dict[str, Any]]:
     if message is None:
         return None
     if getattr(message, "recalled_at", None):
         preview = "[消息已撤回]"
+    elif message.kind == DIAGNOSIS_REPORT_KIND:
+        payload = _report_payload(message.content_text) or {}
+        cell_name = str(payload.get("cell_name") or "").strip()
+        preview = f"[诊断报告] {cell_name}" if cell_name else "[诊断报告]"
     else:
         preview = message.content_text or ""
         if message.kind not in ("text", "system"):
@@ -963,6 +984,15 @@ def send_message(db: Session, conversation_id: int, user_id: int, kind: str,
         if not text_value or len(text_value) > MAX_TEXT_LENGTH:
             raise _err(400, "IM_INVALID_MESSAGE")
         attachment_id = None
+    elif kind == DIAGNOSIS_REPORT_KIND:
+        payload = _report_payload(text_value)
+        if payload is None or len(text_value) > MAX_TEXT_LENGTH:
+            raise _err(400, "IM_INVALID_MESSAGE")
+        text_value = json.dumps({
+            "report_id": payload["report_id"],
+            "cell_name": str(payload.get("cell_name") or "").strip()[:120],
+        }, ensure_ascii=False)
+        attachment_id = None
     else:
         if not attachment_id:
             raise _err(400, "IM_ATTACHMENT_MISMATCH")
@@ -1121,7 +1151,8 @@ def forward_messages(db: Session, user_id: int, message_ids: List[int],
                 attachment_id = clone.id
             message = ImMessage(
                 conversation_id=target, sender_id=user_id, kind=source.kind,
-                content_text=source.content_text if source.kind == "text" else None,
+                content_text=(source.content_text
+                              if source.kind in ("text", DIAGNOSIS_REPORT_KIND) else None),
                 attachment_id=attachment_id, client_msg_id=None, mention_all=False,
                 created_at=_now(),
             )

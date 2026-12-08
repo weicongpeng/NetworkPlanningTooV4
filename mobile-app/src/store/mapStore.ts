@@ -109,6 +109,8 @@ interface MapState {
   lteSectors: SectorData[];
   nrSectors: SectorData[];
   selectedSector: SectorData | null;
+  /** 地图上持久高亮的小区;与属性面板选中态解耦,关闭面板不清高亮,仅"清除"按钮清空 */
+  highlightedSector: SectorData | null;
   markers: MarkerPoint[];
   favorites: MarkerPoint[];
   measurePoints: MeasurePoint[];
@@ -147,6 +149,7 @@ interface MapState {
   toggleLayer: (type: 'lte' | 'nr') => void;
   setSectors: (lte: SectorData[], nr: SectorData[]) => void;
   setSelectedSector: (sector: SectorData | null) => void;
+  setHighlightedSector: (sector: SectorData | null) => void;
   setSearchMarker: (marker: SearchMarker | null) => void;
   focusLocation: { lat: number; lng: number } | null;
   setFocusLocation: (loc: { lat: number; lng: number } | null) => void;
@@ -193,6 +196,7 @@ export const useMapStore = create<MapState>()(
       lteSectors: [],
       nrSectors: [],
       selectedSector: null,
+      highlightedSector: null,
       markers: [],
       favorites: [],
       measurePoints: [],
@@ -285,6 +289,7 @@ export const useMapStore = create<MapState>()(
         })),
       setSectors: (lte, nr) => set({ lteSectors: lte, nrSectors: nr }),
       setSelectedSector: (sector) => set({ selectedSector: sector }),
+      setHighlightedSector: (sector) => set({ highlightedSector: sector }),
       setSearchMarker: (marker) => set({ searchMarker: marker }),
       setFocusLocation: (loc) => set({ focusLocation: loc }),
       setPendingNavi: (navi) => set({ pendingNavi: navi }),

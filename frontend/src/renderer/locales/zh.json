@@ -248,6 +248,8 @@
       "recallExpired": "发送超过 5 分钟，无法撤回",
       "reportLoading": "正在加载报告…",
       "reportUnavailable": "报告不可用或无权查看",
+      "reportOpenHint": "点击查看完整报告",
+      "reportDetailTitle": "诊断报告详情",
       "recalledByMe": "已撤回，点击重新编辑",
       "recalledByMeNoText": "你撤回了一条消息",
       "recalledByOther": "对方撤回了一条消息",

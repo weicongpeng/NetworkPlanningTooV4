@@ -68,6 +68,7 @@ export interface ProfileModalModel {
   currentApiUrl: string
   checkingUpdate: boolean
   handleCheckUpdate: () => void
+  getAppDownloadUrl: () => Promise<string>
 
   downloadVisible: boolean
   setDownloadVisible: (v: boolean) => void
@@ -96,7 +97,7 @@ export default function ProfileModals({ model, colors, styles }: Props) {
     handleToggleNotification, handleToggleMessageSound,
     cacheSize, clearingCache, refreshCacheSize, handleClearCache, isAdmin,
     tracksVisible, setTracksVisible, navTracks, handleClearTracks,
-    aboutVisible, setAboutVisible, currentApiUrl, checkingUpdate, handleCheckUpdate,
+    aboutVisible, setAboutVisible, currentApiUrl, checkingUpdate, handleCheckUpdate, getAppDownloadUrl,
     downloadVisible, setDownloadVisible, downloadPhase, downloadPercent,
     downloadedBytes, totalBytes,
   } = model;
@@ -129,7 +130,7 @@ export default function ProfileModals({ model, colors, styles }: Props) {
                 <SettingSwitchRow title="通知" subtitle="推送新消息到手机通知栏" value={appSettings.notificationEnabled}
                   onValueChange={handleToggleNotification} trackFalseColor={colors.switchTrackFalse} colors={colors} />
                 <Divider colors={colors} />
-                <SettingSwitchRow title="消息接收生效" subtitle="收到新消息时播放提示音（与电脑端一致）" value={appSettings.messageSoundEnabled}
+                <SettingSwitchRow title="消息接收音效" subtitle="收到新消息时播放提示音" value={appSettings.messageSoundEnabled}
                   onValueChange={handleToggleMessageSound} trackFalseColor={colors.switchTrackFalse} colors={colors} />
               </View>
 
@@ -298,10 +299,16 @@ export default function ProfileModals({ model, colors, styles }: Props) {
                 <TouchableOpacity
                   style={styles.aboutShareBtn}
                   onPress={() => {
-                    void Share.share({
-                      title: '网优伴侣',
-                      message: '网优伴侣 - 网络优化工程师的移动助手\n下载链接：',
-                    });
+                    void (async () => {
+                      const downloadUrl = await getAppDownloadUrl();
+                      const link = downloadUrl || currentApiUrl;
+                      await Share.share({
+                        title: '网优伴侣',
+                        message: link
+                          ? `网优伴侣 - 网络优化工程师的移动助手\n${downloadUrl ? '下载链接' : '访问地址'}：${link}`
+                          : '网优伴侣 - 网络优化工程师的移动助手',
+                      });
+                    })().catch(() => {});
                   }}
                   activeOpacity={0.7}
                 >
