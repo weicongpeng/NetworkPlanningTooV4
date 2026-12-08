@@ -411,9 +411,14 @@ class DataService:
         if not lazy_load:
             self._scan_uploads_directory()
         else:
-            # 异步扫描，不阻塞启动
+            # 异步扫描，不阻塞启动；扫描完接着续清理上次未清完的软删数据
             import threading
-            threading.Thread(target=self._scan_uploads_directory, daemon=True).start()
+
+            def _startup_scan() -> None:
+                self._scan_uploads_directory()
+                self._cleanup_soft_deleted()
+
+            threading.Thread(target=_startup_scan, daemon=True).start()
 
     def _add_import_warning(self, code: str, **fields: Any) -> None:
         """记录全量工参的非致命问题（重复列名、坐标缺失等），随 metadata 返回前端提示，不阻断导入"""
@@ -8273,6 +8278,19 @@ class DataService:
 
         # 8. 如果是强制删除且有错误，仍然返回成功（因为索引已更新）
         return True
+
+    def _cleanup_soft_deleted(self) -> None:
+        """启动续清理：上次删除在后台清完前重启，留下的软删 workbook 在这里补删。"""
+        db = SessionLocal()
+        try:
+            pending = [row[0] for row in db.query(Workbook.id).filter(
+                Workbook.deleted_at.isnot(None)).all()]
+        except Exception:  # noqa: BLE001
+            pending = []
+        finally:
+            db.close()
+        for data_id in pending:
+            self._schedule_workbook_delete(data_id)
 
     def _schedule_workbook_delete(self, data_id: str) -> None:
         """后台分批物理删除已软删的 workbook 及其指标行。
