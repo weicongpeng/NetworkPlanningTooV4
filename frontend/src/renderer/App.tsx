@@ -12,6 +12,7 @@ import {
   NeighborPage,
   TACPage,
   PCICheckPage,
+  NeighborCheckPage,
   TACPlanningPage,
   LicensePage,
   LayerToolsPage,
@@ -122,6 +123,14 @@ function App() {
                 element={
                   <ProtectedRoute>
                     <PCICheckPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/neighbor-check"
+                element={
+                  <ProtectedRoute>
+                    <NeighborCheckPage />
                   </ProtectedRoute>
                 }
               />

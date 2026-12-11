@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react'
-import { Upload, FileSpreadsheet, Trash2, Download, Loader2, AlertCircle, RefreshCw, CheckCircle2, Layers, FileDown, MapPin, Navigation, CheckSquare, Square, ScrollText, Maximize2, Minimize2, RadioTower, BarChart3, Search, Database, ChevronDown, ChevronRight, BellRing } from 'lucide-react'
+import { Upload, FileSpreadsheet, Trash2, Download, Loader2, AlertCircle, RefreshCw, CheckCircle2, Layers, FileDown, MapPin, Navigation, CheckSquare, Square, ScrollText, Maximize2, Minimize2, RadioTower, BarChart3, Search, Database, ChevronDown, ChevronRight, BellRing, Network } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useDataStore } from '../store/dataStore'
 import { dataApi, assistantApi, getStoredAuthToken } from '../services/api'
@@ -20,12 +20,13 @@ import { useAuthStore } from '../store/authStore'
 // ===== 数据图标（导入区与已导入列表共用同一份映射，保证同类文件图标完全一致） =====
 
 /** 网优助手数据集类型（与后端 ingest_service.DATASET_TYPES 一致） */
-type StationDatasetType = 'station_params' | 'station_metrics' | 'station_alarms'
+type StationDatasetType = 'station_params' | 'station_metrics' | 'station_alarms' | 'station_neighbors'
 
 const STATION_DATASET_LABEL_KEY: Record<StationDatasetType, string> = {
   station_params: 'data.stationParamsLabel',
   station_metrics: 'data.stationMetricsLabel',
   station_alarms: 'data.stationAlarmsLabel',
+  station_neighbors: 'data.stationNeighborsLabel',
 }
 
 /** 图标种类：按数据条目形态归类 */
@@ -33,6 +34,7 @@ type DataIconKind =
   | 'station_params'   // 基站参数
   | 'station_metrics'  // 基站指标
   | 'station_alarms'   // 历史告警（网管导出）
+  | 'station_neighbors' // 邻区关系（网管/规划导出）
   | 'geo_point'        // 地理化数据（点）
   | 'geo_sector'       // 地理化数据（扇区）
   | 'excel'            // Excel 类工参（全量工参/待规划/普通 Excel）
@@ -45,6 +47,7 @@ const DATA_ICONS: Record<DataIconKind, { Icon: LucideIcon; color: string }> = {
   station_params: { Icon: RadioTower, color: 'text-primary' },
   station_metrics: { Icon: BarChart3, color: 'text-primary' },
   station_alarms: { Icon: BellRing, color: 'text-primary' },
+  station_neighbors: { Icon: Network, color: 'text-primary' },
   geo_point: { Icon: MapPin, color: 'text-primary' },
   geo_sector: { Icon: Navigation, color: 'text-primary' },
   excel: { Icon: FileSpreadsheet, color: 'text-primary' },
@@ -65,6 +68,7 @@ function dataItemIconKind(item: DataItem): DataIconKind {
   if (fileType === 'station_params') return 'station_params'
   if (fileType === 'station_metrics') return 'station_metrics'
   if (fileType === 'station_alarms') return 'station_alarms'
+  if (fileType === 'station_neighbors') return 'station_neighbors'
   if (fileType === 'geo_data') {
     return item.geometryType === 'sector' ? 'geo_sector' : 'geo_point'
   }
@@ -92,6 +96,7 @@ const UPLOAD_ICON_KIND: Record<string, DataIconKind> = {
   station_params: 'station_params',
   station_metrics: 'station_metrics',
   station_alarms: 'station_alarms',
+  station_neighbors: 'station_neighbors',
 }
 
 /** 统一的图标渲染 */
@@ -111,6 +116,7 @@ type DataGroupKey =
   | 'station_params'
   | 'station_metrics'
   | 'station_alarms'
+  | 'station_neighbors'
 
 interface DataGroupDef {
   key: DataGroupKey
@@ -131,6 +137,7 @@ export const DATA_GROUPS: DataGroupDef[] = [
   { key: 'station_params', labelKey: 'data.stationParamsLabel', label: '基站参数', icon: UPLOAD_ICON_KIND.station_params },
   { key: 'station_metrics', labelKey: 'data.stationMetricsLabel', label: '基站指标', icon: UPLOAD_ICON_KIND.station_metrics },
   { key: 'station_alarms', labelKey: 'data.stationAlarmsLabel', label: '历史告警', icon: UPLOAD_ICON_KIND.station_alarms },
+  { key: 'station_neighbors', labelKey: 'data.stationNeighborsLabel', label: '邻区关系', icon: UPLOAD_ICON_KIND.station_neighbors },
 ]
 
 /** 图标种类 → 数据大类（图标种类已按导入路径判定，故分组口径与其天然一致） */
@@ -138,6 +145,7 @@ const ICON_KIND_GROUP: Record<DataIconKind, DataGroupKey> = {
   station_params: 'station_params',
   station_metrics: 'station_metrics',
   station_alarms: 'station_alarms',
+  station_neighbors: 'station_neighbors',
   geo_point: 'geo_data',
   geo_sector: 'geo_data',
   excel: 'full_params',
@@ -147,14 +155,14 @@ const ICON_KIND_GROUP: Record<DataIconKind, DataGroupKey> = {
 }
 
 /**
- * 数据条目 → 六大类（优先按用户导入路径 fileType，历史条目按内容兜底）。
+ * 数据条目 → 各大类（优先按用户导入路径 fileType，历史条目按内容兜底）。
  * 直接复用 dataItemIconKind 的判定，保证分类与「导入数据」框的图标口径完全一致。
  */
 export function dataGroupKeyOf(item: DataItem): DataGroupKey {
   return ICON_KIND_GROUP[dataItemIconKind(item)]
 }
 
-/** 把过滤后的文件按六大类归桶（保持原有列表顺序，空类也保留） */
+/** 把过滤后的文件按各大类归桶（保持原有列表顺序，空类也保留） */
 export function groupDataItems(items: DataItem[]): Map<DataGroupKey, DataItem[]> {
   const groups = new Map<DataGroupKey, DataItem[]>()
   DATA_GROUPS.forEach(g => groups.set(g.key, []))
@@ -230,6 +238,7 @@ export function DataPage() {
     station_params: 'idle',
     station_metrics: 'idle',
     station_alarms: 'idle',
+    station_neighbors: 'idle',
   })
 
   // 下载状态跟踪
@@ -375,6 +384,18 @@ export function DataPage() {
 
     return () => clearInterval(timer)
   }, [fetchList])
+
+  // 后台解析中的数据集（status=processing）：每 10 秒强制刷新列表，
+  // 解析完成（ready/error）后自动停止轮询并更新状态徽标。
+  // 解析在后端线程运行，离开页面再回来靠此轮询恢复进度反馈。
+  const hasProcessing = items.some(item => item.status === 'processing')
+  useEffect(() => {
+    if (!hasProcessing) return
+    const timer = setInterval(() => {
+      fetchList(1, 50, true)
+    }, 10000)
+    return () => clearInterval(timer)
+  }, [hasProcessing, fetchList])
 
   const isDesktop = !!(window as any).electronAPI
 
@@ -1294,15 +1315,33 @@ export function DataPage() {
                     <div className="flex-1">
                         <UploadArea
                             title={t('data.stationParams') || '基站参数（网优助手）'}
-                            accept=".xlsx,.xls,.csv,.txt"
+                            accept=".zip,.xlsx,.xls,.xlsm,.csv,.txt"
                             onUpload={(e) => handleStationUpload(e, 'station_params')}
                             loading={stationBusy === 'station_params'}
                             multiple={true}
                             icon={<DataIcon kind={UPLOAD_ICON_KIND.station_params} size={20} />}
-                            description={t('data.stationParamsDesc') || '网管小区无线参数，供网优助手对话查询'}
+                            description={t('data.stationParamsDesc') || '网管小区无线参数，zip 可含多份，供网优助手对话查询'}
                             inline={true}
                             status={uploadStatus.station_params}
                             progress={(stationProgress.station_params ?? -1) >= 0 ? stationProgress.station_params : null}
+                        />
+                    </div>
+                    <div className="w-24" />
+                </div>
+                {/* 网优助手：邻区关系（源→目标邻区对）；外部核查入口已迁入参数核查-邻区核查 */}
+                <div className="flex items-center gap-2">
+                    <div className="flex-1">
+                        <UploadArea
+                            title={t('data.stationNeighbors') || '邻区关系（网优助手）'}
+                            accept=".zip,.xlsx,.xls,.xlsm,.csv,.txt"
+                            onUpload={(e) => handleStationUpload(e, 'station_neighbors')}
+                            loading={stationBusy === 'station_neighbors'}
+                            multiple={true}
+                            icon={<DataIcon kind={UPLOAD_ICON_KIND.station_neighbors} size={20} />}
+                            description={t('data.stationNeighborsDesc') || '源→目标邻区对，zip 可含多份，按组隔离'}
+                            inline={true}
+                            status={uploadStatus.station_neighbors}
+                            progress={(stationProgress.station_neighbors ?? -1) >= 0 ? stationProgress.station_neighbors : null}
                         />
                     </div>
                     <div className="w-24" />
@@ -1613,8 +1652,15 @@ export function DataPage() {
                                     ) : null}
                                   </span>
                                 )}
+                                {/* 后台解析中：离开页面再回来也能看到进度反馈（解析在后端线程运行，不随页面切换中断） */}
+                                {item.status === 'processing' && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 flex items-center gap-1 whitespace-nowrap">
+                                    <Loader2 size={10} className="animate-spin" />
+                                    {t('data.parsing') || '解析中'}
+                                  </span>
+                                )}
                                 {/* 路径记录状态 */}
-                                {item.originalPath && (
+                                {item.originalPath && item.status !== 'processing' && (
                                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/15 text-green-400 flex items-center gap-0.5">
                                     <CheckCircle2 size={10} />
                                     {t('data.recorded') || '已记录'}
@@ -1623,7 +1669,9 @@ export function DataPage() {
                               </div>
                               <div className="text-xs text-muted-foreground mt-1.5 flex items-center gap-3">
                                 <span>
-                                  {item.fileType === 'geo_data' ? (
+                                  {item.status === 'processing' ? (
+                                    t('data.parsingHint') || '后台解析中，完成后自动刷新'
+                                  ) : item.fileType === 'geo_data' ? (
                                     <>
                                       {item.geometryType === 'sector'
                                         ? `${item.metadata?.pointCount || 0} ${t('data.sectors') || '个扇区'}`
@@ -1651,9 +1699,10 @@ export function DataPage() {
                                   )}
                                 </span>
                                 <span className="text-[10px] opacity-60">
-                                  {/* 时间格式: YYYY/M/D HH:mm username */}
+                                  {/* 时间格式: YYYY/M/D HH:mm username；解析中条目时间可能缺失，不显示 NaN */}
                                   {(() => {
                                     const d = new Date(item.uploadDate)
+                                    if (isNaN(d.getTime())) return ''
                                     const pad = (n: number) => String(n).padStart(2, '0')
                                     const timeStr = `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`
                                     const userName = (item as any).userName || (item as any).user_name || ''
@@ -1691,6 +1740,10 @@ export function DataPage() {
                                 <div className="p-2 text-muted-foreground flex items-center gap-1.5" title={t('data.excelSyncing') || 'Excel同步中...'}>
                                   <Loader2 size={14} className="animate-spin text-amber-500" />
                                   <span className="text-[10px] text-amber-600">{t('data.syncing') || '同步中'}</span>
+                                </div>
+                              ) : item.status === 'processing' ? (
+                                <div className="p-2 text-muted-foreground flex items-center gap-1.5" title={t('data.parsingHint') || '后台解析中，完成后自动刷新'}>
+                                  <Loader2 size={14} className="animate-spin text-amber-500" />
                                 </div>
                               ) : (
                               <button

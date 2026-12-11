@@ -1,0 +1,176 @@
+import { AlertCircle } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { LoadingSpinner } from '../LoadingSpinner'
+import { CHECK_TYPES, NeighborCheckResultTable, type CheckTypeKey } from './NeighborCheckResultTable'
+import { btn } from '../../utils/buttonStyles'
+import type { NeighborCheckConfig } from '../../store/neighborCheckStore'
+import type { SkippedCellInfo } from '@shared/types'
+
+export interface NeighborCheckResultData {
+  taskId: string
+  status: 'pending' | 'processing' | 'completed' | 'failed'
+  progress: number
+  networkType?: 'LTE' | 'NR'
+  maxNeighborDistanceM?: number
+  minNeighborCount?: number
+  maxNeighborCount?: number
+  tooFarCheck?: boolean
+  missingCheck?: boolean
+  noneCheck?: boolean
+  tooFewCheck?: boolean
+  oneWayCheck?: boolean
+  tooManyCheck?: boolean
+  externalCheck?: boolean
+  totalCells?: number
+  poolCells?: number
+  neighborRelationCount?: number
+  externalRowCount?: number
+  hasNeighborData?: boolean
+  hasExternalData?: boolean
+  notes?: string[]
+  summary?: Record<string, number>
+  skippedCells?: SkippedCellInfo[]
+  skippedCount?: number
+  /** { 核查类型: 异常行列表 } */
+  results?: Record<string, any[]>
+  startTime: string
+  endTime?: string
+  error?: string
+}
+
+/** 异常行总数（历史列表摘要只有 summary 或 results 之一，两者都能算） */
+export function totalRowCount(result: NeighborCheckResultData | null | undefined): number {
+  if (!result) return 0
+  if (result.summary) return Object.values(result.summary).reduce((sum, count) => sum + count, 0)
+  if (result.results) return Object.values(result.results).reduce((sum, rows) => sum + (rows?.length || 0), 0)
+  return 0
+}
+
+interface NeighborCheckResultPanelProps {
+  result: NeighborCheckResultData | null
+  config: NeighborCheckConfig
+  loading: boolean
+  /** 无结果时的引导文案（区分“未建任务”和“未开始核查”） */
+  emptyHint: string
+  activeCategory: CheckTypeKey
+  onCategoryChange: (category: CheckTypeKey) => void
+  exportState: 'idle' | 'exporting' | 'success'
+  onExportAll: () => void
+  onExportCsv: (category: CheckTypeKey) => void
+}
+
+/** 邻区核查结果面板：统计卡 + 口径提示 + 分类页签 + 异常行表 */
+export function NeighborCheckResultPanel(props: NeighborCheckResultPanelProps) {
+  const { t } = useTranslation()
+  const {
+    result, config, loading, emptyHint, activeCategory,
+    onCategoryChange, exportState, onExportAll, onExportCsv
+  } = props
+
+  if (loading) return <LoadingSpinner variant="spinner" text={t('common.loadingResult') || '正在加载核查结果...'} />
+  if (!result) return <p className="text-sm text-muted-foreground">{emptyHint}</p>
+
+  // 分类页签：有结果时下传给结果表，与「搜索/导出」合并到同一行；无异常结果时单独显示
+  const categoryTabs = (
+    <div className="flex items-center gap-1 flex-1 min-w-0 overflow-x-auto">
+      {CHECK_TYPES.filter((category) => category.key in (result.results || {})).map((category) => (
+        <button
+          key={category.key}
+          onClick={() => onCategoryChange(category.key)}
+          className={`whitespace-nowrap px-3 py-1.5 text-sm rounded-t-md transition-colors ${activeCategory === category.key ? btn.activeTab : btn.ghost}`}
+        >
+          {t(`neighborCheck.types.${category.key}`) || category.label}
+          <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground">
+            {result.summary?.[category.key] ?? 0}
+          </span>
+        </button>
+      ))}
+    </div>
+  )
+
+  return (
+    <div className="flex flex-col h-full min-h-0 overflow-hidden">
+      {result.status === 'failed' && result.error && (
+        <div className="mb-3 p-3 bg-red-500/10 border border-red-500/20 rounded-lg flex items-start gap-2">
+          <AlertCircle size={14} className="text-red-500 flex-shrink-0 mt-0.5" />
+          <p className="text-xs text-red-600">{result.error}</p>
+        </div>
+      )}
+
+      {result.status === 'completed' && (
+        <>
+          <div className="mb-3 shrink-0 grid grid-cols-4 xl:grid-cols-7 gap-2">
+            <Stat label={t('neighborCheck.networkType') || '网络类型'} value={result.networkType || '-'} />
+            <Stat label={t('neighborCheck.totalCells') || '核查小区'} value={result.totalCells || 0} />
+            <Stat label={t('neighborCheck.poolCells') || '对照小区池'} value={result.poolCells || 0} />
+            <Stat
+              label={t('neighborCheck.distanceThreshold') || '过远门限'}
+              value={`${result.maxNeighborDistanceM ?? config.maxNeighborDistanceM}米`}
+            />
+            <Stat
+              label={t('neighborCheck.countThresholds') || '过少/过多门限'}
+              value={`${result.minNeighborCount ?? config.minNeighborCount}/${result.maxNeighborCount ?? config.maxNeighborCount}个`}
+            />
+            <Stat
+              label={t('neighborCheck.abnormalRows') || '异常条目'}
+              value={totalRowCount(result)}
+              tone="blue"
+            />
+            <Stat label={t('neighborCheck.skippedCells') || '跳过小区'} value={result.skippedCount || 0} />
+          </div>
+
+          <div className="mb-3 p-2 rounded-md flex items-start gap-2 shrink-0 bg-amber-500/10 border border-amber-500/20">
+            <AlertCircle size={14} className="text-amber-600 flex-shrink-0 mt-0.5" />
+            <p className="text-[11px] text-amber-700">
+              {result.hasNeighborData === false
+                ? (t('neighborCheck.noNeighborDataNotice') || '尚未导入网管邻区关系数据：无邻区按 0 配置核查，过远/单向/漏配无现网对照。请在【数据管理】导入邻区关系包。')
+                : (t('neighborCheck.basedNotice') || '过远/单向/计数基于网管邻区关系数据；漏配基于邻区规划算法应配参考集（规划口径，非网管真值）。')}
+            </p>
+          </div>
+
+          {(result.notes || []).length > 0 && (
+            <div className="mb-3 p-2 rounded-md bg-muted/60 shrink-0">
+              {(result.notes || []).map((note, i) => (
+                <p key={i} className="text-[11px] text-muted-foreground">{note}</p>
+              ))}
+            </div>
+          )}
+
+          {totalRowCount(result) === 0 ? (
+            <>
+              <div className="flex items-center mb-3 border-b border-border shrink-0">
+                {categoryTabs}
+              </div>
+              <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">
+                {t('neighborCheck.noAbnormal') || '未发现邻区配置问题'}
+              </div>
+            </>
+          ) : (
+            <NeighborCheckResultTable
+              tabs={categoryTabs}
+              rows={result.results?.[activeCategory] || []}
+              checkType={activeCategory}
+              exportState={exportState}
+              onExportAll={onExportAll}
+              onExportCsv={() => onExportCsv(activeCategory)}
+            />
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+function Stat({ label, value, tone, title }: { label: string; value: string | number; tone?: 'blue'; title?: string }) {
+  const toneClass = tone === 'blue'
+    ? 'bg-primary/10 border border-primary/20'
+    : 'bg-muted/50'
+  const valueClass = tone === 'blue' ? 'text-sm font-semibold text-primary' : 'text-sm font-semibold'
+  const labelClass = tone === 'blue' ? 'text-[10px] text-primary' : 'text-[10px] text-muted-foreground'
+  return (
+    <div className={`px-2.5 py-1.5 rounded-md ${toneClass}`} title={title}>
+      <p className={labelClass}>{label}</p>
+      <p className={valueClass}>{value}</p>
+    </div>
+  )
+}

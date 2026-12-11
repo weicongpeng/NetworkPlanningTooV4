@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../services/api', () => ({
   pciApi: { getHistory: vi.fn(), deleteHistory: vi.fn() },
+  pciCheckApi: { getHistory: vi.fn(), deleteHistory: vi.fn(), getProgress: vi.fn() },
   neighborApi: { getHistory: vi.fn(), deleteHistory: vi.fn() },
+  neighborCheckApi: { getHistory: vi.fn(), deleteHistory: vi.fn(), getProgress: vi.fn() },
   tacApi: { getHistory: vi.fn(), deleteHistory: vi.fn() },
   tacPlanningApi: { getHistory: vi.fn(), deleteHistory: vi.fn() },
 }))
@@ -25,10 +27,13 @@ describe('taskStore 历史同步：跨端删除', () => {
     vi.clearAllMocks()
     useTaskStore.setState({
       tasks: {},
-      historyCounts: {},
+      historyCounts: {
+        parameter_update: 0, pci_planning: 0, neighbor_planning: 0,
+        tac_check: 0, tac_planning: 0, pci_check: 0, neighbor_check: 0, upload: 0,
+      },
       activeTaskIds: {
         parameter_update: null, pci_planning: null, neighbor_planning: null,
-        tac_check: null, tac_planning: null, pci_check: null, upload: null,
+        tac_check: null, tac_planning: null, pci_check: null, neighbor_check: null, upload: null,
       },
     })
   })

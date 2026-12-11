@@ -6,8 +6,8 @@ import type { SkippedCellInfo } from '@shared/types'
 const MAX_LISTED = 5
 
 interface SkippedCellsNoticeProps {
-  /** i18n 分组：tac=TAC核查 / tacPlanning=TAC规划 / pciCheck=PCI核查 / neighbor=邻区规划 */
-  group: 'tac' | 'tacPlanning' | 'pciCheck' | 'neighbor'
+  /** i18n 分组：tac=TAC核查 / tacPlanning=TAC规划 / pciCheck=PCI核查 / neighbor=邻区规划 / neighborCheck=邻区核查 */
+  group: 'tac' | 'tacPlanning' | 'pciCheck' | 'neighbor' | 'neighborCheck'
   /** 因工参数据不全被跳过的小区（历史任务摘要可能只保留前若干条） */
   skipped: SkippedCellInfo[]
   /** 实际完成核查/规划的小区数 */

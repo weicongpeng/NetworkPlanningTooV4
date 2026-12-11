@@ -9,6 +9,7 @@ export const loadPCIPage = () => import('./pages/PCIPage').then(m => ({ default:
 export const loadNeighborPage = () => import('./pages/NeighborPage').then(m => ({ default: m.NeighborPage }))
 export const loadTACPage = () => import('./pages/TACPage').then(m => ({ default: m.TACPage }))
 export const loadPCICheckPage = () => import('./pages/PCICheckPage').then(m => ({ default: m.PCICheckPage }))
+export const loadNeighborCheckPage = () => import('./pages/NeighborCheckPage').then(m => ({ default: m.NeighborCheckPage }))
 export const loadTACPlanningPage = () => import('./pages/TACPlanningPage').then(m => ({ default: m.TACPlanningPage }))
 export const loadLicensePage = () => import('./pages/LicensePage').then(m => ({ default: m.LicensePage }))
 export const loadLayerToolsPage = () => import('./pages/LayerToolsPage')
@@ -64,6 +65,7 @@ export const PCIPage = lazy(recoverable(loadPCIPage))
 export const NeighborPage = lazy(recoverable(loadNeighborPage))
 export const TACPage = lazy(recoverable(loadTACPage))
 export const PCICheckPage = lazy(recoverable(loadPCICheckPage))
+export const NeighborCheckPage = lazy(recoverable(loadNeighborCheckPage))
 export const TACPlanningPage = lazy(recoverable(loadTACPlanningPage))
 export const LicensePage = lazy(recoverable(loadLicensePage))
 export const LayerToolsPage = lazy(recoverable(loadLayerToolsPage))
@@ -88,6 +90,7 @@ export function prefetchPage(href: string) {
     case '/neighbor': loadNeighborPage(); break
     case '/tac': loadTACPage(); break
     case '/pci-check': loadPCICheckPage(); break
+    case '/neighbor-check': loadNeighborCheckPage(); break
     case '/tac-planning': loadTACPlanningPage(); break
     case '/license': loadLicensePage(); break
     case '/layer': loadLayerToolsPage(); break

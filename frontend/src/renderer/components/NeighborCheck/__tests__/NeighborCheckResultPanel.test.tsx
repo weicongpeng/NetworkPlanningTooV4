@@ -1,0 +1,111 @@
+import { describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+
+const dict: Record<string, string> = {
+  'neighborCheck.types.too_far': '过远邻区',
+  'neighborCheck.types.external_mismatch': '外部数据不一致',
+  'neighborCheck.column.aSectorName': '源小区名称',
+  'neighborCheck.column.bSectorName': '目标小区名称',
+  'neighborCheck.column.distanceM': '源小区与目标小区距离(米)',
+  'neighborCheck.column.field': '不一致字段',
+  'neighborCheck.column.externalValue': '外部值',
+  'neighborCheck.column.workparamsValue': '工参值',
+  'neighborCheck.column.sourceFile': '来源文件',
+  'neighborCheck.search': '搜索',
+  'neighborCheck.export': '导出',
+  'neighborCheck.exportAll': '全部导出',
+  'neighborCheck.exportCsv': '导出当前页',
+}
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, fallback?: string) => dict[key] ?? fallback ?? key,
+  }),
+}))
+
+import { NeighborCheckResultPanel } from '../NeighborCheckResultPanel'
+
+const PAIR_ROW = {
+  networkType: 'LTE', relationType: 'LTE-LTE',
+  aSiteId: 'S1', aSiteName: '站点1', aSectorId: '1', aSectorName: '小区1',
+  aPci: 10, aFrequency: 100, aCoverageType: '室外',
+  bSiteId: 'S3', bSiteName: '站点3', bSectorId: '1', bSectorName: '小区3',
+  bPci: 30, bFrequency: 100, bCoverageType: '室外',
+  distanceM: 5100, reason: '过远',
+}
+
+const EXTERNAL_ROW = {
+  networkType: 'LTE', rule: '4G到4G外部数据',
+  aSiteId: 'S1', aSectorId: '1', aSectorName: '小区1',
+  cellKey: 'LTE:1_1', field: '物理小区识别码',
+  externalValue: '99', workparamsValue: '10', sourceFile: 'nbr.xlsx',
+  reason: '外部值不一致',
+}
+
+const RESULT = {
+  taskId: 't-1',
+  status: 'completed' as const,
+  progress: 100,
+  networkType: 'LTE' as const,
+  totalCells: 10,
+  poolCells: 100,
+  hasNeighborData: true,
+  skippedCount: 0,
+  startTime: '',
+  summary: { too_far: 1, external_mismatch: 1 },
+  results: { too_far: [PAIR_ROW], external_mismatch: [EXTERNAL_ROW] },
+}
+
+const renderPanel = (activeCategory: 'too_far' | 'external_mismatch') => {
+  const onExportAll = vi.fn()
+  const onExportCsv = vi.fn()
+  const view = render(
+    <NeighborCheckResultPanel
+      result={RESULT}
+      config={{} as any}
+      loading={false}
+      emptyHint=""
+      activeCategory={activeCategory}
+      onCategoryChange={vi.fn()}
+      exportState="idle"
+      onExportAll={onExportAll}
+      onExportCsv={onExportCsv}
+    />
+  )
+  return { ...view, onExportAll, onExportCsv }
+}
+
+describe('NeighborCheckResultPanel', () => {
+  it('邻区对表格展示源/目标列与距离', () => {
+    renderPanel('too_far')
+    expect(screen.getByRole('columnheader', { name: '源小区名称' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '目标小区名称' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '源小区与目标小区距离(米)' })).toBeTruthy()
+    // 类别名只在页签出现一次，下方结果表不再重复标签
+    expect(screen.getAllByText('过远邻区')).toHaveLength(1)
+  })
+
+  it('外部不一致表格展示字段级 diff 列', () => {
+    renderPanel('external_mismatch')
+    expect(screen.getByRole('columnheader', { name: '不一致字段' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '外部值' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '工参值' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '来源文件' })).toBeTruthy()
+  })
+
+  it('搜索在导出左侧，导出下拉提供全部导出与导出当前页', () => {
+    const { onExportAll, onExportCsv } = renderPanel('too_far')
+    const searchButton = screen.getByRole('button', { name: /搜索/ })
+    const exportButton = screen.getByRole('button', { name: /导出/ })
+    expect(searchButton.compareDocumentPosition(exportButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.click(exportButton)
+    expect(screen.getByRole('button', { name: '全部导出' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '导出当前页' }))
+    expect(onExportCsv).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(exportButton)
+    fireEvent.click(screen.getByRole('button', { name: '全部导出' }))
+    expect(onExportAll).toHaveBeenCalledTimes(1)
+  })
+})

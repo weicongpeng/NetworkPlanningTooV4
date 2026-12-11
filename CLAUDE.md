@@ -17,6 +17,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **主要功能**：
 
 - **规划**：PCI 规划（碰撞/混淆、模 3/模 30）、邻区规划（覆盖圆）、TAC 核查与 TAC 规划（异 TAC 孤岛/插花）
+- **核查**：PCI 核查（9 类规则）、邻区核查（过远/漏配/无/过少/单向/过多 + 外部数据频点/TAC/PCI/带宽/PLMN 一致性，范围限勾选小区；外部核查入口自数据管理迁入，旧同步端点 `/assistant/external-check` 保留供网优助手调用）
 - **地图**：在线（高德/OSM）/离线地图、工参扇区渲染、专题图层、值热力面、标签防重叠、图层制作与编辑（TAB/MIF/KML）、绘制/测量/圈选/节点合并、条件选择、缓冲区、图例与导出
 - **数据**：Excel/CSV/TXT/TAB/MIF 上传、全量工参、小区查询/批量更新、新站录入、地理化数据
 - **工具**：批量距离匹配、站间距、频点换算（LTE/NR/GSCN）、表格合并（多文件按表头结构 / 工作表名 / 列名对齐合并；列名模式仅支持 CSV 或单 sheet 文件）
@@ -229,6 +230,7 @@ FastAPI (backend/app/)
 | `/neighbor` | `NeighborPage` | 邻区规划 |
 | `/tac` | `TACPage` | TAC 核查 |
 | `/pci-check` | `PCICheckPage` | PCI 核查（复用距离/冲突/混淆/同站模3/对打模3/NR模30） |
+| `/neighbor-check` | `NeighborCheckPage` | 邻区核查（过远/漏配/无/过少/单向/过多 + 外部数据一致性；任务式，参照 PCI核查向导） |
 | `/tac-planning` | `TACPlanningPage` | TAC 规划 |
 | `/map` | `MapPage` | 地图工具（在线/离线、搜索、图层、绘制、编辑） |
 | `/layer` | `LayerToolsPage` | 图层制作（Excel → 扇区/点/面状图，TAB/MIF/KML/SHP） |

@@ -1586,6 +1586,43 @@ export const pciCheckApi = {
   }
 }
 
+// 邻区核查API
+export const neighborCheckApi = {
+  // 开始核查
+  plan: async (config: any): Promise<ApiResponse<{ taskId: string; message: string }>> => {
+    return apiClient.post('/neighbor-check/plan', config)
+  },
+
+  // 获取核查进度
+  getProgress: async (taskId: string): Promise<ApiResponse<TaskProgress>> => {
+    return apiClient.get(`/neighbor-check/progress/${taskId}`)
+  },
+
+  // 获取核查结果
+  getResult: async (taskId: string): Promise<ApiResponse<any>> => {
+    return apiClient.get(`/neighbor-check/result/${taskId}`)
+  },
+
+  // 获取历史任务列表
+  getHistory: async (page = 1, pageSize = 20): Promise<ApiResponse<any[]>> => {
+    return apiClient.get('/neighbor-check/history', { params: { page, page_size: pageSize } })
+  },
+
+  // 删除历史任务
+  deleteHistory: async (taskId: string): Promise<ApiResponse<any>> => {
+    return apiClient.delete(`/neighbor-check/history/${taskId}`)
+  },
+
+  // 导出核查结果（xlsx 每类一个 sheet；csv 需指定核查类型）
+  export: async (taskId: string, format: 'xlsx' | 'csv', checkType?: string): Promise<Blob> => {
+    const response = await apiClient.get(`/neighbor-check/export/${taskId}`, {
+      responseType: 'blob',
+      params: { format, checkType }
+    })
+    return response.data
+  }
+}
+
 // TAC规划API
 export const tacPlanningApi = {
   // 开始规划
@@ -2802,7 +2839,7 @@ export interface DiagnosisReportSummary {
 export interface AssistantDataset {
   id: string
   name: string
-  fileType: 'station_params' | 'station_metrics' | 'station_alarms'
+  fileType: 'station_params' | 'station_metrics' | 'station_alarms' | 'station_neighbors'
   status?: string
   size?: number
   createdAt?: string
@@ -2907,7 +2944,7 @@ export const assistantApi = {
    *  complete 返回 pollKey，由调用方继续轮询 uploadStatus */
   uploadDataset: async (
     file: File,
-    dataType: 'station_params' | 'station_metrics' | 'station_alarms',
+    dataType: 'station_params' | 'station_metrics' | 'station_alarms' | 'station_neighbors',
     onProgress?: (percent: number) => void,
   ) => chunkedUpload(
     file,
