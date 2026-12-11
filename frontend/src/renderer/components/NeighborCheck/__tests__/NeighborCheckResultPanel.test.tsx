@@ -14,7 +14,7 @@ const dict: Record<string, string> = {
   'neighborCheck.search': '搜索',
   'neighborCheck.export': '导出',
   'neighborCheck.exportAll': '全部导出',
-  'neighborCheck.exportCsv': '导出当前页',
+  'neighborCheck.exportCsv': '导出当前类别',
 }
 
 vi.mock('react-i18next', () => ({
@@ -67,6 +67,14 @@ const renderPanel = (activeCategory: 'too_far' | 'external_mismatch') => {
       emptyHint=""
       activeCategory={activeCategory}
       onCategoryChange={vi.fn()}
+      pagedRows={activeCategory === 'too_far' ? [PAIR_ROW] : [EXTERNAL_ROW]}
+      pagedTotal={1}
+      pagedPage={1}
+      pageSize={200}
+      pagedLoading={false}
+      preparing={false}
+      onPageChange={vi.fn()}
+      onFiltersChange={vi.fn()}
       exportState="idle"
       onExportAll={onExportAll}
       onExportCsv={onExportCsv}
@@ -93,7 +101,7 @@ describe('NeighborCheckResultPanel', () => {
     expect(screen.getByRole('columnheader', { name: '来源文件' })).toBeTruthy()
   })
 
-  it('搜索在导出左侧，导出下拉提供全部导出与导出当前页', () => {
+  it('搜索在导出左侧，导出下拉提供全部导出与导出当前类别', () => {
     const { onExportAll, onExportCsv } = renderPanel('too_far')
     const searchButton = screen.getByRole('button', { name: /搜索/ })
     const exportButton = screen.getByRole('button', { name: /导出/ })
@@ -101,7 +109,7 @@ describe('NeighborCheckResultPanel', () => {
 
     fireEvent.click(exportButton)
     expect(screen.getByRole('button', { name: '全部导出' })).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '导出当前页' }))
+    fireEvent.click(screen.getByRole('button', { name: '导出当前类别' }))
     expect(onExportCsv).toHaveBeenCalledTimes(1)
 
     fireEvent.click(exportButton)

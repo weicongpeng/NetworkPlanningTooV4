@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 import pandas as pd
 from datetime import datetime
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from xml.sax.saxutils import escape
 
 logger = logging.getLogger(__name__)
@@ -575,29 +575,118 @@ def _neighbor_check_dataframe(rows: list, check_type: str) -> pd.DataFrame:
     return frame
 
 
+def _neighbor_check_hit_types_from_index(task_id: str, check_type: Optional[str]) -> list:
+    """索引就绪时从摘要取命中类别（不装载整份结果）。"""
+    from app.algorithms.neighbor_check_types import CheckType
+    from app.services import task_result_index_service as index_service
+
+    meta = index_service.get_task_meta(task_id) or {}
+    summary = (meta.get("summary") or {}).get("summary") or {}
+    hit_types = [check for check in CheckType if summary.get(check.value)]
+    if check_type is not None:
+        if check_type not in [check.value for check in CheckType]:
+            raise ValueError(f"CSV 导出需指定有效的核查类型，可选值：{[c.value for c in CheckType]}")
+        hit_types = [CheckType(check_type)] if summary.get(check_type) else []
+    return hit_types
+
+
+def _write_neighbor_check_xlsx_indexed(path: Path, task_id: str, hit_types: list) -> None:
+    """多 sheet 流式 xlsx：逐类从明细索引分批解码写 sheet，内存只持批次。"""
+    from app.algorithms.neighbor_check_types import CHECK_TYPE_NAMES
+    from app.services import task_result_index_service as index_service
+
+    sheets = []
+    for i, check in enumerate(hit_types, start=1):
+        sheets.append((check, CHECK_TYPE_NAMES[check][:31], i))
+    content_types = _XLSX_CONTENT_TYPES.replace(
+        "</Types>",
+        "".join(
+            f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            for _, _, i in sheets
+        ) + "</Types>",
+    )
+    workbook = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        "<sheets>"
+        + "".join(
+            f'<sheet name="{escape(name)}" sheetId="{i}" r:id="rId{i}"/>'
+            for _, name, i in sheets
+        )
+        + "</sheets></workbook>"
+    )
+    workbook_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + "".join(
+            f'<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{i}.xml"/>'
+            for _, _, i in sheets
+        )
+        + "</Relationships>"
+    )
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+        archive.writestr("[Content_Types].xml", content_types)
+        archive.writestr("_rels/.rels", _XLSX_ROOT_RELS)
+        archive.writestr("xl/workbook.xml", workbook)
+        archive.writestr("xl/_rels/workbook.xml.rels", workbook_rels)
+        for check, _name, i in sheets:
+            columns = _neighbor_check_columns_for(check.value)
+            fields = [field for field, _ in columns]
+            headers = [header for _, header in columns]
+            with archive.open(f"xl/worksheets/sheet{i}.xml", "w") as sheet:
+                sheet.write(
+                    (
+                        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                        "<sheetData>"
+                    ).encode("utf-8")
+                )
+                sheet.write(_row_xml(1, headers).encode("utf-8"))
+                number = 2
+                buffer = []
+                for row in index_service.iter_category_rows(task_id, check.value):
+                    buffer.append(_row_xml(number, [row.get(field) for field in fields]))
+                    number += 1
+                    if len(buffer) >= 2000:
+                        sheet.write("".join(buffer).encode("utf-8"))
+                        buffer.clear()
+                if buffer:
+                    sheet.write("".join(buffer).encode("utf-8"))
+                sheet.write(b"</sheetData></worksheet>")
+            logger.info(f"邻区核查分类 '{check.value}' 流式导出 {number - 2} 行")
+
+
 async def export_neighbor_check_result(
-    task_id: str, result: Dict[str, Any], format: str = "xlsx", check_type: str = None
+    task_id: str, result: Optional[Dict[str, Any]], format: str = "xlsx", check_type: str = None
 ):
     """
-    导出邻区核查结果：每类问题各自成表（xlsx 一类一个 sheet，csv 按 check_type 单类导出）
+    导出邻区核查结果：每类问题各自成表（xlsx 一类一个 sheet，csv 按 check_type 单类导出）。
+    result=None 且明细索引就绪时走索引流式导出（大结果不整份装载）。
     """
     try:
         from app.algorithms.neighbor_check_types import CHECK_TYPE_NAMES, CheckType
+        from app.services import task_result_index_service as index_service
 
         logger.info(
             f"开始导出邻区核查结果: task_id={task_id}, format={format}, check_type={check_type}"
         )
 
-        results_by_type = result.get("results", {}) or {}
-        hit_types = [check for check in CheckType if results_by_type.get(check.value)]
+        use_index = result is None and index_service.is_ready(task_id)
+        if use_index:
+            hit_types = _neighbor_check_hit_types_from_index(task_id, check_type if format == "csv" else None)
+            if format == "csv" and check_type is None:
+                raise ValueError(f"CSV 导出需指定有效的核查类型，可选值：{[c.value for c in CheckType]}")
+        else:
+            results_by_type = (result or {}).get("results", {}) or {}
+            hit_types = [check for check in CheckType if results_by_type.get(check.value)]
+            if format == "csv":
+                valid_values = [check.value for check in CheckType]
+                if check_type not in valid_values:
+                    raise ValueError(f"CSV 导出需指定有效的核查类型，可选值：{valid_values}")
+                hit_types = [CheckType(check_type)]
         if not hit_types:
             raise ValueError("没有可导出的核查结果")
-
-        if format == "csv":
-            valid_values = [check.value for check in CheckType]
-            if check_type not in valid_values:
-                raise ValueError(f"CSV 导出需指定有效的核查类型，可选值：{valid_values}")
-            hit_types = [CheckType(check_type)]
 
         from app.core.config import settings
 
@@ -606,7 +695,22 @@ async def export_neighbor_check_result(
         suffix = check_type or "all"
         export_path = export_dir / f"neighbor_check_export_{task_id}_{suffix}.{format}"
 
-        if format == "xlsx":
+        if use_index and format == "xlsx":
+            _write_neighbor_check_xlsx_indexed(export_path, task_id, hit_types)
+        elif use_index:
+            check = hit_types[0]
+            columns = _neighbor_check_columns_for(check.value)
+            fields = [field for field, _ in columns]
+            headers = [header for _, header in columns]
+            with open(export_path, "w", newline="", encoding="utf-8-sig") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(headers)
+                count = 0
+                for row in index_service.iter_category_rows(task_id, check.value):
+                    writer.writerow([row.get(field) for field in fields])
+                    count += 1
+            logger.info(f"邻区核查分类 '{check.value}' CSV 流式导出 {count} 行")
+        elif format == "xlsx":
             with pd.ExcelWriter(export_path, engine="openpyxl") as writer:
                 for check in hit_types:
                     frame = _neighbor_check_dataframe(results_by_type[check.value], check.value)

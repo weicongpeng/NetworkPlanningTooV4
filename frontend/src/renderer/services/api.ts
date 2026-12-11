@@ -1603,6 +1603,18 @@ export const neighborCheckApi = {
     return apiClient.get(`/neighbor-check/result/${taskId}`)
   },
 
+  // 结果轻量元数据（摘要+索引状态，不加载完整结果）
+  getResultMeta: async (taskId: string): Promise<ApiResponse<any>> => {
+    return apiClient.get(`/neighbor-check/result/${taskId}/meta`)
+  },
+
+  // 结果分页（按类别+搜索条件走明细索引）
+  getResultRows: async (taskId: string, page = 1, pageSize = 200, checkType?: string, filters?: Record<string, string>): Promise<ApiResponse<any>> => {
+    return apiClient.get(`/neighbor-check/result/${taskId}/rows`, {
+      params: { page, page_size: pageSize, checkType, ...(filters || {}) }
+    })
+  },
+
   // 获取历史任务列表
   getHistory: async (page = 1, pageSize = 20): Promise<ApiResponse<any[]>> => {
     return apiClient.get('/neighbor-check/history', { params: { page, page_size: pageSize } })

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, Download, GripVertical, Search } from 'lucide-react'
+import { ChevronDown, Download, GripVertical, Loader2, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 /** 虚拟滚动配置（与 PCI核查结果表一致） */
@@ -88,9 +88,19 @@ export function columnsForCheckType(checkType: CheckTypeKey): ResultColumn[] {
 }
 
 interface NeighborCheckResultTableProps {
-  /** 当前类别的核查结果行 */
+  /** 当前类别页的行（服务端分页） */
   rows: any[]
   checkType: CheckTypeKey
+  /** 当前类别总行数（服务端 COUNT） */
+  total: number
+  page: number
+  pageSize: number
+  loading: boolean
+  /** 明细索引后台构建中 */
+  preparing: boolean
+  onPageChange: (page: number) => void
+  /** 列搜索条件变化（服务端过滤） */
+  onFiltersChange: (filters: Record<string, string>) => void
   exportState: 'idle' | 'exporting' | 'success'
   onExportAll: () => void
   onExportCsv: () => void
@@ -99,7 +109,8 @@ interface NeighborCheckResultTableProps {
 }
 
 export function NeighborCheckResultTable({
-  rows, checkType, exportState, onExportAll, onExportCsv, tabs
+  rows, checkType, total, page, pageSize, loading, preparing,
+  onPageChange, onFiltersChange, exportState, onExportAll, onExportCsv, tabs
 }: NeighborCheckResultTableProps) {
   const { t } = useTranslation()
   const columns = useMemo(() => columnsForCheckType(checkType), [checkType])
@@ -138,29 +149,33 @@ export function NeighborCheckResultTable({
 
   const columnLabel = (column: ResultColumn) => t(`neighborCheck.column.${column.key}`) || column.label
 
-  const filteredRows = useMemo(() => {
-    const active = Object.entries(searchFilters).filter(([, value]) => value.trim())
-    if (!searchEnabled || active.length === 0) return rows
-    return rows.filter(row =>
-      active.every(([key, value]) =>
-        String(row[key] ?? '').toLowerCase().includes(value.trim().toLowerCase())
+  // 搜索走服务端：输入防抖后上抛条件，由页面按类别+条件重新分页查询
+  const filtersRef = useRef(searchFilters)
+  filtersRef.current = searchFilters
+  useEffect(() => {
+    if (!searchEnabled) return
+    const timer = window.setTimeout(() => {
+      const active = Object.fromEntries(
+        Object.entries(filtersRef.current).filter(([, value]) => value.trim())
       )
-    )
-  }, [rows, searchFilters, searchEnabled])
+      onFiltersChange(active)
+    }, 400)
+    return () => window.clearTimeout(timer)
+  }, [searchFilters, searchEnabled, onFiltersChange])
 
   const virtualData = useMemo(() => {
     const startIndex = Math.max(0, Math.floor(scrollTop / ITEM_HEIGHT) - BUFFER_COUNT)
     const endIndex = Math.min(
-      filteredRows.length,
+      rows.length,
       Math.ceil((scrollTop + VISIBLE_COUNT * ITEM_HEIGHT) / ITEM_HEIGHT) + BUFFER_COUNT
     )
     return {
       startIndex,
-      visibleData: filteredRows.slice(startIndex, endIndex),
-      totalHeight: filteredRows.length * ITEM_HEIGHT,
+      visibleData: rows.slice(startIndex, endIndex),
+      totalHeight: rows.length * ITEM_HEIGHT,
       offsetY: startIndex * ITEM_HEIGHT
     }
-  }, [scrollTop, filteredRows])
+  }, [scrollTop, rows])
 
   const handleResizeStart = useCallback((columnKey: string, startX: number) => {
     setResizingColumn(columnKey)
@@ -205,6 +220,8 @@ export function NeighborCheckResultTable({
     return value == null || value === '' ? '-' : String(value)
   }
 
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
       <div className="flex items-center gap-2 mb-3 border-b border-border shrink-0">
@@ -212,7 +229,10 @@ export function NeighborCheckResultTable({
         <div className="flex items-center gap-2 shrink-0 ml-auto">
           <button
             onClick={() => {
-              if (searchEnabled) setSearchFilters({})
+              if (searchEnabled) {
+                setSearchFilters({})
+                onFiltersChange({})
+              }
               setSearchEnabled(!searchEnabled)
             }}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition-colors text-sm ${searchEnabled ? 'bg-primary text-primary-foreground hover:bg-primary/90' : 'bg-muted hover:bg-muted/80'}`}
@@ -245,7 +265,7 @@ export function NeighborCheckResultTable({
                 </button>
                 <button
                   onClick={() => { setExportMenuOpen(false); onExportCsv() }}
-                  disabled={exportState !== 'idle' || rows.length === 0}
+                  disabled={exportState !== 'idle' || total === 0}
                   className="w-full text-left px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50"
                 >
                   {t('neighborCheck.exportCsv') || '导出当前页'}
@@ -256,10 +276,17 @@ export function NeighborCheckResultTable({
         </div>
       </div>
 
+      {preparing && (
+        <div className="flex-1 flex items-center justify-center gap-2 text-muted-foreground text-sm">
+          <Loader2 size={16} className="animate-spin text-primary" />
+          {t('neighborCheck.preparingRows') || '明细索引构建中，稍后自动加载…'}
+        </div>
+      )}
+
       <div
         ref={tableContainerRef}
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-        className="overflow-x-auto overflow-y-auto flex-1 min-h-0"
+        className={`overflow-x-auto overflow-y-auto flex-1 min-h-0 ${preparing ? 'hidden' : ''}`}
       >
         <table className="w-full text-xs border-collapse table-fixed">
           <thead className="sticky top-0 z-20 bg-background border-b border-border shadow-sm">
@@ -325,7 +352,38 @@ export function NeighborCheckResultTable({
             </tr>
           </tbody>
         </table>
+        {rows.length === 0 && !loading && (
+          <div className="py-10 text-center text-muted-foreground text-sm">
+            {t('neighborCheck.noMatch') || '暂无匹配结果'}
+          </div>
+        )}
       </div>
+
+      {!preparing && (
+        <div className="flex items-center justify-end gap-3 pt-2 shrink-0 text-xs text-muted-foreground">
+          {loading && <Loader2 size={12} className="animate-spin text-primary" />}
+          <span>{(t('neighborCheck.rowTotal') || '共 {{total}} 条').replace('{{total}}', String(total))}</span>
+          <span>
+            {(t('neighborCheck.pageInfo') || '第 {{page}} / {{totalPages}} 页')
+              .replace('{{page}}', String(page))
+              .replace('{{totalPages}}', String(totalPages))}
+          </span>
+          <button
+            className="px-2 py-1 rounded border border-border hover:bg-muted disabled:opacity-50"
+            onClick={() => onPageChange(page - 1)}
+            disabled={page <= 1 || loading}
+          >
+            {t('common.prevPage') || '上一页'}
+          </button>
+          <button
+            className="px-2 py-1 rounded border border-border hover:bg-muted disabled:opacity-50"
+            onClick={() => onPageChange(page + 1)}
+            disabled={page >= totalPages || loading}
+          >
+            {t('common.nextPage') || '下一页'}
+          </button>
+        </div>
+      )}
     </div>
   )
 }

@@ -314,3 +314,40 @@ async def test_export_csv_requires_check_type(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "EXPORT_DIR", tmp_path)
     with pytest.raises(ValueError, match="CSV 导出需指定有效的核查类型"):
         await export_neighbor_check_result("t-nbr", {"results": {"none": [{"aSiteId": "1"}]}}, "csv")
+
+
+def test_save_indexed_result_skips_giant_result_json(env, monkeypatch):
+    """索引型任务 result_json 不落整份 JSON（历史列表不被巨型 TEXT 拖垮），摘要仍含核查字段。"""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from app.models.schemas import NeighborCheckConfig
+    from app.services.task_manager import TaskManager, task_manager
+
+    monkeypatch.setattr(TaskManager, "_find_full_params_item",
+                        lambda self, city, operator: SimpleNamespace(id="fake"))
+    monkeypatch.setattr("app.services.task_manager.data_service.get_data",
+                        lambda data_id: {"LTE": env["sites"], "NR": []})
+    _nbr(env, ("1", "1"), ("3", "1"))
+
+    async def scenario():
+        config = NeighborCheckConfig(networkType="LTE", selectedCellIds=["1_1"],
+                                     missingCheck=False)
+        task_id = await task_manager.create_neighbor_check_task(
+            config, task_name="落库口径", user_name="tester")
+        await task_manager.tasks[task_id].task
+        db = env["db"]["session"]()
+        try:
+            from app.models.database import TaskResult
+            row = db.query(TaskResult).filter(TaskResult.task_id == task_id).first()
+            assert row.result_json is None
+            summary = json.loads(row.summary_json)
+            assert summary["summary"]["too_far"] == 1
+            assert summary["totalCells"] == 1
+            assert summary["hasNeighborData"] is True
+        finally:
+            db.close()
+        assert task_manager.delete_task(task_id)
+
+    asyncio.run(scenario())

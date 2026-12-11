@@ -3883,7 +3883,18 @@ class TaskManager:
                 if task.result is not None:
                     # 原地清洗后标记，后续查看结果不再重复遍历大结果
                     task._result_sanitized = True
-                result_json = json.dumps(safe_result, ensure_ascii=False, allow_nan=False, default=str) if safe_result else None
+                # 索引型任务（邻区/TAC/邻区核查）结果可达数百 MB：权威明细在
+                # sidecar + task_result_rows 索引，result_json 不再存整份 JSON
+                # （历史列表 COUNT/懒回填会被巨型 TEXT 列拖垮）。读取回退 sidecar。
+                from app.services import task_result_index_service as _index_service
+                inline_result = (
+                    safe_result is not None
+                    and task.task_type.value not in _index_service.INDEXED_TASK_TYPES
+                )
+                result_json = (
+                    json.dumps(safe_result, ensure_ascii=False, allow_nan=False, default=str)
+                    if inline_result else None
+                )
                 config_json = json.dumps(task.config, ensure_ascii=False, default=str) if task.config else None
                 cell_count = self._extract_cell_count(safe_result) if safe_result else None
                 summary, applied_values = self._result_metadata(safe_result, task.task_type)
@@ -4950,6 +4961,17 @@ class TaskManager:
                 "cellCount": TaskManager._extract_cell_count(r),
                 "startTime": r.get("startTime"),
                 "endTime": r.get("endTime"),
+                # 核查类（PCI/邻区）结果页统计卡与分类页签走摘要，不读完整结果
+                "summary": r.get("summary"),
+                "poolCells": r.get("poolCells"),
+                "notes": r.get("notes"),
+                "hasNeighborData": r.get("hasNeighborData"),
+                "hasExternalData": r.get("hasExternalData"),
+                "neighborRelationCount": r.get("neighborRelationCount"),
+                "externalRowCount": r.get("externalRowCount"),
+                "maxNeighborDistanceM": r.get("maxNeighborDistanceM"),
+                "minNeighborCount": r.get("minNeighborCount"),
+                "maxNeighborCount": r.get("maxNeighborCount"),
             }
         except Exception:
             return None
@@ -5020,6 +5042,14 @@ class TaskManager:
         db_result = self.get_task_result_from_db(task_id)
         if db_result is not None:
             return self._sanitize_result(db_result)
+
+        # 索引型任务 result_json 不落整份 JSON：重启后从 sidecar 恢复（导出/旧客户端用）
+        task = task or self.tasks.get(task_id)
+        if task is not None:
+            self._ensure_result(task)
+            result = self._sanitize_task_result(task)
+            if result is not None:
+                return result
 
         # 旧版大索引正在后台拆分：此刻 self.tasks 还是空的，等它跑完再取一次，
         # 避免升级后首次启动的几秒窗口里「查看历史结果」拿到空

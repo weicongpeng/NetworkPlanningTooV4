@@ -54,6 +54,15 @@ interface NeighborCheckResultPanelProps {
   emptyHint: string
   activeCategory: CheckTypeKey
   onCategoryChange: (category: CheckTypeKey) => void
+  /** 服务端分页：当前类别页行与总数（大结果不整份下发） */
+  pagedRows: any[]
+  pagedTotal: number
+  pagedPage: number
+  pageSize: number
+  pagedLoading: boolean
+  preparing: boolean
+  onPageChange: (page: number) => void
+  onFiltersChange: (filters: Record<string, string>) => void
   exportState: 'idle' | 'exporting' | 'success'
   onExportAll: () => void
   onExportCsv: (category: CheckTypeKey) => void
@@ -64,7 +73,9 @@ export function NeighborCheckResultPanel(props: NeighborCheckResultPanelProps) {
   const { t } = useTranslation()
   const {
     result, config, loading, emptyHint, activeCategory,
-    onCategoryChange, exportState, onExportAll, onExportCsv
+    onCategoryChange, pagedRows, pagedTotal, pagedPage, pageSize,
+    pagedLoading, preparing, onPageChange, onFiltersChange,
+    exportState, onExportAll, onExportCsv
   } = props
 
   if (loading) return <LoadingSpinner variant="spinner" text={t('common.loadingResult') || '正在加载核查结果...'} />
@@ -73,7 +84,7 @@ export function NeighborCheckResultPanel(props: NeighborCheckResultPanelProps) {
   // 分类页签：有结果时下传给结果表，与「搜索/导出」合并到同一行；无异常结果时单独显示
   const categoryTabs = (
     <div className="flex items-center gap-1 flex-1 min-w-0 overflow-x-auto">
-      {CHECK_TYPES.filter((category) => category.key in (result.results || {})).map((category) => (
+      {CHECK_TYPES.filter((category) => (result.summary?.[category.key] ?? 0) > 0).map((category) => (
         <button
           key={category.key}
           onClick={() => onCategoryChange(category.key)}
@@ -148,8 +159,15 @@ export function NeighborCheckResultPanel(props: NeighborCheckResultPanelProps) {
           ) : (
             <NeighborCheckResultTable
               tabs={categoryTabs}
-              rows={result.results?.[activeCategory] || []}
+              rows={pagedRows}
               checkType={activeCategory}
+              total={pagedTotal}
+              page={pagedPage}
+              pageSize={pageSize}
+              loading={pagedLoading}
+              preparing={preparing}
+              onPageChange={onPageChange}
+              onFiltersChange={onFiltersChange}
               exportState={exportState}
               onExportAll={onExportAll}
               onExportCsv={() => onExportCsv(activeCategory)}

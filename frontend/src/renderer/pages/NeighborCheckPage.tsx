@@ -22,6 +22,8 @@ const localTimestamp = (): string => {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
 }
 
+const NEIGHBOR_CHECK_PAGE_SIZE = 200
+
 export function NeighborCheckPage() {
   const { t } = useTranslation()
   const user = useAuthStore((s) => s.user)
@@ -46,9 +48,20 @@ export function NeighborCheckPage() {
   const [selectedCount, setSelectedCount] = useState(0)
   const [activeCategory, setActiveCategory] = useState<CheckTypeKey>(CHECK_TYPES[0].key)
   const [exportState, setExportState] = useState<'idle' | 'exporting' | 'success'>('idle')
+  // 大结果服务端分页：只拉当前类别页，不整份下载结果 JSON
+  const [pagedRows, setPagedRows] = useState<any[]>([])
+  const [pagedTotal, setPagedTotal] = useState(0)
+  const [pagedPage, setPagedPage] = useState(1)
+  const [pagedLoading, setPagedLoading] = useState(false)
+  const [pagedPreparing, setPagedPreparing] = useState(false)
   const viewedTaskIdRef = useRef<string | null>(null)
   const isLoadingResultRef = useRef(false)
   const exportTimerRef = useRef<ReturnType<typeof setTimeout>>()
+  const pagedRequestSeqRef = useRef(0)
+  const pagedPollRef = useRef<number | null>(null)
+  const activeCategoryRef = useRef(activeCategory)
+  activeCategoryRef.current = activeCategory
+  const activeFiltersRef = useRef<Record<string, string>>({})
 
   // 小区列表加载、勾选与待核查文件导入
   const cells = useNeighborCheckCells(setError)
@@ -57,20 +70,141 @@ export function NeighborCheckPage() {
   const taskId = activeTaskIds.neighbor_check
   const taskResult = localTaskResult || (latestTask?.result as NeighborCheckResultData | null)
 
+  const stopPagedPoll = useCallback(() => {
+    if (pagedPollRef.current) {
+      window.clearTimeout(pagedPollRef.current)
+      pagedPollRef.current = null
+    }
+  }, [])
+
+  const fetchPagedRows = useCallback(async (
+    targetTaskId: string, category: CheckTypeKey, page: number,
+    filters: Record<string, string>
+  ): Promise<boolean> => {
+    const seq = ++pagedRequestSeqRef.current
+    setPagedLoading(true)
+    try {
+      const response = await neighborCheckApi.getResultRows(targetTaskId, page, NEIGHBOR_CHECK_PAGE_SIZE, category, filters)
+      if (seq !== pagedRequestSeqRef.current) return true
+      const data = response?.data
+      if (!response?.success || !data) return true
+      if (data.preparing) {
+        setPagedPreparing(true)
+        return false
+      }
+      setPagedPreparing(false)
+      setPagedRows(Array.isArray(data.rows) ? data.rows : [])
+      setPagedTotal(Number(data.total) || 0)
+      setPagedPage(Number(data.page) || page)
+      return true
+    } catch (err: any) {
+      if (seq === pagedRequestSeqRef.current) {
+        console.warn('[NeighborCheckPage] 加载分页结果失败:', err?.message)
+      }
+      return true
+    } finally {
+      if (seq === pagedRequestSeqRef.current) setPagedLoading(false)
+    }
+  }, [])
+
+  const schedulePagedPollRef = useRef<(taskId: string) => void>(() => {})
+  const schedulePagedPoll = useCallback((targetTaskId: string) => {
+    if (pagedPollRef.current) return
+    pagedPollRef.current = window.setTimeout(async () => {
+      pagedPollRef.current = null
+      if (viewedTaskIdRef.current !== targetTaskId) return
+      try {
+        const metaResponse = await neighborCheckApi.getResultMeta(targetTaskId)
+        if (metaResponse?.data?.rowsReady) {
+          const ready = await fetchPagedRows(targetTaskId, activeCategoryRef.current, 1, activeFiltersRef.current)
+          if (!ready) schedulePagedPollRef.current(targetTaskId)
+        } else {
+          schedulePagedPollRef.current(targetTaskId)
+        }
+      } catch {
+        schedulePagedPollRef.current(targetTaskId)
+      }
+    }, 1000)
+  }, [fetchPagedRows])
+  useEffect(() => {
+    schedulePagedPollRef.current = schedulePagedPoll
+  }, [schedulePagedPoll])
+  useEffect(() => () => stopPagedPoll(), [stopPagedPoll])
+
+  /** 结果页统一入口：轻量 meta + 按类别分页行；索引未就绪时轮询等待 */
+  const loadPagedResult = useCallback(async (targetTaskId: string, fallbackSummary?: any) => {
+    if (!targetTaskId) return
+    stopPagedPoll()
+    viewedTaskIdRef.current = targetTaskId
+    pagedRequestSeqRef.current++
+    activeFiltersRef.current = {}
+    setPagedRows([])
+    setPagedTotal(0)
+    setPagedPage(1)
+    setPagedPreparing(false)
+    setPagedLoading(false)
+    setResultLoading(true)
+    try {
+      const response = await neighborCheckApi.getResultMeta(targetTaskId)
+      const meta = response?.data
+      if (!meta) {
+        setError(t('neighborCheck.loadResultFailed') || '加载核查结果失败')
+        return
+      }
+      const summary = meta.summary || fallbackSummary || {}
+      setLocalTaskResult({ ...summary, taskId: targetTaskId, status: 'completed' } as NeighborCheckResultData)
+      setWizardStep('completed')
+      const firstCategory = CHECK_TYPES.find(c => (summary.summary?.[c.key] ?? 0) > 0)?.key || CHECK_TYPES[0].key
+      setActiveCategory(firstCategory)
+      activeCategoryRef.current = firstCategory
+      if (meta.rowsReady) {
+        const ready = await fetchPagedRows(targetTaskId, firstCategory, 1, {})
+        if (!ready) schedulePagedPollRef.current(targetTaskId)
+      } else {
+        setPagedPreparing(true)
+        schedulePagedPollRef.current(targetTaskId)
+      }
+    } catch (err: any) {
+      setError(`${t('neighborCheck.loadResultFailed') || '加载核查结果失败'}: ${err?.message || ''}`)
+    } finally {
+      setResultLoading(false)
+    }
+  }, [fetchPagedRows, stopPagedPoll, t])
+
+  const handleCategoryChange = useCallback((category: CheckTypeKey) => {
+    setActiveCategory(category)
+    activeCategoryRef.current = category
+    activeFiltersRef.current = {}
+    const id = viewedTaskIdRef.current
+    if (id) fetchPagedRows(id, category, 1, {})
+  }, [fetchPagedRows])
+
+  const handlePageChange = useCallback((page: number) => {
+    const id = viewedTaskIdRef.current
+    if (id) fetchPagedRows(id, activeCategoryRef.current, page, activeFiltersRef.current)
+  }, [fetchPagedRows])
+
+  const handleFiltersChange = useCallback((filters: Record<string, string>) => {
+    activeFiltersRef.current = filters
+    const id = viewedTaskIdRef.current
+    if (id) fetchPagedRows(id, activeCategoryRef.current, 1, filters)
+  }, [fetchPagedRows])
+
   useEffect(() => { syncHistoryFromBackend('neighbor_check').catch(() => {}) }, [syncHistoryFromBackend])
 
-  // 挂载时恢复最近一次核查结果（与 PCI核查一致）
+  // 挂载时恢复最近一次核查结果摘要（行数据走分页入口按需拉）
   useEffect(() => {
     if (viewedTaskIdRef.current && latestTask && viewedTaskIdRef.current !== latestTask.id) return
-    if (latestTask?.result?.results) setLocalTaskResult(latestTask.result as NeighborCheckResultData)
+    if (latestTask?.result?.summary) setLocalTaskResult(latestTask.result as NeighborCheckResultData)
   }, [latestTask])
 
   useEffect(() => () => { if (exportTimerRef.current) clearTimeout(exportTimerRef.current) }, [])
 
-  // 结果页自动加载最新任务（历史列表只有摘要时按需取完整结果）
+  // 结果页自动加载最新任务（meta 轻量，不下载整份结果）
   useEffect(() => {
     if (activeLeftTab !== 'planning-result') {
       viewedTaskIdRef.current = null
+      stopPagedPoll()
       return
     }
     if (viewedTaskIdRef.current) return
@@ -83,27 +217,13 @@ export function NeighborCheckPage() {
       const latest = getLatestNeighborCheckTask()
       if (!latest?.result) return
       setActiveTaskId('neighbor_check', latest.id)
-      if (!latest.result.results) {
-        try {
-          const response = await neighborCheckApi.getResult(latest.id)
-          if (isLoadingResultRef.current && response?.success && response?.data?.results) {
-            setLocalTaskResult(response.data as NeighborCheckResultData)
-            setWizardStep('completed')
-            return
-          }
-        } catch (err: any) {
-          console.warn('[NeighborCheckPage] 获取完整核查结果失败，使用缓存摘要:', err?.message)
-        }
-      }
-      if (!isLoadingResultRef.current) return
-      setLocalTaskResult(latest.result as NeighborCheckResultData)
-      setWizardStep('completed')
+      await loadPagedResult(latest.id, latest.result)
     }
     loadLatest().finally(() => {
       if (isLoadingResultRef.current) setResultLoading(false)
     })
     return () => { isLoadingResultRef.current = false; setResultLoading(false) }
-  }, [activeLeftTab])
+  }, [activeLeftTab, loadPagedResult, stopPagedPoll])
 
   // 轮询/跨页面切回时同步任务状态
   useEffect(() => {
@@ -315,21 +435,9 @@ export function NeighborCheckPage() {
   }
 
   const handleViewTask = async (task: any) => {
-    viewedTaskIdRef.current = task.id
     setActiveTaskId('neighbor_check', task.id)
     setActiveLeftTab('planning-result')
-    setResultLoading(true)
-    try {
-      const response = await neighborCheckApi.getResult(task.id)
-      if (response?.success && response?.data) {
-        setLocalTaskResult(response.data as NeighborCheckResultData)
-      }
-    } catch (err: any) {
-      console.error('加载邻区核查结果失败:', err)
-      setError((t('neighborCheck.loadResultFailed') || '加载核查结果失败: ') + (err.message || ''))
-    } finally {
-      setResultLoading(false)
-    }
+    await loadPagedResult(task.id, task.result)
   }
 
   const isRunning = loading || taskResult?.status === 'processing'
@@ -439,10 +547,9 @@ export function NeighborCheckPage() {
                 taskType="neighbor_check"
                 typeLabel="邻区核查"
                 onSelectTask={(task) => {
-                  if (!task.result) return
-                  setLocalTaskResult(task.result as NeighborCheckResultData)
                   setActiveTaskId('neighbor_check', task.id)
                   setActiveLeftTab('planning-result')
+                  void loadPagedResult(task.id, task.result)
                 }}
                 onViewTask={handleViewTask}
                 getCellCount={getCellCount}
@@ -460,7 +567,15 @@ export function NeighborCheckPage() {
                 ? (t('common.configureFirst') || '请先点击"新建"按钮创建任务')
                 : (t('neighborCheck.startHint') || '选择小区后点击「开始核查」查看结果')}
               activeCategory={activeCategory}
-              onCategoryChange={setActiveCategory}
+              onCategoryChange={handleCategoryChange}
+              pagedRows={pagedRows}
+              pagedTotal={pagedTotal}
+              pagedPage={pagedPage}
+              pageSize={NEIGHBOR_CHECK_PAGE_SIZE}
+              pagedLoading={pagedLoading}
+              preparing={pagedPreparing}
+              onPageChange={handlePageChange}
+              onFiltersChange={handleFiltersChange}
               exportState={exportState}
               onExportAll={() => runExport('xlsx')}
               onExportCsv={(category) => runExport('csv', category)}
