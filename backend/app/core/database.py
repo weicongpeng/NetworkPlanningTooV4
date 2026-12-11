@@ -374,6 +374,14 @@ def init_db():
             "CREATE INDEX IF NOT EXISTS idx_neighbor_rows_src_nr "
             "ON station_neighbor_rows(city, operator, source_mcc, source_mnc, "
             "source_gnb_id, source_cell_id)")
+        # 反向邻区索引（单向核查/反向计数按目标主键查）：存量库补建，
+        # 大库首次建索引耗时较长，属一次性在线 DDL（WAL 下不阻塞读）
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_neighbor_rows_tgt_lte "
+            "ON station_neighbor_rows(city, operator, target_enb_id, target_cell_id)")
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_neighbor_rows_tgt_nr "
+            "ON station_neighbor_rows(city, operator, target_gnb_id, target_cell_id)")
 
         # 迁移：user_settings 表添加 created_at 列（如从旧表结构升级）
         us_cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(user_settings)").fetchall() if row[0] >= 0]

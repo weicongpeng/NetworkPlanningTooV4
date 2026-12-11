@@ -789,6 +789,9 @@ class StationNeighborRow(Base):
         Index("idx_neighbor_rows_src_lte", "city", "operator", "source_enb_id", "source_cell_id"),
         Index("idx_neighbor_rows_src_nr", "city", "operator", "source_mcc", "source_mnc",
               "source_gnb_id", "source_cell_id"),
+        # 反向邻区（单向核查/反向计数）按目标主键查询，无索引时百万行全表扫描
+        Index("idx_neighbor_rows_tgt_lte", "city", "operator", "target_enb_id", "target_cell_id"),
+        Index("idx_neighbor_rows_tgt_nr", "city", "operator", "target_gnb_id", "target_cell_id"),
     )
 
 

@@ -104,15 +104,21 @@ def build_neighbor_rows(df: pd.DataFrame, cols: Dict[str, Optional[str]], *,
         rel = _text(rec.get(cols["relation_type"])) if cols.get("relation_type") else None
         extra = {c: _text(rec.get(c)) for c in extra_cols}
         extra = {k: v for k, v in extra.items() if v is not None}
+        source_site = _norm_id(rec.get(cols["source_site_id"])) if cols.get("source_site_id") else None
+        target_site = _norm_id(rec.get(cols["target_site_id"])) if cols.get("target_site_id") else None
         rows.append({
             "workbook_id": wb_id, "user_id": user_id, "city": city, "operator": operator,
             "relation_type": rel,
-            "source_site_id": _norm_id(rec.get(cols["source_site_id"])) if cols.get("source_site_id") else None,
+            "source_site_id": source_site,
             "source_cell_id": _norm_id(rec.get(cols["source_cell_id"])) if cols.get("source_cell_id") else None,
             "source_cell_name": source,
+            # 平台导出只有 LTE 风格基站ID列，统一主键按 LTE 键落列（与 RANCM 入库同口径），
+            # 否则按主键索引的核查/查询全部失配
+            "source_enb_id": source_site,
+            "target_enb_id": target_site,
             "source_frequency": _text(rec.get(cols["source_frequency"])) if cols.get("source_frequency") else None,
             "source_pci": _text(rec.get(cols["source_pci"])) if cols.get("source_pci") else None,
-            "target_site_id": _norm_id(rec.get(cols["target_site_id"])) if cols.get("target_site_id") else None,
+            "target_site_id": target_site,
             "target_cell_id": _norm_id(rec.get(cols["target_cell_id"])) if cols.get("target_cell_id") else None,
             "target_cell_name": target,
             "target_frequency": _text(rec.get(cols["target_frequency"])) if cols.get("target_frequency") else None,

@@ -88,6 +88,10 @@ def test_ingest_neighbor_rows_from_single_file_zip(neighbors_env):
         assert row.bearing == pytest.approx(45.5)
         assert by_source["CELL_A"].source_site_id == "123"  # 123.0 → 123
         assert by_source["CELL_A"].bearing is None
+        # 统一主键按 LTE 键落列（核查/查询按主键索引过滤的前提）
+        assert by_source["CELL_A"].source_enb_id == "123"
+        assert by_source["CELL_A"].target_enb_id == "456"
+        assert row.source_enb_id == "7906315"
     finally:
         db.close()
 

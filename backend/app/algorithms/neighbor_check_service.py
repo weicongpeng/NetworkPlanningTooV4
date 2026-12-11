@@ -19,6 +19,8 @@ station_neighbor_rows / station_external_rows（按组隔离）；漏配的「�
 import logging
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from sqlalchemy import and_, or_
+
 from app.algorithms.distance_calculator import DistanceCalculator
 from app.algorithms.neighbor_planning_v1_service import (
     NeighborConfig as PlanningConfig,
@@ -33,7 +35,6 @@ from app.algorithms.pci_check_candidates import (
 )
 from app.algorithms.pci_check_types import NEIGHBOR_DEFAULT_PARAMS
 from app.algorithms.neighbor_check_types import (
-    CHECK_TYPE_NAMES,
     CheckType,
     NeighborCheckParams,
     build_cell_row,
@@ -60,6 +61,8 @@ class NeighborCheckService:
     def __init__(self) -> None:
         self.last_load_skipped: List[Dict] = []
         self._progress: Callable[[float], Any] = lambda progress: None
+        self._city: Optional[str] = None
+        self._operator: Optional[str] = None
 
     # ============================== 入口 ==============================
 
@@ -82,6 +85,7 @@ class NeighborCheckService:
             progress_callback: 进度回调（0-100）
         """
         self._progress = progress_callback or (lambda progress: None)
+        self._city, self._operator = city, operator
         cells = self._load_cells(sites, params.network_type)
         if not cells:
             skipped = f"（{len(self.last_load_skipped)} 个小区因工参数据不全被跳过）" if self.last_load_skipped else ""
@@ -94,19 +98,22 @@ class NeighborCheckService:
         by_key = {c["key"]: c for c in cells}
         self._progress(5)
 
-        neighbor_rows, external_rows, wb_names, has_nbr, has_ext = self._load_db_rows(city, operator)
+        neighbor_rows, external_rows, wb_names, has_nbr, has_ext = self._load_db_rows(
+            city, operator, params.network_type, selected)
+        self._progress(8)
         index = workparams_index.WorkparamsIndex(city, operator)
-        configured, reverse = self._build_relation_sets(neighbor_rows, index)
+        pairs = self._resolve_pairs(neighbor_rows, index)
+        configured = {(s, t) for s, t, _ in pairs}
         self._progress(10)
 
         rows: Dict[CheckType, List[Dict]] = {}
         notes: List[str] = []
-        self._check_counts(selected, configured, params, rows)
+        self._check_counts(selected, pairs, params, rows)
         self._progress(15)
         if params.enable_too_far:
-            rows[CheckType.TOO_FAR] = self._check_too_far(selected, neighbor_rows, by_key, index, params)
+            rows[CheckType.TOO_FAR] = self._check_too_far(pairs, by_key, params, selected)
         if params.enable_one_way:
-            rows[CheckType.ONE_WAY] = self._check_one_way(selected, neighbor_rows, by_key, index, configured, reverse)
+            rows[CheckType.ONE_WAY] = self._check_one_way(pairs, by_key, index, selected)
         self._progress(20)
         if params.enable_missing:
             rows[CheckType.MISSING] = self._check_missing(selected, sites, by_key, configured, params)
@@ -115,6 +122,9 @@ class NeighborCheckService:
             rows[CheckType.EXTERNAL_MISMATCH], ext_notes = self._check_external(
                 selected, by_key, external_rows, wb_names, index, has_ext)
             notes.extend(ext_notes)
+        if not has_nbr:
+            notes.append("本组尚未导入该制式的网管邻区关系数据：无邻区按 0 配置核查，"
+                         "过远/单向/漏配无现网对照，请在【数据管理】导入邻区关系包")
         self._progress(99)
 
         summary = {check_type.value: len(rows[check_type]) for check_type in rows}
@@ -137,6 +147,7 @@ class NeighborCheckService:
             "totalCells": len(selected),
             "poolCells": len(cells),
             "matchedKeys": [c["key"] for c in selected],
+            # 本次加载的相关行数（源=勾选 ∪ 目标=勾选；外部=勾选主键），非全组总量
             "neighborRelationCount": len(neighbor_rows),
             "externalRowCount": len(external_rows),
             "hasNeighborData": has_nbr,
@@ -210,25 +221,95 @@ class NeighborCheckService:
             "reason": reason,
         })
 
-    def _load_db_rows(self, city, operator):
-        """按组读取现网邻区对/外部小区快照（一次查询，detach 后供线程内使用）"""
+    def _load_db_rows(self, city, operator, network_type, selected):
+        """按组+勾选小区主键读取现网邻区对/外部小区快照（detach 后供线程内使用）。
+
+        百万行级邻区表绝不能全组物化成 ORM 对象（分钟级耗时+GB级内存，GIL 下
+        会拖垮整个进程的所有请求）：只取核查需要的列、按源/目标主键索引下推过滤。
+        邻区取「源=勾选」（过远/单向/计数）∪「目标=勾选」（漏配的已配对照）；
+        外部行按勾选小区主键取（核查范围本就限勾选）。
+        """
         group = workparams_index._GroupUser(city, operator)
+        enbs, gnbs = self._selected_site_ids(selected)
+        nbr_cols = (
+            StationNeighborRow.source_enb_id, StationNeighborRow.source_gnb_id,
+            StationNeighborRow.source_mcc, StationNeighborRow.source_cell_id,
+            StationNeighborRow.target_enb_id, StationNeighborRow.target_gnb_id,
+            StationNeighborRow.target_mcc, StationNeighborRow.target_cell_id,
+            StationNeighborRow.relation_type, StationNeighborRow.workbook_id,
+        )
         with _session_factory()() as db:
-            qn = db.query(StationNeighborRow)
-            fn = group_sql_filter(StationNeighborRow.city, StationNeighborRow.operator, group)
-            if fn is not None:
-                qn = qn.filter(fn)
-            neighbor_rows = qn.all()
-            qe = db.query(StationExternalRow)
-            fe = group_sql_filter(StationExternalRow.city, StationExternalRow.operator, group)
-            if fe is not None:
-                qe = qe.filter(fe)
-            external_rows = qe.all()
-            wb_ids = {r.workbook_id for r in neighbor_rows + external_rows}
+            def _base(model):
+                q = db.query(model)
+                f = group_sql_filter(model.city, model.operator, group)
+                return q.filter(f) if f is not None else q
+
+            def _sides(model, side):
+                conds = []
+                if enbs:
+                    conds.append(getattr(model, f"{side}_enb_id").in_(enbs))
+                if gnbs:
+                    conds.append(getattr(model, f"{side}_gnb_id").in_(gnbs))
+                return or_(*conds) if conds else None
+
+            neighbor_rows: List = []
+            seen_ids: set = set()
+            for side in ("source", "target"):
+                cond = _sides(StationNeighborRow, side)
+                if cond is None:
+                    continue
+                q = _base(StationNeighborRow).filter(cond).with_entities(
+                    StationNeighborRow.id, *nbr_cols)
+                for row in q.all():
+                    if row.id not in seen_ids:
+                        seen_ids.add(row.id)
+                        neighbor_rows.append(row)
+            has_nbr = _base(StationNeighborRow).filter(
+                StationNeighborRow.relation_type.like(f"{network_type}%")).first() is not None
+
+            ext_cond = None
+            conds = []
+            if enbs:
+                conds.append(and_(StationExternalRow.network_type == "LTE",
+                                  StationExternalRow.enb_id.in_(enbs)))
+            if gnbs:
+                conds.append(and_(StationExternalRow.network_type == "NR",
+                                  StationExternalRow.gnb_id.in_(gnbs)))
+            if conds:
+                ext_cond = or_(*conds)
+            external_rows = _base(StationExternalRow).filter(ext_cond).all() if ext_cond is not None else []
+            has_ext = _base(StationExternalRow).first() is not None
+
+            wb_ids = {r.workbook_id for r in neighbor_rows} | {r.workbook_id for r in external_rows}
             wb_names = {w.id: w.name for w in db.query(Workbook).filter(
                 Workbook.id.in_(wb_ids)).all()} if wb_ids else {}
             db.expunge_all()
-        return neighbor_rows, external_rows, wb_names, bool(neighbor_rows), bool(external_rows)
+        return neighbor_rows, external_rows, wb_names, has_nbr, has_ext
+
+    @staticmethod
+    def _selected_site_ids(selected) -> Tuple[set, set]:
+        """勾选小区 → (LTE 基站ID集合, NR 基站ID集合)，按小区制式归集。"""
+        enbs: set = set()
+        gnbs: set = set()
+        for cell in selected:
+            if cell["networkType"] == "NR":
+                gnbs.add(cell["siteId"])
+            else:
+                enbs.add(cell["siteId"])
+        return enbs, gnbs
+
+    def _resolve_pairs(self, neighbor_rows, index) -> List[Tuple[str, str, Any]]:
+        """邻区行 → (源工参键, 目标工参键, 行)。两端均解析到工参才保留。"""
+        pairs: List[Tuple[str, str, Any]] = []
+        for row in neighbor_rows:
+            src, tgt = self._side_key(row, "source"), self._side_key(row, "target")
+            if not src or not tgt:
+                continue
+            src_key = index.resolve_cell_key(*src)
+            tgt_key = index.resolve_cell_key(*tgt)
+            if src_key and tgt_key:
+                pairs.append((src_key, tgt_key, row))
+        return pairs
 
     @staticmethod
     def _side_key(row, side: str) -> Optional[Tuple[str, tuple]]:
@@ -243,27 +324,17 @@ class NeighborCheckService:
             return ("LTE", (cell_key.norm_id(enb), cell_key.norm_id(cell)))
         return None
 
-    def _build_relation_sets(self, neighbor_rows, index):
-        """已配邻区对集合与反向集合（工参键口径，NR 物理键对齐）"""
-        configured: Set[Tuple[str, str]] = set()
-        reverse: Set[Tuple[str, str]] = set()
-        for row in neighbor_rows:
-            src, tgt = self._side_key(row, "source"), self._side_key(row, "target")
-            if not src or not tgt:
-                continue
-            src_key = index.resolve_cell_key(*src)
-            tgt_key = index.resolve_cell_key(*tgt)
-            if src_key and tgt_key:
-                configured.add((src_key, tgt_key))
-                reverse.add((tgt_key, src_key))
-        return configured, reverse
-
     # ============================== 核查规则 ==============================
 
-    def _check_counts(self, selected, configured, params, rows) -> None:
-        """无邻区/过少/过多：按源小区已配邻区数（含外部目标）比对门限"""
+    def _check_counts(self, selected, pairs, params, rows) -> None:
+        """无邻区/过少/过多：按源小区已配邻区数（含外部目标）比对门限。
+        NR 共享小区双 PLMN 关系行按物理对去重防双计。"""
         counts: Dict[str, int] = {}
-        for src_key, _ in configured:
+        seen: Set[Tuple[str, str]] = set()
+        for src_key, tgt_key, _ in pairs:
+            if (src_key, tgt_key) in seen:
+                continue
+            seen.add((src_key, tgt_key))
             counts[src_key] = counts.get(src_key, 0) + 1
         if params.enable_none:
             rows[CheckType.NONE] = []
@@ -285,18 +356,13 @@ class NeighborCheckService:
                     CheckType.TOO_MANY, cell, neighbor_count=count,
                     reason=f"已配邻区 {count} 个，超过门限 {params.max_neighbor_count} 个"))
 
-    def _check_too_far(self, selected, neighbor_rows, by_key, index, params) -> List[Dict]:
-        """过远邻区：已配邻区对距离 > 门限（目标在工参且有坐标）"""
+    def _check_too_far(self, pairs, by_key, params, selected) -> List[Dict]:
+        """过远邻区：勾选小区作为源的已配邻区对距离 > 门限（目标在工参且有坐标）"""
         selected_keys = {c["key"] for c in selected}
         seen: Set[Tuple[str, str]] = set()
         rows: List[Dict] = []
-        for row in neighbor_rows:
-            src, tgt = self._side_key(row, "source"), self._side_key(row, "target")
-            if not src or not tgt:
-                continue
-            src_key = index.resolve_cell_key(*src)
-            tgt_key = index.resolve_cell_key(*tgt)
-            if not src_key or not tgt_key or src_key not in selected_keys:
+        for src_key, tgt_key, row in pairs:
+            if src_key not in selected_keys:
                 continue
             pair = (src_key, tgt_key)
             if pair in seen:
@@ -315,33 +381,53 @@ class NeighborCheckService:
                 reason=f"已配邻区距离 {meters(dist_km)} 米，超过门限 {meters(params.max_neighbor_distance_km)} 米"))
         return rows
 
-    def _check_one_way(self, selected, neighbor_rows, by_key, index, configured, reverse) -> List[Dict]:
-        """单向邻区：A→B 已配且 B→A 未配（源侧限勾选，两端均在工参）"""
+    def _check_one_way(self, pairs, by_key, index, selected) -> List[Dict]:
+        """单向邻区：A→B 已配且 B→A 未配（源侧限勾选，两端均在工参）。
+        反向存在性按目标主键索引逐对点查（勾选小区数×邻区数量级，毫秒级），
+        不再全组扫描建反向集合。"""
         selected_keys = {c["key"] for c in selected}
         seen: Set[Tuple[str, str]] = set()
         rows: List[Dict] = []
-        for row in neighbor_rows:
-            src, tgt = self._side_key(row, "source"), self._side_key(row, "target")
-            if not src or not tgt:
-                continue
-            src_key = index.resolve_cell_key(*src)
-            tgt_key = index.resolve_cell_key(*tgt)
-            if not src_key or not tgt_key or src_key not in selected_keys:
-                continue
-            pair = (src_key, tgt_key)
-            if pair in seen or pair in reverse:
-                continue
-            seen.add(pair)
-            source, target = by_key.get(src_key), by_key.get(tgt_key)
-            if source is None or target is None:
-                continue
-            dist_km = DistanceCalculator.calculate_distance(
-                source["longitude"], source["latitude"], target["longitude"], target["latitude"])
-            rows.append(build_pair_row(
-                CheckType.ONE_WAY, source, target, distance_m=meters(dist_km),
-                relation_type=row.relation_type or "",
-                reason=f"{source['sectorName']} → {target['sectorName']} 已配，反向未配置"))
+        group = workparams_index._GroupUser(self._city, self._operator)
+        with _session_factory()() as db:
+            base = db.query(StationNeighborRow.id)
+            f = group_sql_filter(StationNeighborRow.city, StationNeighborRow.operator, group)
+            if f is not None:
+                base = base.filter(f)
+            for src_key, tgt_key, row in pairs:
+                if src_key not in selected_keys:
+                    continue
+                pair = (src_key, tgt_key)
+                if pair in seen:
+                    continue
+                seen.add(pair)
+                source, target = by_key.get(src_key), by_key.get(tgt_key)
+                if source is None or target is None:
+                    continue
+                if self._has_reverse(db, base, source, target):
+                    continue
+                dist_km = DistanceCalculator.calculate_distance(
+                    source["longitude"], source["latitude"], target["longitude"], target["latitude"])
+                rows.append(build_pair_row(
+                    CheckType.ONE_WAY, source, target, distance_m=meters(dist_km),
+                    relation_type=row.relation_type or "",
+                    reason=f"{source['sectorName']} → {target['sectorName']} 已配，反向未配置"))
         return rows
+
+    @staticmethod
+    def _has_reverse(db, base, source: Dict, target: Dict) -> bool:
+        """B→A 是否已配：按目标侧（=A）主键索引点查，源侧（=B）主键匹配。
+        NR 用物理键（忽略 MNC，共享小区任一 PLMN 配了反向即算已配）。"""
+        def _side_filter(model, side, cell):
+            if cell["networkType"] == "NR":
+                return and_(getattr(model, f"{side}_gnb_id") == cell["siteId"],
+                            getattr(model, f"{side}_cell_id") == cell["sectorId"])
+            return and_(getattr(model, f"{side}_enb_id") == cell["siteId"],
+                        getattr(model, f"{side}_cell_id") == cell["sectorId"])
+
+        q = base.filter(_side_filter(StationNeighborRow, "source", target),
+                        _side_filter(StationNeighborRow, "target", source))
+        return db.query(q.exists()).scalar()
 
     def _check_missing(self, selected, sites, by_key, configured, params) -> List[Dict]:
         """邻区漏配：应配参考集（邻区规划 V1 默认参数）− 已配集"""
