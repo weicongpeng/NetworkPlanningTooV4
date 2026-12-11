@@ -24,6 +24,7 @@ from app.models.schemas import (
     PCIConfig,
     PCICheckConfig,
     NeighborConfig,
+    NeighborCheckConfig,
     TACConfig,
     NetworkType,
 )
@@ -44,6 +45,7 @@ class TaskType(str, Enum):
     TAC = "tac"  # 核查
     TAC_PLANNING = "tac_planning"  # 规划
     PCI_CHECK = "pci_check"  # PCI核查
+    NEIGHBOR_CHECK = "neighbor_check"  # 邻区核查
     UPDATE_PARAMS = "update_params"  # 工参更新
     MERGE_CURRENT_PARAMS_ZTE = "merge_current_params_zte"  # 现网工参合并（中兴）
     ZTE_UPDATE_AND_MERGE = "zte_update_and_merge"  # 工参更新(中兴)：全量更新+现网合并
@@ -1161,6 +1163,27 @@ class TaskManager:
 
         return task.task_id
 
+    async def create_neighbor_check_task(self, config: NeighborCheckConfig, task_name: Optional[str] = None,
+                                         user_name: Optional[str] = None,
+                                         city: Optional[str] = None, operator: Optional[str] = None) -> str:
+        """创建邻区核查任务"""
+        logger.info(f"[TaskManager] 创建邻区核查任务, task_name: {task_name}, user_name: {user_name}")
+        city, operator = self._task_group(city, operator, user_name)
+
+        # 核查必须指定小区，提前拦截，避免空跑一次邻区预规划
+        if not config.selectedCellIds:
+            raise ValueError("请在小区选择列表中至少选择一个小区后再执行邻区核查")
+
+        task = Task(TaskType.NEIGHBOR_CHECK, config, task_name=task_name, user_name=user_name, city=city, operator=operator)
+        self.tasks[task.task_id] = task
+        self._persist_task(task.task_id)
+
+        # 启动任务（含信号量准入和超时保护）
+        task.task = asyncio.create_task(self._run_task_with_slot(task, self._run_neighbor_check_task))
+        logger.info(f"[TaskManager] 邻区核查任务已启动, task_id: {task.task_id}")
+
+        return task.task_id
+
     async def _run_pci_task(self, task: Task):
         """运行PCI规划任务"""
         logger.info(f"[TaskManager] _run_pci_task 开始执行, task_id: {task.task_id}")
@@ -1859,6 +1882,130 @@ class TaskManager:
             self._save_task_result_to_db(task)
             logger.info(
                 f"[TaskManager] PCI核查完成: 核查小区={check_result['totalCells']}, "
+                f"分类命中={check_result['summary']}, 跳过={len(skipped_cells)}"
+            )
+
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            task.status = TaskStatus.FAILED
+            task.error = str(e)
+            task.completed_at = datetime.now()
+            task.result = {
+                "taskId": task.task_id,
+                "status": "failed",
+                "progress": task.progress,
+                "totalCells": 0,
+                "summary": {},
+                "results": {},
+                "startTime": task.started_at.isoformat() if task.started_at else "",
+                "endTime": task.completed_at.isoformat() if task.completed_at else None,
+                "error": str(e),
+            }
+
+    async def _run_neighbor_check_task(self, task: Task):
+        """运行邻区核查任务（全量工参 + 现网邻区/外部数据 + 内存预规划应配集）"""
+        logger.info(f"[TaskManager] _run_neighbor_check_task 开始执行, task_id: {task.task_id}")
+        try:
+            task.status = TaskStatus.PROCESSING
+            task.started_at = datetime.now()
+
+            config = task.config
+            network_type = config.networkType.value  # "LTE" 或 "NR"
+
+            if not config.selectedCellIds:
+                raise ValueError("请在小区选择列表中至少选择一个小区后再执行邻区核查")
+
+            selected_set = set(config.selectedCellIds)
+            logger.info(
+                f"[TaskManager] 邻区核查: networkType={network_type}, "
+                f"过远门限={config.maxNeighborDistanceM}米, 过少门限={config.minNeighborCount}, "
+                f"过多门限={config.maxNeighborCount}, 核查小区={len(selected_set)}个"
+            )
+
+            # 只查找本组全量工参文件（与PCI核查同一入口，按任务组快照隔离）
+            full_params_item = self._find_full_params_item(task.city, task.operator)
+            if not full_params_item:
+                raise ValueError("未找到全量工参文件（前缀为'ProjectParameter'的Excel文件）")
+            full_params_data = data_service.get_data(full_params_item.id)
+            if not full_params_data:
+                raise ValueError("全量工参文件为空")
+
+            sites = full_params_data.get(network_type, []) if isinstance(full_params_data, dict) else []
+            if not sites:
+                raise ValueError(f"全量工参文件中没有{network_type}数据")
+
+            from app.algorithms.neighbor_check_service import NeighborCheckService
+            from app.algorithms.neighbor_check_types import NeighborCheckParams
+
+            params = NeighborCheckParams(
+                network_type=network_type,
+                max_neighbor_distance_km=float(config.maxNeighborDistanceM) / 1000.0,
+                min_neighbor_count=int(config.minNeighborCount),
+                max_neighbor_count=int(config.maxNeighborCount),
+                enable_too_far=bool(config.tooFarCheck),
+                enable_missing=bool(config.missingCheck),
+                enable_none=bool(config.noneCheck),
+                enable_too_few=bool(config.tooFewCheck),
+                enable_one_way=bool(config.oneWayCheck),
+                enable_too_many=bool(config.tooManyCheck),
+                enable_external=bool(config.externalCheck),
+            )
+            check_service = NeighborCheckService()
+
+            def progress_callback(progress: float):
+                task.progress = progress
+
+            check_result = await asyncio.to_thread(
+                check_service.run, sites, list(selected_set), params,
+                task.city, task.operator, progress_callback
+            )
+
+            # 进入核查链路的小区 key（两种形式），供跳过小区汇总复用
+            matched_keys = set()
+            for key in check_result.get("matchedKeys", []):
+                matched_keys.add(key)
+                if "_" in key:
+                    matched_keys.add(key.split("_", 1)[1])
+            skipped_cells = self._collect_skipped_cells(
+                check_service.last_load_skipped, matched_keys, selected_set
+            )
+
+            task.status = TaskStatus.COMPLETED
+            task.completed_at = datetime.now()
+            task.result = {
+                "taskId": task.task_id,
+                "status": "completed",
+                "progress": 100,
+                "networkType": network_type,
+                "maxNeighborDistanceM": check_result["maxNeighborDistanceM"],
+                "minNeighborCount": check_result["minNeighborCount"],
+                "maxNeighborCount": check_result["maxNeighborCount"],
+                "tooFarCheck": check_result["tooFarCheck"],
+                "missingCheck": check_result["missingCheck"],
+                "noneCheck": check_result["noneCheck"],
+                "tooFewCheck": check_result["tooFewCheck"],
+                "oneWayCheck": check_result["oneWayCheck"],
+                "tooManyCheck": check_result["tooManyCheck"],
+                "externalCheck": check_result["externalCheck"],
+                "totalCells": check_result["totalCells"],
+                "poolCells": check_result["poolCells"],
+                "neighborRelationCount": check_result["neighborRelationCount"],
+                "externalRowCount": check_result["externalRowCount"],
+                "hasNeighborData": check_result["hasNeighborData"],
+                "hasExternalData": check_result["hasExternalData"],
+                "notes": check_result["notes"],
+                "summary": check_result["summary"],
+                "skippedCells": skipped_cells,
+                "skippedCount": len(skipped_cells),
+                "results": check_result["results"],
+                "startTime": task.started_at.isoformat() if task.started_at else None,
+                "endTime": task.completed_at.isoformat() if task.completed_at else None,
+            }
+            self._persist_task(task.task_id)
+            self._save_task_result_to_db(task)
+            logger.info(
+                f"[TaskManager] 邻区核查完成: 核查小区={check_result['totalCells']}, "
                 f"分类命中={check_result['summary']}, 跳过={len(skipped_cells)}"
             )
 
@@ -3857,7 +4004,7 @@ class TaskManager:
     # ================================================== 同组任务共享（桌面端同步）
 
     # 参与同组共享的历史任务类型（规划类）；apply_* 绑定本机工参，不参与共享
-    SHARED_TASK_TYPES = ("pci", "neighbor", "tac", "tac_planning", "pci_check")
+    SHARED_TASK_TYPES = ("pci", "neighbor", "tac", "tac_planning", "pci_check", "neighbor_check")
 
     @staticmethod
     def _shared_task_meta(row) -> Dict[str, Any]:

@@ -1,0 +1,429 @@
+"""
+邻区核查服务
+
+对勾选小区按七类规则核查：过远邻区 / 邻区漏配 / 无邻区 / 邻区过少 / 单向邻区 /
+邻区过多 / 外部数据不一致。现网邻区对与外部小区快照来自网优助手导入的
+station_neighbor_rows / station_external_rows（按组隔离）；漏配的「应配」参考集
+复用邻区规划 V1 算法（与邻区规划页面默认参数同口径），内存预规划用完即弃。
+
+核查口径：
+- 制式单选，核查小区=勾选小区，对照池=全量工参同制式小区
+- 邻区计数按「源小区作为 source 的关系行数」（含外部目标，真实网管配置），
+  NR 共享小区按物理键去重防双计；源/目标主键→工参键与 selectedCellIds 同口径
+- 过远：已配邻区对距离 > 门限（目标在工参且有坐标）
+- 漏配：应配集（规划 V1）− 已配集（目标解析到工参键）
+- 单向：A→B 已配且 B→A 未配，两端均可解析到工参（源侧限勾选）
+- 外部不一致：外部行主键命中勾选小区且归一化后字段不等（复用外部核查引擎同口径）
+"""
+
+import logging
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+from app.algorithms.distance_calculator import DistanceCalculator
+from app.algorithms.neighbor_planning_v1_service import (
+    NeighborConfig as PlanningConfig,
+    run_neighbor_planning,
+)
+from app.algorithms.pci_check_candidates import (
+    coerce_azimuth,
+    coerce_coord,
+    coerce_float,
+    coerce_int,
+    meters,
+)
+from app.algorithms.pci_check_types import NEIGHBOR_DEFAULT_PARAMS
+from app.algorithms.neighbor_check_types import (
+    CHECK_TYPE_NAMES,
+    CheckType,
+    NeighborCheckParams,
+    build_cell_row,
+    build_external_row,
+    build_pair_row,
+)
+from app.models.database import StationExternalRow, StationNeighborRow, Workbook
+from app.services.assistant.external_check import checker as external_checker
+from app.services.assistant.identity import cell_key, workparams_index
+from app.services.data_group import group_sql_filter
+
+logger = logging.getLogger(__name__)
+
+
+def _session_factory():
+    """运行时取当前 SessionLocal（测试会 monkeypatch 引擎到 tmp 库）。"""
+    from app.core import database as _db
+    return _db.SessionLocal
+
+
+class NeighborCheckService:
+    """邻区核查服务（纯内存计算，不写文件、不建任务）"""
+
+    def __init__(self) -> None:
+        self.last_load_skipped: List[Dict] = []
+        self._progress: Callable[[float], Any] = lambda progress: None
+
+    # ============================== 入口 ==============================
+
+    def run(
+        self,
+        sites: List[Dict],
+        selected_keys: List[str],
+        params: NeighborCheckParams,
+        city: Optional[str],
+        operator: Optional[str],
+        progress_callback: Optional[Callable[[float], Any]] = None,
+    ) -> Dict[str, Any]:
+        """执行邻区核查。
+
+        Args:
+            sites: 全量工参中本制式的站点列表（[{id, name, latitude, longitude, sectors: [...]}]）
+            selected_keys: 勾选小区 id 列表（``siteId_sectorId`` 或裸 ``sectorId``）
+            params: 核查参数（制式、门限、开关）
+            city/operator: 任务组快照（邻区/外部数据按组过滤）
+            progress_callback: 进度回调（0-100）
+        """
+        self._progress = progress_callback or (lambda progress: None)
+        cells = self._load_cells(sites, params.network_type)
+        if not cells:
+            skipped = f"（{len(self.last_load_skipped)} 个小区因工参数据不全被跳过）" if self.last_load_skipped else ""
+            raise ValueError(f"全量工参中没有可核查的{params.network_type}小区数据{skipped}")
+
+        selected_set = {str(key) for key in selected_keys or []}
+        selected = [c for c in cells if c["key"] in selected_set or c["sectorId"] in selected_set]
+        if not selected:
+            raise ValueError("选中的小区均未在当前工参中匹配到，无可核查小区")
+        by_key = {c["key"]: c for c in cells}
+        self._progress(5)
+
+        neighbor_rows, external_rows, wb_names, has_nbr, has_ext = self._load_db_rows(city, operator)
+        index = workparams_index.WorkparamsIndex(city, operator)
+        configured, reverse = self._build_relation_sets(neighbor_rows, index)
+        self._progress(10)
+
+        rows: Dict[CheckType, List[Dict]] = {}
+        notes: List[str] = []
+        self._check_counts(selected, configured, params, rows)
+        self._progress(15)
+        if params.enable_too_far:
+            rows[CheckType.TOO_FAR] = self._check_too_far(selected, neighbor_rows, by_key, index, params)
+        if params.enable_one_way:
+            rows[CheckType.ONE_WAY] = self._check_one_way(selected, neighbor_rows, by_key, index, configured, reverse)
+        self._progress(20)
+        if params.enable_missing:
+            rows[CheckType.MISSING] = self._check_missing(selected, sites, by_key, configured, params)
+        self._progress(80)
+        if params.enable_external:
+            rows[CheckType.EXTERNAL_MISMATCH], ext_notes = self._check_external(
+                selected, by_key, external_rows, wb_names, index, has_ext)
+            notes.extend(ext_notes)
+        self._progress(99)
+
+        summary = {check_type.value: len(rows[check_type]) for check_type in rows}
+        logger.info(
+            "[NeighborCheck] 核查完成: 制式=%s, 核查小区=%d, 对照池=%d, 分类命中=%s",
+            params.network_type, len(selected), len(cells), summary,
+        )
+        return {
+            "networkType": params.network_type,
+            "maxNeighborDistanceM": meters(params.max_neighbor_distance_km),
+            "minNeighborCount": params.min_neighbor_count,
+            "maxNeighborCount": params.max_neighbor_count,
+            "tooFarCheck": params.enable_too_far,
+            "missingCheck": params.enable_missing,
+            "noneCheck": params.enable_none,
+            "tooFewCheck": params.enable_too_few,
+            "oneWayCheck": params.enable_one_way,
+            "tooManyCheck": params.enable_too_many,
+            "externalCheck": params.enable_external,
+            "totalCells": len(selected),
+            "poolCells": len(cells),
+            "matchedKeys": [c["key"] for c in selected],
+            "neighborRelationCount": len(neighbor_rows),
+            "externalRowCount": len(external_rows),
+            "hasNeighborData": has_nbr,
+            "hasExternalData": has_ext,
+            "skippedCells": self.last_load_skipped,
+            "skippedCount": len(self.last_load_skipped),
+            "notes": notes,
+            "summary": summary,
+            "results": {check_type.value: rows[check_type] for check_type in rows},
+        }
+
+    # ============================== 数据准备 ==============================
+
+    def _load_cells(self, sites: List[Dict], network_type: str) -> List[Dict]:
+        """展平站点为小区列表，按「站点ID&小区ID」去重；缺标识/缺坐标记录跳过（频点缺失不算）"""
+        self.last_load_skipped = []
+        seen: set = set()
+        cells: List[Dict] = []
+        for site in sites or []:
+            site_id = site.get("id", "")
+            site_name = site.get("name", "")
+            for sector in site.get("sectors", []) or []:
+                sector_id = sector.get("id", "")
+                sector_name = sector.get("name", "")
+                if not site_id or not sector_id:
+                    self._record_skipped(site_id, site_name, sector_id, sector_name, "missing_ids")
+                    continue
+                longitude = coerce_coord(sector.get("longitude"))
+                latitude = coerce_coord(sector.get("latitude"))
+                if longitude is None or latitude is None:
+                    self._record_skipped(site_id, site_name, sector_id, sector_name, "missing_coordinates")
+                    continue
+                unique_key = f"{site_id}&{sector_id}"
+                if unique_key in seen:
+                    continue
+                seen.add(unique_key)
+                cells.append({
+                    "siteId": str(site_id),
+                    "siteName": "" if site_name is None else str(site_name),
+                    "sectorId": str(sector_id),
+                    "sectorName": "" if sector_name is None else str(sector_name),
+                    "networkType": network_type,
+                    "key": f"{site_id}_{sector_id}",
+                    "longitude": longitude,
+                    "latitude": latitude,
+                    "pci": coerce_int(sector.get("pci")),
+                    "frequency": coerce_float(
+                        sector.get("earfcn") or sector.get("frequency") or sector.get("ssb_frequency")
+                    ),
+                    "azimuth": coerce_azimuth(sector.get("azimuth")),
+                    "isIndoor": self._is_indoor(sector),
+                    "raw": sector,
+                })
+        logger.info("[NeighborCheck] 加载小区 %d 个，跳过 %d 个", len(cells), len(self.last_load_skipped))
+        return cells
+
+    @staticmethod
+    def _is_indoor(sector: Dict) -> bool:
+        """小区覆盖类型 4 为室分（与邻区规划/PCI核查口径一致）"""
+        try:
+            return int(float(sector.get("cell_cover_type", 1))) == 4
+        except (TypeError, ValueError):
+            return False
+
+    def _record_skipped(self, site_id, site_name, sector_id, sector_name, reason) -> None:
+        self.last_load_skipped.append({
+            "siteId": "" if site_id is None else str(site_id),
+            "siteName": "" if site_name is None else str(site_name),
+            "sectorId": "" if sector_id is None else str(sector_id),
+            "sectorName": "" if sector_name is None else str(sector_name),
+            "reason": reason,
+        })
+
+    def _load_db_rows(self, city, operator):
+        """按组读取现网邻区对/外部小区快照（一次查询，detach 后供线程内使用）"""
+        group = workparams_index._GroupUser(city, operator)
+        with _session_factory()() as db:
+            qn = db.query(StationNeighborRow)
+            fn = group_sql_filter(StationNeighborRow.city, StationNeighborRow.operator, group)
+            if fn is not None:
+                qn = qn.filter(fn)
+            neighbor_rows = qn.all()
+            qe = db.query(StationExternalRow)
+            fe = group_sql_filter(StationExternalRow.city, StationExternalRow.operator, group)
+            if fe is not None:
+                qe = qe.filter(fe)
+            external_rows = qe.all()
+            wb_ids = {r.workbook_id for r in neighbor_rows + external_rows}
+            wb_names = {w.id: w.name for w in db.query(Workbook).filter(
+                Workbook.id.in_(wb_ids)).all()} if wb_ids else {}
+            db.expunge_all()
+        return neighbor_rows, external_rows, wb_names, bool(neighbor_rows), bool(external_rows)
+
+    @staticmethod
+    def _side_key(row, side: str) -> Optional[Tuple[str, tuple]]:
+        """邻区行源/目标主键（NR 用忽略 MNC 的物理键，共享小区去重）"""
+        gnb = getattr(row, f"{side}_gnb_id", None)
+        enb = getattr(row, f"{side}_enb_id", None)
+        cell = getattr(row, f"{side}_cell_id", None)
+        if gnb and cell:
+            mcc = str(getattr(row, f"{side}_mcc", None) or "").strip()
+            return ("NR", (mcc, cell_key.norm_id(gnb), cell_key.norm_id(cell)))
+        if enb and cell:
+            return ("LTE", (cell_key.norm_id(enb), cell_key.norm_id(cell)))
+        return None
+
+    def _build_relation_sets(self, neighbor_rows, index):
+        """已配邻区对集合与反向集合（工参键口径，NR 物理键对齐）"""
+        configured: Set[Tuple[str, str]] = set()
+        reverse: Set[Tuple[str, str]] = set()
+        for row in neighbor_rows:
+            src, tgt = self._side_key(row, "source"), self._side_key(row, "target")
+            if not src or not tgt:
+                continue
+            src_key = index.resolve_cell_key(*src)
+            tgt_key = index.resolve_cell_key(*tgt)
+            if src_key and tgt_key:
+                configured.add((src_key, tgt_key))
+                reverse.add((tgt_key, src_key))
+        return configured, reverse
+
+    # ============================== 核查规则 ==============================
+
+    def _check_counts(self, selected, configured, params, rows) -> None:
+        """无邻区/过少/过多：按源小区已配邻区数（含外部目标）比对门限"""
+        counts: Dict[str, int] = {}
+        for src_key, _ in configured:
+            counts[src_key] = counts.get(src_key, 0) + 1
+        if params.enable_none:
+            rows[CheckType.NONE] = []
+        if params.enable_too_few:
+            rows[CheckType.TOO_FEW] = []
+        if params.enable_too_many:
+            rows[CheckType.TOO_MANY] = []
+        for cell in selected:
+            count = counts.get(cell["key"], 0)
+            if params.enable_none and count == 0:
+                rows[CheckType.NONE].append(build_cell_row(
+                    CheckType.NONE, cell, neighbor_count=0, reason="该小区没有作为源的邻区配置"))
+            elif params.enable_too_few and count < params.min_neighbor_count:
+                rows[CheckType.TOO_FEW].append(build_cell_row(
+                    CheckType.TOO_FEW, cell, neighbor_count=count,
+                    reason=f"已配邻区 {count} 个，少于门限 {params.min_neighbor_count} 个"))
+            if params.enable_too_many and count > params.max_neighbor_count:
+                rows[CheckType.TOO_MANY].append(build_cell_row(
+                    CheckType.TOO_MANY, cell, neighbor_count=count,
+                    reason=f"已配邻区 {count} 个，超过门限 {params.max_neighbor_count} 个"))
+
+    def _check_too_far(self, selected, neighbor_rows, by_key, index, params) -> List[Dict]:
+        """过远邻区：已配邻区对距离 > 门限（目标在工参且有坐标）"""
+        selected_keys = {c["key"] for c in selected}
+        seen: Set[Tuple[str, str]] = set()
+        rows: List[Dict] = []
+        for row in neighbor_rows:
+            src, tgt = self._side_key(row, "source"), self._side_key(row, "target")
+            if not src or not tgt:
+                continue
+            src_key = index.resolve_cell_key(*src)
+            tgt_key = index.resolve_cell_key(*tgt)
+            if not src_key or not tgt_key or src_key not in selected_keys:
+                continue
+            pair = (src_key, tgt_key)
+            if pair in seen:
+                continue
+            seen.add(pair)
+            source, target = by_key.get(src_key), by_key.get(tgt_key)
+            if source is None or target is None:
+                continue
+            dist_km = DistanceCalculator.calculate_distance(
+                source["longitude"], source["latitude"], target["longitude"], target["latitude"])
+            if dist_km <= params.max_neighbor_distance_km:
+                continue
+            rows.append(build_pair_row(
+                CheckType.TOO_FAR, source, target, distance_m=meters(dist_km),
+                relation_type=row.relation_type or "",
+                reason=f"已配邻区距离 {meters(dist_km)} 米，超过门限 {meters(params.max_neighbor_distance_km)} 米"))
+        return rows
+
+    def _check_one_way(self, selected, neighbor_rows, by_key, index, configured, reverse) -> List[Dict]:
+        """单向邻区：A→B 已配且 B→A 未配（源侧限勾选，两端均在工参）"""
+        selected_keys = {c["key"] for c in selected}
+        seen: Set[Tuple[str, str]] = set()
+        rows: List[Dict] = []
+        for row in neighbor_rows:
+            src, tgt = self._side_key(row, "source"), self._side_key(row, "target")
+            if not src or not tgt:
+                continue
+            src_key = index.resolve_cell_key(*src)
+            tgt_key = index.resolve_cell_key(*tgt)
+            if not src_key or not tgt_key or src_key not in selected_keys:
+                continue
+            pair = (src_key, tgt_key)
+            if pair in seen or pair in reverse:
+                continue
+            seen.add(pair)
+            source, target = by_key.get(src_key), by_key.get(tgt_key)
+            if source is None or target is None:
+                continue
+            dist_km = DistanceCalculator.calculate_distance(
+                source["longitude"], source["latitude"], target["longitude"], target["latitude"])
+            rows.append(build_pair_row(
+                CheckType.ONE_WAY, source, target, distance_m=meters(dist_km),
+                relation_type=row.relation_type or "",
+                reason=f"{source['sectorName']} → {target['sectorName']} 已配，反向未配置"))
+        return rows
+
+    def _check_missing(self, selected, sites, by_key, configured, params) -> List[Dict]:
+        """邻区漏配：应配参考集（邻区规划 V1 默认参数）− 已配集"""
+        source_sites = self._build_sites(selected)
+        target_sites = self._build_sites(list(by_key.values()))
+
+        def on_planning_progress(value: float) -> None:
+            self._progress(20 + max(0.0, min(float(value), 100.0)) * 0.6)
+
+        planning = run_neighbor_planning(
+            PlanningConfig(source_type=params.network_type, target_type=params.network_type,
+                           **NEIGHBOR_DEFAULT_PARAMS),
+            source_sites, target_sites, on_planning_progress,
+        )
+        rows: List[Dict] = []
+        for rel in planning.get("results", []):
+            src_key = f"{rel['sourceSiteId']}_{rel['sourceCellId']}"
+            tgt_key = f"{rel['targetSiteId']}_{rel['targetCellId']}"
+            if (src_key, tgt_key) in configured:
+                continue
+            source, target = by_key.get(src_key), by_key.get(tgt_key)
+            if source is None or target is None:
+                continue
+            rows.append(build_pair_row(
+                CheckType.MISSING, source, target,
+                distance_m=meters(rel.get("distance") or 0.0),
+                relation_type=rel.get("relationType", ""),
+                reason="按邻区规划算法应配而未配置（参考集为规划口径，非网管真值）"))
+        return rows
+
+    @staticmethod
+    def _build_sites(cells: List[Dict]) -> List[Dict]:
+        """由已加载小区重建站点结构，保证预规划与核查用同一份去重后的数据"""
+        by_site: Dict[str, Dict] = {}
+        for cell in cells:
+            site = by_site.get(cell["siteId"])
+            if site is None:
+                site = {"id": cell["siteId"], "name": cell["siteName"],
+                        "latitude": cell["latitude"], "longitude": cell["longitude"],
+                        "sectors": []}
+                by_site[cell["siteId"]] = site
+            site["sectors"].append(cell["raw"])
+        return list(by_site.values())
+
+    def _check_external(self, selected, by_key, external_rows, wb_names, index, has_ext):
+        """外部数据不一致：外部行主键命中勾选小区且归一化后字段不等（引擎同口径）"""
+        selected_keys = {c["key"] for c in selected}
+        rows: List[Dict] = []
+        notes: List[str] = []
+        skipped_cells = 0
+        seen: set = set()
+        for row in external_rows:
+            row._wb_name = wb_names.get(row.workbook_id, "")
+            rule_name, net, field_rules = external_checker._resolve_rule(row)
+            if not field_rules:
+                continue
+            key = external_checker._external_key(row)
+            cell_key_str = (index.resolve_cell_key("NR", (key[1][0], key[1][2], key[1][3]))
+                            if net == "NR" else index.resolve_cell_key("LTE", key[1]))
+            if not cell_key_str or cell_key_str not in selected_keys:
+                continue
+            dedup_key = (key, tuple(str(getattr(row, fr[0], None)) for fr in field_rules))
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+            cell = by_key.get(cell_key_str)
+            info = (index.resolve_nr(*key[1]) if net == "NR" else index.resolve_lte(*key[1]))
+            if cell is None or info is None:
+                continue
+            # 工参侧取值与旧外部核查引擎同源（WorkparamsIndex，含 SSB 回退口径）
+            mismatches, skipped = external_checker.compare_external_row(row, info, field_rules)
+            if skipped:
+                skipped_cells += 1
+            for mismatch in mismatches:
+                rows.append(build_external_row(
+                    CheckType.EXTERNAL_MISMATCH, cell, rule=rule_name,
+                    cell_key=external_checker._key_str(key), field=mismatch["field"],
+                    external=mismatch["external"], workparams=mismatch["workparams"],
+                    source_file=row._wb_name))
+        if not has_ext:
+            notes.append("尚未导入外部小区数据（随邻区关系包导入），外部核查未执行")
+        if skipped_cells:
+            notes.append(f"{skipped_cells} 个勾选小区的部分工参字段为空（上行载频/带宽/SSB），"
+                         "对应比对项标「工参未提供」，补全工参列值并重新导入后可完整核查")
+        return rows, notes

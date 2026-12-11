@@ -489,6 +489,151 @@ async def export_pci_check_result(
         raise
 
 
+# ---- 邻区核查导出 ----
+# 邻区对粒度（过远/单向/漏配）：a=源小区、b=目标小区
+_NEIGHBOR_CHECK_PAIR_COLUMNS = [
+    ("checkTypeName", "核查类型"),
+    ("networkType", "网络类型"),
+    ("relationType", "关系类型"),
+    ("aSiteId", "源基站ID"),
+    ("aSiteName", "源基站名称"),
+    ("aSectorId", "源小区ID"),
+    ("aSectorName", "源小区名称"),
+    ("aPci", "源小区PCI"),
+    ("aFrequency", "源小区频点"),
+    ("aCoverageType", "源小区覆盖类型"),
+    ("aLongitude", "源小区经度"),
+    ("aLatitude", "源小区纬度"),
+    ("bSiteId", "目标基站ID"),
+    ("bSiteName", "目标基站名称"),
+    ("bSectorId", "目标小区ID"),
+    ("bSectorName", "目标小区名称"),
+    ("bPci", "目标小区PCI"),
+    ("bFrequency", "目标小区频点"),
+    ("bCoverageType", "目标小区覆盖类型"),
+    ("bLongitude", "目标小区经度"),
+    ("bLatitude", "目标小区纬度"),
+    ("distanceM", "源小区与目标小区距离(米)"),
+    ("reason", "问题描述"),
+]
+
+# 小区粒度（无邻区/过少/过多）
+_NEIGHBOR_CHECK_CELL_COLUMNS = [
+    ("checkTypeName", "核查类型"),
+    ("networkType", "网络类型"),
+    ("aSiteId", "基站ID"),
+    ("aSiteName", "基站名称"),
+    ("aSectorId", "小区ID"),
+    ("aSectorName", "小区名称"),
+    ("aPci", "小区PCI"),
+    ("aFrequency", "小区频点"),
+    ("aCoverageType", "小区覆盖类型"),
+    ("aLongitude", "小区经度"),
+    ("aLatitude", "小区纬度"),
+    ("neighborCount", "已配邻区数"),
+    ("reason", "问题描述"),
+]
+
+# 外部数据不一致：字段级 diff
+_NEIGHBOR_CHECK_EXTERNAL_COLUMNS = [
+    ("checkTypeName", "核查类型"),
+    ("networkType", "网络类型"),
+    ("rule", "外部表规则"),
+    ("aSiteId", "基站ID"),
+    ("aSiteName", "基站名称"),
+    ("aSectorId", "小区ID"),
+    ("aSectorName", "小区名称"),
+    ("cellKey", "外部小区主键"),
+    ("field", "不一致字段"),
+    ("externalValue", "外部值"),
+    ("workparamsValue", "工参值"),
+    ("sourceFile", "来源文件"),
+]
+
+
+def _neighbor_check_columns_for(check_type: str) -> list:
+    from app.algorithms.neighbor_check_types import CheckType
+
+    category = CheckType(check_type)
+    if category in (CheckType.TOO_FAR, CheckType.ONE_WAY, CheckType.MISSING):
+        return _NEIGHBOR_CHECK_PAIR_COLUMNS
+    if category == CheckType.EXTERNAL_MISMATCH:
+        return _NEIGHBOR_CHECK_EXTERNAL_COLUMNS
+    return _NEIGHBOR_CHECK_CELL_COLUMNS
+
+
+def _neighbor_check_dataframe(rows: list, check_type: str) -> pd.DataFrame:
+    """按类别固定列顺序构造单类核查结果的 DataFrame"""
+    frame = pd.DataFrame(rows)
+    ordered = [
+        (field, header)
+        for field, header in _neighbor_check_columns_for(check_type)
+        if field in frame.columns
+    ]
+    frame = frame[[field for field, _ in ordered]]
+    frame.columns = [header for _, header in ordered]
+    return frame
+
+
+async def export_neighbor_check_result(
+    task_id: str, result: Dict[str, Any], format: str = "xlsx", check_type: str = None
+):
+    """
+    导出邻区核查结果：每类问题各自成表（xlsx 一类一个 sheet，csv 按 check_type 单类导出）
+    """
+    try:
+        from app.algorithms.neighbor_check_types import CHECK_TYPE_NAMES, CheckType
+
+        logger.info(
+            f"开始导出邻区核查结果: task_id={task_id}, format={format}, check_type={check_type}"
+        )
+
+        results_by_type = result.get("results", {}) or {}
+        hit_types = [check for check in CheckType if results_by_type.get(check.value)]
+        if not hit_types:
+            raise ValueError("没有可导出的核查结果")
+
+        if format == "csv":
+            valid_values = [check.value for check in CheckType]
+            if check_type not in valid_values:
+                raise ValueError(f"CSV 导出需指定有效的核查类型，可选值：{valid_values}")
+            hit_types = [CheckType(check_type)]
+
+        from app.core.config import settings
+
+        export_dir = Path(settings.EXPORT_DIR)
+        export_dir.mkdir(parents=True, exist_ok=True)
+        suffix = check_type or "all"
+        export_path = export_dir / f"neighbor_check_export_{task_id}_{suffix}.{format}"
+
+        if format == "xlsx":
+            with pd.ExcelWriter(export_path, engine="openpyxl") as writer:
+                for check in hit_types:
+                    frame = _neighbor_check_dataframe(results_by_type[check.value], check.value)
+                    # sheet 名即中文类别名，Excel 限制 31 字符
+                    frame.to_excel(writer, sheet_name=CHECK_TYPE_NAMES[check][:31], index=False)
+                    logger.info(f"邻区核查分类 '{CHECK_TYPE_NAMES[check]}' 导出 {len(frame)} 行")
+        else:
+            frame = _neighbor_check_dataframe(results_by_type[hit_types[0].value], hit_types[0].value)
+            frame.to_csv(export_path, index=False, encoding="utf-8-sig")
+            logger.info(f"邻区核查分类 '{check_type}' CSV 导出 {len(frame)} 行")
+
+        media_type = (
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            if format == "xlsx"
+            else "text/csv"
+        )
+
+        from fastapi.responses import FileResponse
+
+        # 不设置 filename，让前端控制下载文件名
+        return FileResponse(path=export_path, media_type=media_type)
+
+    except Exception as e:
+        logger.error(f"导出邻区核查结果失败: {e}")
+        raise
+
+
 # ---- 大结果流式导出 ----
 # 邻区结果可达几十万行：pandas.to_excel(openpyxl) 需要为每个单元格构建 Cell 对象，
 # 实测 73 万行 > 277s（超过前端 300s 超时）。这里直接生成 xlsx 的 ZIP/XML 并逐行写，

@@ -1,0 +1,316 @@
+"""邻区核查七规则：门限边界/反向缺失/无邻区数据/外部范围/组隔离/开关/共享去重。"""
+import pytest
+
+from app.models.database import (Sector, Site, StationExternalRow,
+                                 StationNeighborRow, User, Workbook)
+
+CITY, OPERATOR = "河源", "电信"
+
+
+def _service():
+    from app.algorithms.neighbor_check_service import NeighborCheckService
+    return NeighborCheckService()
+
+
+def _params(**kw):
+    from app.algorithms.neighbor_check_types import NeighborCheckParams
+    base = dict(network_type="LTE", enable_missing=False)
+    base.update(kw)
+    return NeighborCheckParams(**base)
+
+
+def _site(lon, lat, sectors, site_id, name="站点", network="LTE", mcc=None, mnc=None):
+    return {"id": site_id, "name": name, "longitude": lon, "latitude": lat,
+            "networkType": network,
+            "sectors": [dict(id=cid, name=cname, longitude=lon, latitude=lat,
+                             pci=pci, earfcn=100, azimuth=0, cell_cover_type=1,
+                             mcc=mcc, mnc=mnc, **extra)
+                        for cid, cname, pci, extra in sectors]}
+
+
+@pytest.fixture()
+def env(assistant_db):
+    """LTE 三站：A(114.0,23.0) B(114.002,23.0)≈205m C(114.05,23.0)≈5.1km。"""
+    db = assistant_db["session"]()
+    db.add(User(id=1, username="tester", password_hash="x", city=CITY,
+                operator=OPERATOR, can_assistant=True))
+    db.add(Workbook(id="wb-nbr", user_id=1, city=CITY, operator=OPERATOR,
+                    name="RANCM-cellRelationMng_FDD-zte.xlsx",
+                    file_type="station_neighbors", status="ready",
+                    created_at="2026-12-10T00:00:00"))
+    db.add(Workbook(id="wb-full", user_id=1, city=CITY, operator=OPERATOR,
+                    name="全量工参.xlsx", file_type="full_params", status="ready",
+                    created_at="2026-12-10T00:00:00"))
+    db.commit()
+    sites = []
+    for sid, lon, lat in (("1", 114.0, 23.0), ("2", 114.002, 23.0), ("3", 114.05, 23.0)):
+        site = Site(workbook_id="wb-full", user_id=1, city=CITY, operator=OPERATOR,
+                    site_id=sid, name=f"站点{sid}", longitude=lon, latitude=lat,
+                    network_type="LTE")
+        db.add(site)
+        db.commit()
+        db.add(Sector(workbook_id="wb-full", user_id=1, city=CITY, operator=OPERATOR,
+                      site_id_fk=site.id, sector_id=f"{sid}_1", name=f"小区{sid}",
+                      longitude=lon, latitude=lat, pci=int(sid) * 10, tac=100,
+                      frequency=100, azimuth=0, cell_cover_type=1))
+        db.commit()
+        sites.append(_site(lon, lat, [("1", f"小区{sid}", int(sid) * 10, {})], sid))
+    db.close()
+    return {"db": assistant_db, "sites": sites}
+
+
+def _nbr(env, src, tgt, city=CITY, operator=OPERATOR, **kw):
+    db = env["db"]["session"]()
+    base = dict(workbook_id="wb-nbr", user_id=1, city=city, operator=operator,
+                created_at="2026-12-10T00:00:00", relation_type="LTE-LTE",
+                relation_sheet="EUtranRelation")
+    for side, (enb, cell) in (("source", src), ("target", tgt)):
+        base[f"{side}_enb_id"] = enb
+        base[f"{side}_cell_id"] = cell
+        base[f"{side}_site_id"] = enb
+    db.add(StationNeighborRow(**{**base, **kw}))
+    db.commit()
+    db.close()
+
+
+def _ext(env, enb, cell, city=CITY, operator=OPERATOR, **kw):
+    db = env["db"]["session"]()
+    base = dict(workbook_id="wb-nbr", user_id=1, city=city, operator=operator,
+                created_at="2026-12-10T00:00", relation_sheet="ExternalEUtranCellFDDLTE",
+                network_type="LTE", enb_id=enb, cell_id=cell, mcc="460", mnc="11")
+    db.add(StationExternalRow(**{**base, **kw}))
+    db.commit()
+    db.close()
+
+
+def test_too_far_boundary(env):
+    """门限恰好不报、超过才报；源侧限勾选。"""
+    _nbr(env, ("1", "1"), ("2", "1"))   # ≈205m
+    _nbr(env, ("1", "1"), ("3", "1"))   # ≈5.1km
+    _nbr(env, ("2", "1"), ("3", "1"))   # 源未勾选，不报
+    res = _service().run(env["sites"], ["1_1"], _params(max_neighbor_distance_km=0.206),
+                         CITY, OPERATOR)
+    rows = res["results"]["too_far"]
+    assert len(rows) == 1
+    assert rows[0]["aSiteId"] == "1" and rows[0]["bSiteId"] == "3"
+    assert rows[0]["distanceM"] > 3000
+    # 门限放宽到 6km：两对都不报
+    res = _service().run(env["sites"], ["1_1"], _params(max_neighbor_distance_km=6.0),
+                         CITY, OPERATOR)
+    assert res["results"]["too_far"] == []
+
+
+def test_one_way_and_reverse(env):
+    _nbr(env, ("1", "1"), ("2", "1"))
+    res = _service().run(env["sites"], ["1_1", "2_1"], _params(), CITY, OPERATOR)
+    assert len(res["results"]["one_way"]) == 1
+    assert res["results"]["one_way"][0]["aSiteId"] == "1"
+    _nbr(env, ("2", "1"), ("1", "1"))  # 补反向
+    res = _service().run(env["sites"], ["1_1", "2_1"], _params(), CITY, OPERATOR)
+    assert res["results"]["one_way"] == []
+
+
+def test_none_too_few_too_many(env):
+    _nbr(env, ("1", "1"), ("2", "1"))
+    _nbr(env, ("1", "1"), ("3", "1"))
+    res = _service().run(env["sites"], ["1_1", "2_1", "3_1"],
+                         _params(min_neighbor_count=3, max_neighbor_count=1), CITY, OPERATOR)
+    assert [r["aSiteId"] for r in res["results"]["none"]] == ["2", "3"]
+    assert [r["aSiteId"] for r in res["results"]["too_few"]] == ["1"]
+    assert res["results"]["too_few"][0]["neighborCount"] == 2
+    assert [r["aSiteId"] for r in res["results"]["too_many"]] == ["1"]
+
+
+def test_no_neighbor_data(env):
+    res = _service().run(env["sites"], ["1_1"], _params(), CITY, OPERATOR)
+    assert res["hasNeighborData"] is False
+    assert len(res["results"]["none"]) == 1
+    assert res["results"]["too_far"] == [] and res["results"]["one_way"] == []
+
+
+def test_missing_uses_planning_reference(env):
+    """300m 内强制邻区：A↔B 应配；已配 A→B 后漏配只剩 B→A。"""
+    _nbr(env, ("1", "1"), ("2", "1"))
+    res = _service().run(env["sites"], ["1_1", "2_1"],
+                         _params(enable_missing=True), CITY, OPERATOR)
+    pairs = {(r["aSiteId"], r["bSiteId"]) for r in res["results"]["missing"]}
+    assert ("2", "1") in pairs and ("1", "2") not in pairs
+    assert ("1", "3") not in pairs  # 5km 超覆盖圆，不应配
+
+
+def test_external_scope_and_mismatch(env):
+    _ext(env, "1", "1", pci="99", tac="100", dl_freq="100")   # 勾选小区，PCI 不一致
+    _ext(env, "2", "1", pci="99", tac="100", dl_freq="100")   # 未勾选，不报
+    _ext(env, "9", "9", pci="1", tac="1")                    # 不在工参，新页面不报
+    res = _service().run(env["sites"], ["1_1"], _params(), CITY, OPERATOR)
+    rows = res["results"]["external_mismatch"]
+    assert len(rows) == 1
+    assert rows[0]["aSiteId"] == "1"
+    assert rows[0]["field"] == "物理小区识别码"
+    assert rows[0]["externalValue"] == "99" and rows[0]["workparamsValue"] == "10"
+
+
+def test_external_no_data_note(env):
+    res = _service().run(env["sites"], ["1_1"], _params(), CITY, OPERATOR)
+    assert res["results"]["external_mismatch"] == []
+    assert any("尚未导入外部小区数据" in n for n in res["notes"])
+
+
+def test_group_isolation(env):
+    _nbr(env, ("1", "1"), ("3", "1"), city="深圳", operator="电信")
+    _ext(env, "1", "1", city="深圳", operator="电信", pci="99")
+    res = _service().run(env["sites"], ["1_1"], _params(), CITY, OPERATOR)
+    assert res["neighborRelationCount"] == 0
+    assert res["results"]["too_far"] == []
+    assert res["results"]["external_mismatch"] == []
+
+
+def test_switches_off(env):
+    _nbr(env, ("1", "1"), ("3", "1"))
+    res = _service().run(env["sites"], ["1_1"],
+                         _params(enable_too_far=False, enable_none=False,
+                                 enable_too_few=False, enable_one_way=False,
+                                 enable_too_many=False, enable_external=False),
+                         CITY, OPERATOR)
+    assert res["results"] == {}
+    assert res["summary"] == {}
+
+
+def test_nr_shared_dedup(assistant_db):
+    """NR 共享小区（MNC 01/1 双行）邻区按物理键去重，计数不双计。"""
+    db = assistant_db["session"]()
+    db.add(Workbook(id="wb-nbr", user_id=1, city=CITY, operator=OPERATOR,
+                    name="RANCM-cfgCellRelation_NR-zte.xlsx",
+                    file_type="station_neighbors", status="ready",
+                    created_at="2026-12-10T00:00:00"))
+    db.add(Workbook(id="wb-full", user_id=1, city=CITY, operator=OPERATOR,
+                    name="全量工参.xlsx", file_type="full_params", status="ready",
+                    created_at="2026-12-10T00:00:00"))
+    db.commit()
+    sites = []
+    for sid, mncs in (("7905409", ("01", "1")), ("7905410", ("01",))):
+        site = Site(workbook_id="wb-full", user_id=1, city=CITY, operator=OPERATOR,
+                    site_id=sid, name=f"站点{sid}", longitude=114.0, latitude=23.0,
+                    network_type="NR")
+        db.add(site)
+        db.commit()
+        sectors = []
+        for mnc in mncs:
+            db.add(Sector(workbook_id="wb-full", user_id=1, city=CITY, operator=OPERATOR,
+                          site_id_fk=site.id, sector_id=f"{sid}_3", name=f"NR小区{sid}",
+                          longitude=114.0, latitude=23.0, pci=61, tac=1,
+                          frequency=2144.55, ssb_frequency=2144.55, azimuth=0,
+                          cell_cover_type=1, mcc="460", mnc=mnc))
+            sectors.append(("3", f"NR小区{sid}", 61, {}))
+        db.commit()
+        sites.append(_site(114.0, 23.0, sectors, sid, network="NR", mcc="460", mnc=mncs[0]))
+    for mnc in ("01", "1"):  # 共享源小区的两条 PLMN 关系行
+        db.add(StationNeighborRow(
+            workbook_id="wb-nbr", user_id=1, city=CITY, operator=OPERATOR,
+            created_at="2026-12-10T00:00:00", relation_type="NR-NR",
+            relation_sheet="NRCellRelation",
+            source_gnb_id="7905409", source_cell_id="3", source_mcc="460", source_mnc=mnc,
+            target_gnb_id="7905410", target_cell_id="3", target_mcc="460", target_mnc="01"))
+    db.commit()
+    db.close()
+    res = _service().run(sites, ["7905409_3"], _params(network_type="NR"), CITY, OPERATOR)
+    assert res["totalCells"] == 1  # 共享双 PLMN 行去重为 1 个物理小区
+    assert res["results"]["none"] == []
+    # 两条 PLMN 关系行按物理键去重后邻区数=1（未去重会=2），min=3 报过少
+    assert len(res["results"]["too_few"]) == 1
+    assert res["results"]["too_few"][0]["neighborCount"] == 1
+
+
+def test_selected_not_in_params(env):
+    with pytest.raises(ValueError):
+        _service().run(env["sites"], ["9_9"], _params(), CITY, OPERATOR)
+
+
+def test_skipped_missing_coordinates(env):
+    bad = _site(0, 0, [("1", "坏小区", 1, {})], "8")
+    bad["sectors"][0]["longitude"] = None
+    res = _service().run(env["sites"] + [bad], ["1_1", "8_1"], _params(), CITY, OPERATOR)
+    # 跳过项与 TAC/PCI 同口径：仅保留本次勾选的小区
+    assert any(s["siteId"] == "8" and s["sectorId"] == "1"
+               and s["reason"] == "missing_coordinates" for s in res["skippedCells"])
+
+
+def test_task_lifecycle(env, monkeypatch):
+    """任务框架接入：创建→执行→历史→删除 全链路（组快照盖章）。"""
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.models.schemas import NeighborCheckConfig
+    from app.services.task_manager import TaskManager, task_manager
+
+    monkeypatch.setattr(TaskManager, "_find_full_params_item",
+                        lambda self, city, operator: SimpleNamespace(id="fake"))
+    monkeypatch.setattr("app.services.task_manager.data_service.get_data",
+                        lambda data_id: {"LTE": env["sites"], "NR": []})
+    _nbr(env, ("1", "1"), ("3", "1"))
+
+    async def scenario():
+        config = NeighborCheckConfig(networkType="LTE", selectedCellIds=["1_1"],
+                                     missingCheck=False)
+        task_id = await task_manager.create_neighbor_check_task(
+            config, task_name="邻区核查测试", user_name="tester")
+        await task_manager.tasks[task_id].task
+        result = task_manager.get_task_result(task_id)
+        assert result["status"] == "completed"
+        assert result["summary"]["too_far"] == 1
+        assert result["totalCells"] == 1
+        history = task_manager.list_task_history(
+            task_type="neighbor_check", page=1, page_size=20,
+            user=SimpleNamespace(city=CITY, operator=OPERATOR, is_admin=False,
+                                 username="tester"))
+        assert any(t["taskId"] == task_id for t in history["tasks"])
+        assert task_manager.delete_task(task_id)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+async def test_export_xlsx_one_sheet_per_category(tmp_path, monkeypatch):
+    from openpyxl import load_workbook
+
+    from app.core.config import settings
+    from app.services.export_service import export_neighbor_check_result
+
+    monkeypatch.setattr(settings, "EXPORT_DIR", tmp_path)
+    rows = {
+        "too_far": [{"checkTypeName": "过远邻区", "networkType": "LTE", "relationType": "LTE-LTE",
+                     "aSiteId": "1", "aSiteName": "站点1", "aSectorId": "1", "aSectorName": "小区1",
+                     "aPci": 10, "aFrequency": 100, "aCoverageType": "室外",
+                     "aLongitude": 114.0, "aLatitude": 23.0,
+                     "bSiteId": "3", "bSiteName": "站点3", "bSectorId": "1", "bSectorName": "小区3",
+                     "bPci": 30, "bFrequency": 100, "bCoverageType": "室外",
+                     "bLongitude": 114.05, "bLatitude": 23.0,
+                     "distanceM": 5100.0, "reason": "过远"}],
+        "none": [{"checkTypeName": "无邻区", "networkType": "LTE",
+                  "aSiteId": "2", "aSiteName": "站点2", "aSectorId": "1", "aSectorName": "小区2",
+                  "aPci": 20, "aFrequency": 100, "aCoverageType": "室外",
+                  "aLongitude": 114.0, "aLatitude": 23.0,
+                  "neighborCount": 0, "reason": "无邻区"}],
+        "external_mismatch": [{"checkTypeName": "外部数据不一致", "networkType": "LTE",
+                               "rule": "4G到4G外部数据", "aSiteId": "1", "aSectorId": "1",
+                               "aSectorName": "小区1", "cellKey": "LTE:1_1",
+                               "field": "物理小区识别码", "externalValue": "99",
+                               "workparamsValue": "10", "sourceFile": "nbr.xlsx"}],
+    }
+    response = await export_neighbor_check_result("t-nbr", {"results": rows}, "xlsx")
+    workbook = load_workbook(response.path)
+    assert workbook.sheetnames == ["过远邻区", "无邻区", "外部数据不一致"]
+    headers = [c.value for c in workbook["过远邻区"][1]]
+    assert "源小区名称" in headers and "目标小区名称" in headers
+    ext_headers = [c.value for c in workbook["外部数据不一致"][1]]
+    assert "外部值" in ext_headers and "工参值" in ext_headers
+
+
+@pytest.mark.asyncio
+async def test_export_csv_requires_check_type(tmp_path, monkeypatch):
+    from app.core.config import settings
+    from app.services.export_service import export_neighbor_check_result
+
+    monkeypatch.setattr(settings, "EXPORT_DIR", tmp_path)
+    with pytest.raises(ValueError, match="CSV 导出需指定有效的核查类型"):
+        await export_neighbor_check_result("t-nbr", {"results": {"none": [{"aSiteId": "1"}]}}, "csv")
