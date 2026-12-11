@@ -94,6 +94,56 @@ def _has_grouped_admin() -> bool:
         return False
 
 
+def _rebuild_table_nullable(conn, table: str, info, target_col: str, decl: str) -> None:
+    """把某列的 NOT NULL 约束放宽为可空（SQLite 标准重建法）。
+
+    info: PRAGMA table_info 行列表。建新表（目标列改可空）→拷数据→删旧表→换名→
+    重建索引。在 init_db 的事务连接内执行，调用方负责 commit。
+    """
+    cols = []
+    for r in info:
+        name, ctype, notnull, dflt, pk = r[1], r[2], r[3], r[4], r[5]
+        if name == target_col:
+            cols.append(f"{name} {decl}")
+            continue
+        piece = f"{name} {ctype}"
+        if pk:
+            piece += " PRIMARY KEY"
+            if ctype.upper() == "INTEGER":
+                piece += " AUTOINCREMENT"
+        if notnull and not pk:
+            piece += " NOT NULL"
+        if dflt is not None:
+            piece += f" DEFAULT {dflt}"
+        cols.append(piece)
+    col_names = [r[1] for r in info]
+    tmp = f"{table}__rebuild"
+    conn.exec_driver_sql(f"DROP TABLE IF EXISTS {tmp}")
+    conn.exec_driver_sql(f"CREATE TABLE {tmp} ({', '.join(cols)})")
+    conn.exec_driver_sql(
+        f"INSERT INTO {tmp} ({', '.join(col_names)}) "
+        f"SELECT {', '.join(col_names)} FROM {table}")
+    # 保留旧表索引定义，换名后重建
+    idx_rows = conn.exec_driver_sql(
+        f"PRAGMA index_list({table})").fetchall()
+    idx_sqls = []
+    for idx in idx_rows:
+        idx_name = idx[1]
+        if idx_name.startswith("sqlite_autoindex"):
+            continue
+        row = conn.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND name=?",
+            (idx_name,)).fetchone()
+        if row and row[0]:
+            # RENAME TO 会自动把索引定义里的表名改回新表名，这里保持原表名即可
+            idx_sqls.append(row[0])
+    conn.exec_driver_sql(f"DROP TABLE {table}")
+    conn.exec_driver_sql(f"ALTER TABLE {tmp} RENAME TO {table}")
+    for sql in idx_sqls:
+        # 索引名全局唯一，旧索引随旧表删除后可原名重建
+        conn.exec_driver_sql(sql)
+
+
 def init_db():
     """初始化数据库表结构（含迁移逻辑）"""
     # 迁移 users.db → data.db
@@ -104,7 +154,7 @@ def init_db():
         TaskResultRow, TaskResultSourceGroup, DatasetRevision, SystemSetting,
         ImConversation, ImConversationMember, ImAttachment, ImMessage, ImMessageMention,
         ImMessageHidden, ImGroupMeta, ImUserRemark, StationParamRow, StationMetricRow,
-        StationAlarmRow,
+        StationAlarmRow, StationNeighborRow, StationExternalRow,
         AssistantReport, AssistantCallLog,
     )  # noqa: F401
     Base.metadata.create_all(bind=engine)
@@ -249,6 +299,81 @@ def init_db():
                 "metric_time, metric_id, metric_value)")
             conn.exec_driver_sql("DROP INDEX IF EXISTS idx_metric_rows_cell_window")
             conn.exec_driver_sql("DROP INDEX IF EXISTS idx_metric_rows_nt_window")
+
+        # 迁移：网优助手统一主键列（RANCM 真实导出按 ID 对齐工参，新列全 nullable 兼容存量）
+        _assistant_key_migrations = {
+            "station_param_rows": [
+                ("enb_id", "VARCHAR(100)"), ("gnb_id", "VARCHAR(100)"),
+                ("mcc", "VARCHAR(10)"), ("mnc", "VARCHAR(10)"),
+                ("ne_type", "VARCHAR(20)"), ("ldn", "TEXT"),
+            ],
+            "station_metric_rows": [
+                ("enb_id", "VARCHAR(100)"), ("gnb_id", "VARCHAR(100)"),
+                ("mcc", "VARCHAR(10)"), ("mnc", "VARCHAR(10)"),
+            ],
+            "station_neighbor_rows": [
+                ("source_enb_id", "VARCHAR(100)"), ("source_gnb_id", "VARCHAR(100)"),
+                ("source_mcc", "VARCHAR(10)"), ("source_mnc", "VARCHAR(10)"),
+                ("target_enb_id", "VARCHAR(100)"), ("target_gnb_id", "VARCHAR(100)"),
+                ("target_mcc", "VARCHAR(10)"), ("target_mnc", "VARCHAR(10)"),
+                ("relation_sheet", "VARCHAR(64)"), ("is_external", "INTEGER DEFAULT 0"),
+            ],
+        }
+        for table, cols in _assistant_key_migrations.items():
+            existing = [row[1] for row in conn.exec_driver_sql(
+                f"PRAGMA table_info({table})").fetchall()]
+            if not existing:
+                continue
+            for col, decl in cols:
+                if col not in existing:
+                    conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+        # 迁移：工参侧外部核查字段（上行载频/上下行带宽/SSB频点，源列当前可能为空）
+        sec_cols = [row[1] for row in conn.exec_driver_sql(
+            "PRAGMA table_info(sectors)").fetchall()]
+        if sec_cols:
+            for col, decl in (("ul_frequency", "FLOAT"), ("ul_bandwidth", "VARCHAR(32)"),
+                              ("dl_bandwidth", "VARCHAR(32)"), ("ssb_frequency", "FLOAT")):
+                if col not in sec_cols:
+                    conn.exec_driver_sql(f"ALTER TABLE sectors ADD COLUMN {col} {decl}")
+
+        # 迁移：RANCM 真实导出按 ID 主键入库，小区名降为可选别名（命中工参才回填）。
+        # 旧库 cell_name/source_cell_name/target_cell_name 是 NOT NULL，须放宽为可空，
+        # 否则未命中工参的参数/邻区行插入报 NOT NULL constraint failed。
+        # SQLite 无法直接 ALTER 列约束，用「建新表→拷数据→换名」标准重建法（保留索引）。
+        _nullable_rebuild = {
+            "station_param_rows": ("cell_name", "VARCHAR(255)"),
+            "station_neighbor_rows": ("source_cell_name", "VARCHAR(255)"),
+        }
+        for table, (col, decl) in _nullable_rebuild.items():
+            info = conn.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()
+            if not info:
+                continue
+            col_row = next((r for r in info if r[1] == col), None)
+            if col_row is None or not col_row[3]:  # 已可空则跳过
+                continue
+            _rebuild_table_nullable(conn, table, info, col, decl)
+        # 邻区目标小区名同样放宽（外部目标小区不在工参时为空）
+        info = conn.exec_driver_sql("PRAGMA table_info(station_neighbor_rows)").fetchall()
+        tcol = next((r for r in info if r[1] == "target_cell_name"), None)
+        if tcol is not None and tcol[3]:
+            _rebuild_table_nullable(conn, "station_neighbor_rows", info,
+                                    "target_cell_name", "VARCHAR(255)")
+
+        # 主键查找索引（组内 ID 对齐）
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_param_rows_lte_key "
+            "ON station_param_rows(city, operator, enb_id, cell_id)")
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_param_rows_nr_key "
+            "ON station_param_rows(city, operator, mcc, mnc, gnb_id, cell_id)")
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_neighbor_rows_src_lte "
+            "ON station_neighbor_rows(city, operator, source_enb_id, source_cell_id)")
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_neighbor_rows_src_nr "
+            "ON station_neighbor_rows(city, operator, source_mcc, source_mnc, "
+            "source_gnb_id, source_cell_id)")
 
         # 迁移：user_settings 表添加 created_at 列（如从旧表结构升级）
         us_cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(user_settings)").fetchall() if row[0] >= 0]

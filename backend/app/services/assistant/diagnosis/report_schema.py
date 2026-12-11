@@ -113,13 +113,36 @@ def _kpi(collected: Dict[str, Any]) -> Dict[str, Any]:
 
 def _neighbors(collected: Dict[str, Any]) -> Dict[str, Any]:
     src = collected.get("neighbors") or {}
+    # 真实网管邻区（source=nms）：源→目标邻区对，含关系类型与外部标记
+    if src.get("source") == "nms":
+        if not src.get("available"):
+            return {"found": False, "message": src.get("message") or _NO_DATA, "rows": []}
+        rows = [{"cell_name": n.get("target_cell_name"),
+                 "target_key": _neighbor_key(n),
+                 "relation_type": n.get("relation_type"),
+                 "is_external": n.get("is_external")}
+                for n in (src.get("neighbors") or [])[:20]]
+        return {"found": bool(rows), "source": "nms",
+                "count": src.get("count"), "reverse_count": src.get("reverse_count"),
+                "external_count": src.get("external_count"),
+                "rows": rows,
+                "note": src.get("note") or "网管邻区关系（源→目标）",
+                "message": None if rows else src.get("note")}
+    # 地理最近邻回退（未导入邻区数据）
     if not src.get("found"):
         return {"found": False, "message": src.get("message") or _NO_DATA, "rows": []}
     rows = [{"cell_name": n.get("cell_name"), "distance_km": n.get("distance_km"),
              "network_type": n.get("network_type"), "pci": n.get("pci")}
             for n in (src.get("sites") or [])[:20]]
-    return {"found": True, "radius_km": src.get("radius_km"),
+    return {"found": True, "source": "geo", "radius_km": src.get("radius_km"),
             "rows": rows, "note": "地理最近邻（同站/距离），非网管邻区关系；邻区关系数据集尚未导入"}
+
+
+def _neighbor_key(n: Dict[str, Any]) -> str:
+    """邻区目标主键展示：NR=mcc-mnc_gnb_cell，LTE=enb_cell。"""
+    if n.get("target_gnb_id"):
+        return f"{n.get('target_mcc') or ''}-{n.get('target_mnc') or ''}_{n['target_gnb_id']}_{n.get('target_cell_id') or ''}"
+    return f"{n.get('target_enb_id') or ''}_{n.get('target_cell_id') or ''}"
 
 
 # 规划核查类别 → 中文短名（与 PCI 核查领域 CHECK_TYPE_NAMES 对齐，取报告所需子集）

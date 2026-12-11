@@ -5881,6 +5881,10 @@ class DataService:
                             "pci": sec.get("pci"),
                             "tac": sec.get("tac"),
                             "frequency": sec.get("frequency") or sec.get("earfcn") or sec.get("ssb_frequency"),
+                            "ul_frequency": sec.get("ul_frequency"),
+                            "ul_bandwidth": sec.get("ul_bandwidth"),
+                            "dl_bandwidth": sec.get("dl_bandwidth"),
+                            "ssb_frequency": sec.get("ssb_frequency"),
                             "cell_cover_type": sec.get("cell_cover_type", 1),
                             "is_shared": sec.get("is_shared"),
                             "first_group": sec.get("first_group"),
@@ -6284,6 +6288,9 @@ class DataService:
                 "height": ["天线挂高", "挂高"],
                 "pci": ["物理小区识别码", "PCI"],
                 "earfcn": ["下行链路的中心载频", "EARFCN"],
+                "ul_earfcn": ["上行链路的中心载频", "UL EARFCN"],
+                "ul_bandwidth": ["小区上行系统频域带宽", "上行系统带宽"],
+                "dl_bandwidth": ["小区下行系统频域带宽", "下行系统带宽"],
                 "tac": ["跟踪区码", "TAC"],
                 "cell_cover_type": ["小区覆盖类型"],
                 "is_shared": ["是否共享"],
@@ -6303,6 +6310,8 @@ class DataService:
                 "height": ["天线挂高", "挂高"],
                 "pci": ["物理小区识别码", "PCI"],
                 "ssb_frequency": ["填写SSB频点", "SSB频点", "SSB Frequency"],
+                "ul_bandwidth": ["小区上行系统频域带宽", "上行系统带宽"],
+                "dl_bandwidth": ["小区下行系统频域带宽", "下行系统带宽"],
                 "tac": ["跟踪区码", "TAC"],
                 "cell_cover_type": ["小区覆盖类型"],
                 "is_shared": ["是否共享"],
@@ -6460,6 +6469,17 @@ class DataService:
             df['_ssb_frequency'] = pd.to_numeric(
                 _clean_num_str(df[mapped_columns["ssb_frequency"]]), errors='coerce'
             )
+
+        # 外部核查用字段：上行载频（数值）、上下行带宽（原文保留，可能是枚举 10(50RB)[3]）
+        if "ul_earfcn" in mapped_columns:
+            df['_ul_earfcn'] = pd.to_numeric(
+                _clean_num_str(df[mapped_columns["ul_earfcn"]]), errors='coerce'
+            )
+        for _bw_key in ("ul_bandwidth", "dl_bandwidth"):
+            if _bw_key in mapped_columns:
+                df[f'_{_bw_key}'] = df[mapped_columns[_bw_key]].astype(str).str.strip().str.replace(
+                    r'[\s\xa0\u3000\u200b-\u200f\ufeff]', '', regex=True)
+                df.loc[df[f'_{_bw_key}'].isin(['', 'nan', 'None', 'NaN']), f'_{_bw_key}'] = None
 
         _t_vecconv = _time.perf_counter()
 
@@ -6708,6 +6728,9 @@ class DataService:
             record_cols.extend(['_mcc', '_mnc', '_frequency'])
         if '_me_id' in df.columns:
             record_cols.append('_me_id')
+        for _extra_col in ('_ul_earfcn', '_ul_bandwidth', '_dl_bandwidth'):
+            if _extra_col in df.columns:
+                record_cols.append(_extra_col)
 
         # 单次to_dict（完全消除iterrows)
         flat_records = df[record_cols].to_dict('records')
@@ -6815,6 +6838,23 @@ class DataService:
                         sector["frequency"] = sv
                 else:
                     sector["frequency"] = None
+
+                # 外部核查用字段：上行载频/上下行带宽/NR SSB频点（源列缺失或空值→None）
+                ul_f = rec.get('_ul_earfcn')
+                if ul_f is not None and pd.notna(ul_f):
+                    sector["ul_frequency"] = float(ul_f)
+                for _bw_key, _out_key in (('_ul_bandwidth', 'ul_bandwidth'),
+                                          ('_dl_bandwidth', 'dl_bandwidth')):
+                    _bw_v = rec.get(_bw_key)
+                    if _bw_v is not None and pd.notna(_bw_v) and str(_bw_v).strip():
+                        sector[_out_key] = str(_bw_v).strip()
+                if network_type == "NR":
+                    _ssb_v = rec.get('_frequency')
+                    if _ssb_v is not None and pd.notna(_ssb_v):
+                        try:
+                            sector["ssb_frequency"] = float(_ssb_v)
+                        except (TypeError, ValueError):
+                            pass
 
                 # 小区覆盖类型
                 cct = rec.get('_cct', 1)

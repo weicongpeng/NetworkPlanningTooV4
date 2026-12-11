@@ -12,17 +12,19 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import settings
-from app.models.database import StationAlarmRow, StationMetricRow, StationParamRow
+from app.models.database import (StationAlarmRow, StationExternalRow, StationMetricRow,
+                                 StationNeighborRow, StationParamRow)
 
 logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
 _ENGINES: Dict[str, Any] = {}
-_MODELS = (StationMetricRow, StationParamRow, StationAlarmRow)
+_MODELS = (StationMetricRow, StationParamRow, StationAlarmRow,
+           StationNeighborRow, StationExternalRow)
 
 # 独立库只建查询必需的索引，避免删除时维护过多索引
 _INDEXES = {
@@ -40,6 +42,19 @@ _INDEXES = {
         "CREATE INDEX IF NOT EXISTS ix_alarm_workbook ON station_alarm_rows(workbook_id)",
         "CREATE INDEX IF NOT EXISTS ix_alarm_cell ON station_alarm_rows(cell_name)",
         "CREATE INDEX IF NOT EXISTS ix_alarm_time ON station_alarm_rows(occur_time)",
+    ),
+    "station_neighbor_rows": (
+        "CREATE INDEX IF NOT EXISTS ix_neighbor_workbook ON station_neighbor_rows(workbook_id)",
+        "CREATE INDEX IF NOT EXISTS ix_neighbor_src_lte "
+        "ON station_neighbor_rows(source_enb_id, source_cell_id)",
+        "CREATE INDEX IF NOT EXISTS ix_neighbor_src_nr "
+        "ON station_neighbor_rows(source_mcc, source_mnc, source_gnb_id, source_cell_id)",
+    ),
+    "station_external_rows": (
+        "CREATE INDEX IF NOT EXISTS ix_external_workbook ON station_external_rows(workbook_id)",
+        "CREATE INDEX IF NOT EXISTS ix_external_lte ON station_external_rows(enb_id, cell_id)",
+        "CREATE INDEX IF NOT EXISTS ix_external_nr "
+        "ON station_external_rows(mcc, mnc, gnb_id, cell_id)",
     ),
 }
 
@@ -73,6 +88,16 @@ def _engine(workbook_id: str):
                 connect_args={"check_same_thread": False, "timeout": 30},
                 pool_pre_ping=True,
             )
+
+            # 独立库默认 journal=delete + synchronous=FULL：每批 commit 都 fsync，
+            # 百万行双写时是主要耗时之一。与主库同口径开 WAL + NORMAL。
+            @event.listens_for(eng, "connect")
+            def _set_pragma(dbapi_conn, _record):
+                cur = dbapi_conn.cursor()
+                cur.execute("PRAGMA journal_mode=WAL")
+                cur.execute("PRAGMA synchronous=NORMAL")
+                cur.close()
+
             _ENGINES[workbook_id] = eng
         return eng
 

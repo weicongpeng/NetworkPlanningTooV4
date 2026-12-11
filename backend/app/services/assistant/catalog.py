@@ -6,7 +6,8 @@
 catalog 里同时给出 QueryPlan 的字段白名单，模型据此生成计划，编译器再按同一份白名单校验。
 """
 import json
-from typing import Any, Dict, List, Optional, Set
+import threading
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy import func
 
@@ -14,7 +15,7 @@ from app.core.database import SessionLocal
 from app.models.database import (
     Sector, Site, StationMetricRow, StationParamRow, Workbook,
 )
-from app.services.data_group import group_sql_filter
+from app.services.data_group import group_sql_filter, user_group
 
 from .alarm_query import alarm_coverage
 from .ingest_service import METRIC_TYPE, PARAM_TYPE
@@ -23,9 +24,42 @@ from .semantic import field_catalog, metric_registry
 _MAX_METRIC_NAMES = 60
 _MAX_PARAM_KEYS = 40
 
+# catalog 缓存：按 (组, 数据集指纹) 缓存。指纹 = 可见数据集 id+created_at 集合，
+# 入库/删除会改变数据集集合 → 指纹变 → 缓存失效。避免每轮对话对千万行指标表
+# 做 COUNT(DISTINCT)/DISTINCT 全表扫（"构造 SQL 慢"的根因）。
+_CACHE_LOCK = threading.Lock()
+_CATALOG_CACHE: Dict[Tuple, Dict[str, Any]] = {}
+_SCOPE_CACHE: Dict[Tuple, Dict[str, Any]] = {}
+
 
 def _group(model, user):
     return group_sql_filter(model.city, model.operator, user)
+
+
+def _group_key(user) -> Tuple:
+    g = user_group(user) if user is not None else None
+    return g if g else ("__none__",)
+
+
+def _dataset_fingerprint(user) -> Tuple:
+    """可见助手数据集的轻量指纹（只读 workbooks 元数据表，不扫行表）。"""
+    with SessionLocal() as db:
+        q = db.query(Workbook.id, Workbook.created_at, Workbook.file_type).filter(
+            Workbook.file_type.in_((METRIC_TYPE, PARAM_TYPE, "station_alarms",
+                                    "station_neighbors")),
+            Workbook.deleted_at.is_(None))
+        f = _group(Workbook, user)
+        if f is not None:
+            q = q.filter(f)
+        rows = sorted((r[0], str(r[1]), r[2]) for r in q.all())
+    return tuple(rows)
+
+
+def invalidate_cache() -> None:
+    """入库/删除后主动失效（也可由指纹变化自动失效）。"""
+    with _CACHE_LOCK:
+        _CATALOG_CACHE.clear()
+        _SCOPE_CACHE.clear()
 
 
 def _visible_metric_workbooks(db, user=None):
@@ -53,15 +87,30 @@ def fields_by_metric_id(user=None) -> Dict[str, List[str]]:
 
 
 def available_metric_ids(user=None) -> Set[str]:
-    """数据里可用的 metric_id：行上已盖章的 + 由真实表头解析出的（历史行无 ID 也能用）。"""
+    """数据里可用的 metric_id：入库元数据 metricIds + 真实表头解析 + 行上已盖章 ID。
+
+    优先读元数据（不扫行表）；存量数据集元数据缺 metricIds 时，按 workbook 限定
+    查行表 metric_id（有 idx_metric_rows_group_metric 索引， distinct 走索引快），
+    避免对千万行做无 workbook 限定的全表 DISTINCT。
+    """
+    ids: Set[str] = set(fields_by_metric_id(user))
     with SessionLocal() as db:
-        q = db.query(StationMetricRow.metric_id).filter(
-            StationMetricRow.metric_id.isnot(None)).distinct()
-        f = _group(StationMetricRow, user)
-        if f is not None:
-            q = q.filter(f)
-        ids = {row[0] for row in q.all() if row[0]}
-    return ids | set(fields_by_metric_id(user))
+        for wb in _visible_metric_workbooks(db, user):
+            try:
+                meta = json.loads(wb.metadata_json or "{}")
+            except Exception:  # noqa: BLE001
+                meta = {}
+            mids = meta.get("metricIds")
+            if mids:
+                ids.update(m for m in mids if m)
+            else:
+                # 存量无元数据：按 workbook 限定取已盖章 ID（索引扫描）
+                for (mid,) in db.query(StationMetricRow.metric_id).filter(
+                        StationMetricRow.workbook_id == wb.id,
+                        StationMetricRow.metric_id.isnot(None)).distinct().all():
+                    if mid:
+                        ids.add(mid)
+    return ids
 
 
 def column_names_for_metric(metric_id: str, user=None) -> List[str]:
@@ -70,36 +119,71 @@ def column_names_for_metric(metric_id: str, user=None) -> List[str]:
 
 
 def _metric_scope(user) -> Dict[str, Any]:
+    """指标数据覆盖范围：优先读入库时写好的 Workbook.metadata_json（避免千万行全表扫）。
+
+    元数据缺失的存量数据集回退到行表聚合（仅此类数据集才扫，且按 workbook 限定）。
+    """
+    total = cells = 0
+    starts: List[str] = []
+    ends: List[str] = []
+    grans: Set[str] = set()
+    names: Set[str] = set()
     with SessionLocal() as db:
-        q = db.query(
-            func.count(StationMetricRow.id),
-            func.min(StationMetricRow.metric_time),
-            func.max(StationMetricRow.metric_time),
-            func.count(func.distinct(StationMetricRow.cell_name)),
-        )
-        f = _group(StationMetricRow, user)
-        if f is not None:
-            q = q.filter(f)
-        total, tmin, tmax, cells = q.one()
-
-        gq = db.query(StationMetricRow.granularity).distinct()
-        if f is not None:
-            gq = gq.filter(f)
-        granularities = sorted({r[0] for r in gq.all() if r[0]})
-
-        # 过滤必须在 limit 之前（SQLAlchemy 不允许对已加 LIMIT 的 Query 再 filter）
-        nq = db.query(StationMetricRow.metric_name)
-        if f is not None:
-            nq = nq.filter(f)
-        names = sorted(r[0] for r in nq.distinct().limit(_MAX_METRIC_NAMES).all() if r[0])
-
+        for wb in _visible_metric_workbooks(db, user):
+            try:
+                meta = json.loads(wb.metadata_json or "{}")
+            except Exception:  # noqa: BLE001
+                meta = {}
+            # rowCount/timeRange/granularity/fields 入库时已写好；缺失才按 workbook 限定补算。
+            # cellCount 存量多为 None：用列画像里小区名列的 distinct（采样值，O(1) 读元数据），
+            # 避免对千万行做 COUNT(DISTINCT cell_name)（冷构建 40s+ 的根因）。
+            if meta.get("rowCount") is not None:
+                total += int(meta.get("rowCount") or 0)
+            elif db.query(StationMetricRow.id).filter(
+                    StationMetricRow.workbook_id == wb.id).first() is not None:
+                # 仅当确有行时才 COUNT（空壳数据集 first() 走索引 O(1)，避免无谓聚合）
+                total += int(db.query(func.count(StationMetricRow.id)).filter(
+                    StationMetricRow.workbook_id == wb.id).scalar() or 0)
+            cc = meta.get("cellCount")
+            if cc is None:
+                # 列画像采样 distinct（小区名列，O(1) 读元数据）。存量无画像时不做
+                # 千万行 COUNT(DISTINCT)（冷构建 40s+ 根因），cell_count 留待回填脚本补全。
+                cc = _cell_count_from_profile(meta)
+            cells += int(cc or 0)
+            tr = meta.get("timeRange") or []
+            if len(tr) == 2 and tr[0]:
+                starts.append(str(tr[0]))
+                ends.append(str(tr[1]))
+            if meta.get("granularity"):
+                grans.add(meta["granularity"])
+            # 存量缺 timeRange/granularity 元数据：不做行表聚合（冷构建慢点），
+            # 由回填脚本补全；目录覆盖范围以已有元数据为准。
+            fields = meta.get("fields")
+            if fields:
+                names.update(fields)
+            # 存量无 fields 元数据：不做千万行 DISTINCT metric_name（无 workbook 前缀索引，
+            # 冷构建 76s+ 根因）。列名清单留待回填脚本补全；口径解析由 fields_by_metric_id 兜底。
     return {
-        "row_count": int(total or 0),
-        "cell_count": int(cells or 0),
-        "time_range": [str(tmin) if tmin else None, str(tmax) if tmax else None],
-        "granularities": granularities,
-        "column_names": names,
+        "row_count": total,
+        "cell_count": cells,
+        "time_range": [min(starts) if starts else None, max(ends) if ends else None],
+        "granularities": sorted(grans),
+        "column_names": sorted(names)[:_MAX_METRIC_NAMES],
     }
+
+
+def _cell_count_from_profile(meta: Dict[str, Any]) -> Optional[int]:
+    """从列画像取小区名列的采样 distinct（O(1) 读元数据，不扫行表）。"""
+    cols = meta.get("columns") or {}
+    for name, spec in cols.items():
+        if not isinstance(spec, dict):
+            continue
+        if spec.get("role") == "dimension" and any(
+                k in name for k in ("小区名", "小区名称", "CELL NAME", "DU物理小区名称")):
+            d = spec.get("distinct")
+            if d is not None:
+                return int(d)
+    return None
 
 
 def _sector_scope(user) -> Dict[str, Any]:
@@ -169,18 +253,33 @@ def _alarm_scope(user) -> Optional[Dict[str, Any]]:
 
 
 def build_catalog(user=None) -> Dict[str, Any]:
+    """数据目录（按组+数据集指纹缓存）。
+
+    每轮对话都会调用本函数构建 system prompt；缓存命中时直接返回，
+    数据集增删（指纹变化）或显式 invalidate_cache 后重建。
+    """
+    key = (_group_key(user), _dataset_fingerprint(user))
+    with _CACHE_LOCK:
+        cached = _CATALOG_CACHE.get(key)
+    if cached is not None:
+        return cached
+
     metrics = _metric_scope(user)
     ids = available_metric_ids(user)
     metrics["resolved_metric_ids"] = sorted(ids)
     metrics["definitions"] = [d for d in metric_registry.describe()
                               if not ids or d["metric_id"] in ids or d["aggregation"] == "ratio"]
-    return {
+    cat = {
         "metrics": metrics,
         "sectors": _sector_scope(user),
         "params": _param_scope(user),
         "alarms": _alarm_scope(user),
         "fields": {ds: field_catalog.fields_of(ds) for ds in field_catalog.DATASETS},
     }
+    with _CACHE_LOCK:
+        _CATALOG_CACHE.clear()  # 只保留最新指纹，避免旧组缓存堆积
+        _CATALOG_CACHE[key] = cat
+    return cat
 
 
 _CATEGORY_LABELS = {

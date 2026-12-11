@@ -187,10 +187,19 @@ def collect(resolved: str, network_type: Optional[str], user=None,
     params = _safe("无线参数", lambda: query_service.get_cell_params(resolved, user=user))
     alarms = _safe("告警", lambda: query_service.query_cell_alarms(
         resolved, user=user, start=start, end=end, limit=_MAX_ALARMS))
-    neighbors = _safe("周边站点", lambda: query_service.find_nearby_sites(
-        resolved, radius_km=1.0, user=user))
-    if isinstance(neighbors, dict) and neighbors.get("chart"):
-        neighbors.pop("chart")  # 位置散点由报告图表统一渲染，采集层不留旧结构
+    # 邻区槽位：优先真实网管邻区关系；未导入邻区数据时回退地理最近邻并显式标注
+    from .. import neighbor_query
+    neighbors = _safe("邻区关系", lambda: neighbor_query.query_cell_neighbors(
+        resolved, user=user))
+    if isinstance(neighbors, dict) and not neighbors.get("available"):
+        neighbors = _safe("周边站点", lambda: query_service.find_nearby_sites(
+            resolved, radius_km=1.0, user=user))
+        if isinstance(neighbors, dict):
+            neighbors["source"] = "geo"
+            if neighbors.get("chart"):
+                neighbors.pop("chart")  # 位置散点由报告图表统一渲染，采集层不留旧结构
+    elif isinstance(neighbors, dict):
+        neighbors["source"] = "nms"
 
     # 头条 KPI（6 类各一个）在前，补齐规则卡条件引用的其余指标，
     # 否则规则引擎取不到条件值会把本可评估的规则误判为"数据不足"

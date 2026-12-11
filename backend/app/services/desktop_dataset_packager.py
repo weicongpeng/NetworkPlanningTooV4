@@ -6,7 +6,7 @@
 - map 类型：`data/<data_id>/` 下的全部图层文件（TAB 全套 + layers.json）
 - geo_data 类型（地理化数据）：`data/<data_id>/` 下的全部内容（真身是 default.json，
   源 Excel 只是解析输入）+ 源文件副本（供接收端反向 push 时再次打包）
-- station_params/station_metrics/station_alarms（网优助手）：uploads/<data_id>.<suffix>
+- station_params/station_metrics/station_alarms/station_neighbors（网优助手）：uploads/<data_id>.<suffix>
   源文件；接收端按原 data_id 重建 Workbook + station_*_rows，不能走工参解析管线
 
 解包落盘的硬性要求（踩过/会踩的坑）：
@@ -61,7 +61,7 @@ def _is_station_entry(entry: Dict[str, Any]) -> bool:
 
 def _station_source_file(data_id: str) -> Path:
     """助手数据集源文件固定落在 uploads/<id>.<suffix>（含 csv/txt）。"""
-    for ext in (".xlsx", ".xls", ".csv", ".txt", ".zip"):
+    for ext in (".xlsx", ".xls", ".xlsm", ".csv", ".txt", ".zip"):
         candidate = settings.UPLOAD_DIR / f"{data_id}{ext}"
         if candidate.is_file():
             return candidate
@@ -128,7 +128,7 @@ def _locate_source_file(data_id: str, entry: Dict[str, Any]) -> Path:
             return candidate
     if data_dir.is_dir():
         for item in sorted(data_dir.iterdir()):
-            if item.is_file() and item.suffix.lower() in (".xlsx", ".xls", ".zip"):
+            if item.is_file() and item.suffix.lower() in (".xlsx", ".xls", ".xlsm", ".zip"):
                 return item
     raise DatasetPackageError(f"数据集源文件缺失：{data_id}")
 
@@ -307,7 +307,7 @@ def install_package(
             backup = _backup_dataset(data_id)
             data_service.delete_data(data_id, force=True)
         shutil.rmtree(settings.DATA_DIR / data_id, ignore_errors=True)
-        for ext in (".xlsx", ".xls", ".zip", ".csv", ".txt"):
+        for ext in (".xlsx", ".xls", ".xlsm", ".zip", ".csv", ".txt"):
             (settings.UPLOAD_DIR / f"{data_id}{ext}").unlink(missing_ok=True)
 
         # 就位：紧跟删除，把「列表有条目但文件不在」的窗口压到最小
@@ -446,7 +446,7 @@ def _backup_dataset(data_id: str) -> Dict[str, Any]:
         except OSError as exc:
             logger.warning(f"[数据集解包] 数据目录备份失败（继续安装）{data_id}: {exc}")
     uploads = []
-    for ext in (".xlsx", ".xls", ".zip", ".csv", ".txt"):
+    for ext in (".xlsx", ".xls", ".xlsm", ".zip", ".csv", ".txt"):
         src = settings.UPLOAD_DIR / f"{data_id}{ext}"
         if src.is_file():
             bak = settings.UPLOAD_DIR / f".{data_id}.bak{ext}"

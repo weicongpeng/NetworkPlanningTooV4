@@ -38,7 +38,7 @@ router = APIRouter()
 
 # 下载端点认可的文件后缀。网优助手导入的 csv/txt 数据集此前只落 uploads/<id>.csv，
 # 不在候选里会导致「已导入数据」能看见却永远下载不下来（404）。
-_DOWNLOAD_SUFFIXES = ('.xlsx', '.xls', '.zip', '.csv', '.txt')
+_DOWNLOAD_SUFFIXES = ('.xlsx', '.xls', '.xlsm', '.zip', '.csv', '.txt')
 
 
 def _downloadable_file(path: Path) -> bool:
@@ -892,7 +892,7 @@ async def list_data(
     page: int = 1, page_size: int = 50,
     current_user=Depends(get_current_user),
 ) -> Dict[str, Any]:
-    """获取数据列表（支持分页，按（地市+运营商）组隔离；含网优助手基站参数/指标/告警）"""
+    """获取数据列表（支持分页，按（地市+运营商）组隔离；含网优助手基站参数/指标/告警/邻区）"""
     try:
         from app.services.assistant import ingest_service as _ingest
         # 助手数据集已登记进统一索引（桌面同步需要），列表里只补索引尚未覆盖的存量条目

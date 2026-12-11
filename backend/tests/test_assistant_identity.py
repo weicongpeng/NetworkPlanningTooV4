@@ -1,0 +1,103 @@
+"""统一身份层单测：LDN 提取 / PLMN 前导零 / 参数与邻区主键分支（实测样例值）。"""
+from app.services.assistant.identity import cell_key, neighbor_key_resolver, param_key_resolver
+
+
+def test_norm_id():
+    assert cell_key.norm_id(123.0) == "123"
+    assert cell_key.norm_id(" 123 ") == "123"
+    assert cell_key.norm_id("936413") == "936413"
+    assert cell_key.norm_id(None) == ""
+    assert cell_key.norm_id("nan") == ""
+    assert cell_key.norm_id("460-11_936233") == "460-11_936233"  # 非数字原样
+
+
+def test_parse_plmn_keeps_leading_zero():
+    assert cell_key.parse_plmn("460-11") == ("460", "11")
+    assert cell_key.parse_plmn("460-01") == ("460", "01")
+    assert cell_key.parse_plmn("46001") == ("460", "01")
+    assert cell_key.parse_plmn("46011") == ("460", "11")
+    assert cell_key.parse_plmn("") == ("", "")
+    assert cell_key.plmn_str("460", "01") == "460-01"
+
+
+def test_parse_ldn_lte():
+    p = cell_key.parse_ldn("ENBCUCPFunction=460-11_936413,CULTE=1,CUEUtranCellFDDLTE=48")
+    assert p["enb_id"] == "936413"
+    assert p["plmn"] == "460-11"
+    assert p["mcc"] == "460" and p["mnc"] == "11"
+    assert p["cell_mo_id"] == "48"
+    assert p["gnb_id"] == ""
+
+
+def test_parse_ldn_nr():
+    p = cell_key.parse_ldn("GNBCUCPFunction=460-11_7905611,NRCellCU=3")
+    assert p["gnb_id"] == "7905611"
+    assert p["cell_mo_id"] == "3"
+    assert p["mcc"] == "460" and p["mnc"] == "11"
+
+
+def test_param_key_lte_itbbu():
+    row = {"网元类型": "ITBBU", "网元ID": "7906462",
+           "LDN": "ENBCUCPFunction=460-11_936413,CULTE=1,CUEUtranCellFDDLTE=48",
+           "小区标识": "48"}
+    out = param_key_resolver.resolve_param_key(row, "LTE")
+    assert out["valid"]
+    assert out["lte_key"] == ("936413", "48")  # LDN 提取基站ID，非网元ID
+    assert out["enb_id"] == "936413"
+
+
+def test_param_key_lte_sdr():
+    row = {"网元类型": "SDR", "网元ID": "541028", "小区标识": "16"}
+    out = param_key_resolver.resolve_param_key(row, "LTE")
+    assert out["lte_key"] == ("541028", "16")
+
+
+def test_param_key_nr():
+    row = {"网元类型": "ITBBU", "网元ID": "7905611",
+           "LDN": "GNBCUCPFunction=460-11_7905611,NRCellCU=3",
+           "PLMN标识列表": "460-11"}
+    out = param_key_resolver.resolve_param_key(row, "NR")
+    assert out["valid"]
+    assert out["nr_key"] == ("460", "11", "7905611", "3")
+
+
+def test_neighbor_nr_nr():
+    row = {"源公共陆地移动网络标识号": "460-11", "源基站标识": "7906424", "源小区标识": "1600",
+           "目标公共陆地移动网络标识号": "460-11", "目标基站标识": "7905594", "目标小区标识": "4"}
+    out = neighbor_key_resolver.resolve_neighbor_keys("NRCellRelation", row)
+    assert out["relation_type"] == "NR-NR"
+    assert out["source"]["nr_key"] == ("460", "11", "7906424", "1600")
+    assert out["target"]["nr_key"] == ("460", "11", "7905594", "4")
+
+
+def test_neighbor_nr_lte():
+    row = {"源公共陆地移动网络标识号": "460-11", "源基站标识": "7906424", "源小区标识": "1600",
+           "目标公共陆地移动网络标识号": "460-01", "目标eNodeB标识": "297133", "目标小区标识": "131"}
+    out = neighbor_key_resolver.resolve_neighbor_keys("EutranCellRelation", row)
+    assert out["relation_type"] == "NR-LTE"
+    assert out["source"]["nr_key"] == ("460", "11", "7906424", "1600")
+    assert out["target"]["lte_key"] == ("297133", "131")
+    assert out["target"]["mnc"] == "01"
+
+
+def test_neighbor_lte_itbbu():
+    row = {"源ENBCUCPFunction标识": "542329", "源小区标识": "1",
+           "目标ENBCUCPFunction标识": "53194", "目标小区标识": "142",
+           "邻接小区所在的移动国家码": "460", "邻接小区所在的移动网络码": "01"}
+    out = neighbor_key_resolver.resolve_neighbor_keys("EUtranRelationFDDLTE", row)
+    assert out["source"]["lte_key"] == ("542329", "1")
+    assert out["target"]["lte_key"] == ("53194", "142")
+    assert out["target"]["mnc"] == "01"
+
+
+def test_neighbor_lte_sdr():
+    row = {"源小区所在的eNodeB标识": "541028", "小区标识": "16",
+           "邻接小区所在的eNodeB标识": "541341", "邻接小区标识": "16",
+           "邻接小区所在的移动国家码": "460", "邻接小区所在的移动网络码": "11"}
+    out = neighbor_key_resolver.resolve_neighbor_keys("EUtranRelation", row)
+    assert out["source"]["lte_key"] == ("541028", "16")
+    assert out["target"]["lte_key"] == ("541341", "16")
+
+
+def test_unknown_sheet_returns_none():
+    assert neighbor_key_resolver.resolve_neighbor_keys("HideEnum", {}) is None

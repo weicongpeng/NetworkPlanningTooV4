@@ -65,16 +65,21 @@ def get_catalog(user=None) -> Dict[str, Any]:
 # ---------------------------------------------------------------- 小区检索
 
 def _cell_candidates(db, keyword: str, user=None, limit: int = 10) -> List[str]:
-    """候选小区名：先查全量工参扇区；精确命中即返回，不再扫指标大表（LIKE '%kw%' 无法走索引）。"""
+    """候选小区名：先查全量工参扇区（有 idx_sectors_name 索引）。
+
+    工参已覆盖全部小区，精确/前缀命中即返回，不再对千万行指标/参数大表做
+    LIKE '%kw%' 全表扫（无法走索引，是检索慢的根因）。仅当工参完全无命中时，
+    才回退扫参数/指标表（此时结果集小，且按组+limit 限定）。
+    """
     names: List[str] = []
     sector_filter = group_sql_filter(Sector.city, Sector.operator, user)
     sector_q = db.query(Sector.name).filter(Sector.name.like(f"%{keyword}%"))
     if sector_filter is not None:
         sector_q = sector_q.filter(sector_filter)
     sector_names = sorted({n for (n,) in sector_q.distinct().limit(limit).all() if n})
-    if any(n.lower() == keyword.strip().lower() for n in sector_names):
+    if sector_names:
+        # 工参有命中（含精确/前缀/包含）：直接返回，不扫大表
         return sector_names
-    names.extend(n for n in sector_names if n not in names)
     for model in (StationParamRow, StationMetricRow):
         col = model.cell_name
         q = db.query(col).filter(col.like(f"%{keyword}%"))

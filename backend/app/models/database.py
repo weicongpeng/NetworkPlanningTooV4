@@ -214,6 +214,13 @@ class Sector(Base):
     pci = Column(Integer, nullable=True)
     tac = Column(Integer, nullable=True)
     frequency = Column(Float, nullable=True)
+    # 外部数据一致性核查用（工参侧）：上行载频/上下行系统带宽/SSB频点。
+    # frequency 对 LTE 是下行 EARFCN、对 NR 是 SSB 频点；ssb_frequency 显式存 NR SSB，
+    # 避免核查引擎按制式猜测。源列当前可能为空，用户补值后重新导入生效。
+    ul_frequency = Column(Float, nullable=True)
+    ul_bandwidth = Column(String(32), nullable=True)
+    dl_bandwidth = Column(String(32), nullable=True)
+    ssb_frequency = Column(Float, nullable=True)
     cell_cover_type = Column(Integer, nullable=True, default=1)
     is_shared = Column(String(10), nullable=True)
     first_group = Column(String(100), nullable=True)
@@ -623,15 +630,24 @@ class StationParamRow(Base):
     # 数据所属组（地市+运营商）归属快照；NULL=存量数据，仅管理员可见
     city = Column(String(100), nullable=True)
     operator = Column(String(50), nullable=True)
-    cell_name = Column(String(255), nullable=False, index=True)
+    cell_name = Column(String(255), nullable=True, index=True)
     site_id = Column(String(100), nullable=True)
     cell_id = Column(String(100), nullable=True)
     network_type = Column(String(10), nullable=True)
+    # 统一主键（RANCM 真实导出）：LTE=(enb_id,cell_id)，NR=(mcc,mnc,gnb_id,cell_id)
+    enb_id = Column(String(100), nullable=True)
+    gnb_id = Column(String(100), nullable=True)
+    mcc = Column(String(10), nullable=True)
+    mnc = Column(String(10), nullable=True)
+    ne_type = Column(String(20), nullable=True)  # SDR / ITBBU
+    ldn = Column(Text, nullable=True)
     params_json = Column(Text, nullable=False, default="{}")
     created_at = Column(String(30), nullable=False)
 
     __table_args__ = (
         Index("idx_param_rows_user_cell", "user_id", "cell_name"),
+        Index("idx_param_rows_lte_key", "city", "operator", "enb_id", "cell_id"),
+        Index("idx_param_rows_nr_key", "city", "operator", "mcc", "mnc", "gnb_id", "cell_id"),
     )
 
 
@@ -662,6 +678,11 @@ class StationMetricRow(Base):
     # 制式快照（LTE/NR）：入库时按小区名从全量工参回填，基线查询可直接过滤，
     # 不必对千万行长表做 sectors 窗口函数关联（诊断基线 >30s 超时的根因修复）
     network_type = Column(String(10), nullable=True)
+    # 统一主键（RANCM 指标）：LTE 取 eNodeBId 列，NR 取 网元ID(gNodeB)+DU物理小区ID
+    enb_id = Column(String(100), nullable=True)
+    gnb_id = Column(String(100), nullable=True)
+    mcc = Column(String(10), nullable=True)
+    mnc = Column(String(10), nullable=True)
     created_at = Column(String(30), nullable=False)
 
     __table_args__ = (
@@ -717,6 +738,98 @@ class StationAlarmRow(Base):
     __table_args__ = (
         Index("idx_alarm_rows_cell", "city", "operator", "cell_name", "occur_time"),
         Index("idx_alarm_rows_ne", "city", "operator", "ne_id", "occur_time"),
+    )
+
+
+class StationNeighborRow(Base):
+    """网优助手-邻区关系（一行一条源→目标邻区对）
+
+    表头口径与邻区规划结果导出一致（task_manager.export_result / NEIGHBOR 分支），
+    频点和 PCI 存原文字符串，避免 Excel 数值读成 '880.0' 后丢失身份口径。
+    """
+    __tablename__ = "station_neighbor_rows"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    workbook_id = Column(String(36), ForeignKey("workbooks.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    # 数据所属组（地市+运营商）归属快照；NULL=存量数据，仅管理员可见
+    city = Column(String(100), nullable=True)
+    operator = Column(String(50), nullable=True)
+    relation_type = Column(String(32), nullable=True)
+    source_site_id = Column(String(100), nullable=True)
+    source_cell_id = Column(String(100), nullable=True)
+    source_cell_name = Column(String(255), nullable=True, index=True)
+    source_frequency = Column(String(64), nullable=True)
+    source_pci = Column(String(64), nullable=True)
+    target_site_id = Column(String(100), nullable=True)
+    target_cell_id = Column(String(100), nullable=True)
+    target_cell_name = Column(String(255), nullable=True, index=True)
+    target_frequency = Column(String(64), nullable=True)
+    target_pci = Column(String(64), nullable=True)
+    distance_km = Column(Float, nullable=True)
+    bearing = Column(Float, nullable=True)
+    # 统一主键（RANCM 真实导出，按 sheet 分派）：LTE=(enb_id,cell_id)，NR=(mcc,mnc,gnb_id,cell_id)
+    source_enb_id = Column(String(100), nullable=True)
+    source_gnb_id = Column(String(100), nullable=True)
+    source_mcc = Column(String(10), nullable=True)
+    source_mnc = Column(String(10), nullable=True)
+    target_enb_id = Column(String(100), nullable=True)
+    target_gnb_id = Column(String(100), nullable=True)
+    target_mcc = Column(String(10), nullable=True)
+    target_mnc = Column(String(10), nullable=True)
+    relation_sheet = Column(String(64), nullable=True)  # 来源 sheet 名
+    is_external = Column(Integer, nullable=True, default=0)  # 目标小区不在本地工参=1
+    # 未映射的原文列（网管导出多出的列按原文保真，不丢数据）
+    extra_json = Column(Text, nullable=True)
+    created_at = Column(String(30), nullable=False)
+
+    __table_args__ = (
+        Index("idx_neighbor_rows_source", "city", "operator", "source_cell_name"),
+        Index("idx_neighbor_rows_target", "city", "operator", "target_cell_name"),
+        Index("idx_neighbor_rows_src_lte", "city", "operator", "source_enb_id", "source_cell_id"),
+        Index("idx_neighbor_rows_src_nr", "city", "operator", "source_mcc", "source_mnc",
+              "source_gnb_id", "source_cell_id"),
+    )
+
+
+class StationExternalRow(Base):
+    """网优助手-外部小区（RANCM External* sheet，供外部数据一致性核查）
+
+    一行一个外部小区配置快照。主键：LTE=(enb_id,cell_id)，NR=(mcc,mnc,gnb_id,cell_id)。
+    比对字段存原文（频点/带宽/PCI/TAC/PLMN/SSB），核查时归一化后与工参比对。
+    本期只入库存储，核查引擎下一期实现。
+    """
+    __tablename__ = "station_external_rows"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    workbook_id = Column(String(36), ForeignKey("workbooks.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    city = Column(String(100), nullable=True)
+    operator = Column(String(50), nullable=True)
+    relation_sheet = Column(String(64), nullable=True)  # ExternalEUtranCellFDDLTE 等
+    network_type = Column(String(10), nullable=True)  # 外部小区制式 LTE/NR
+    # 主键
+    enb_id = Column(String(100), nullable=True)
+    gnb_id = Column(String(100), nullable=True)
+    cell_id = Column(String(100), nullable=True)
+    mcc = Column(String(10), nullable=True)
+    mnc = Column(String(10), nullable=True)
+    plmn = Column(String(20), nullable=True)  # 原文 PLMN（460-01）
+    cell_name = Column(String(255), nullable=True)  # 用户标识/小区名（如有）
+    # 比对字段原文
+    ul_freq = Column(String(64), nullable=True)
+    dl_freq = Column(String(64), nullable=True)
+    ul_bw = Column(String(64), nullable=True)
+    dl_bw = Column(String(64), nullable=True)
+    pci = Column(String(64), nullable=True)
+    tac = Column(String(64), nullable=True)
+    ssb_freq = Column(String(64), nullable=True)
+    extra_json = Column(Text, nullable=True)
+    created_at = Column(String(30), nullable=False)
+
+    __table_args__ = (
+        Index("idx_external_rows_lte", "city", "operator", "enb_id", "cell_id"),
+        Index("idx_external_rows_nr", "city", "operator", "mcc", "mnc", "gnb_id", "cell_id"),
     )
 
 

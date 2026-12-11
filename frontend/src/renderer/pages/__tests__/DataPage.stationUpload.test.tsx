@@ -40,6 +40,7 @@ vi.mock('react-i18next', () => ({
     t: (key: string, options?: unknown) => {
       const text: Record<string, string> = {
         'data.stationParams': '基站参数（网优助手）',
+        'data.stationNeighbors': '邻区关系（网优助手）',
         'data.stationMetrics': '基站指标（网优助手）',
         'data.stationUploadStart': '开始{{label}}上传：{{name}}',
         'data.stationImported': '{{label}}导入成功：{{name}}',
@@ -94,12 +95,19 @@ describe('DataPage 基站参数/指标/历史告警多选导入', () => {
     delete (window as any).__nptLogByUser
   })
 
-  it('三个入口均支持多选，选中多个文件时逐个上传并刷新数据', async () => {
+  it('四个入口均支持多选，选中多个文件时逐个上传并刷新数据', async () => {
     const { container } = render(<DataPage />)
     const inputs = Array.from(container.querySelectorAll('input[type="file"]')) as HTMLInputElement[]
-    expect(inputs.length).toBeGreaterThanOrEqual(7)
-    const stationInputs = inputs.slice(4, 7)
-    expect(stationInputs.map(input => input.multiple)).toEqual([true, true, true])
+    expect(inputs.length).toBeGreaterThanOrEqual(8)
+    const stationInputs = inputs.slice(4, 8)
+    expect(stationInputs.map(input => input.multiple)).toEqual([true, true, true, true])
+    const paramsInput = stationInputs.find(input =>
+      input.closest('label')?.textContent?.includes('data.stationParams'))
+    expect(paramsInput?.accept).toContain('.zip')
+    expect(paramsInput?.accept).toContain('.xlsm')
+    const neighborsInput = stationInputs.find(input =>
+      input.closest('label')?.textContent?.includes('data.stationNeighbors'))
+    expect(neighborsInput?.accept).toContain('.xlsm')
 
     h.fetchList.mockClear()
     const files = [new File(['a'], 'a.xlsx'), new File(['b'], 'b.xlsx')]
@@ -117,7 +125,8 @@ describe('DataPage 基站参数/指标/历史告警多选导入', () => {
   it('历史告警入口多选时，每个文件都按 station_alarms 上传', async () => {
     const { container } = render(<DataPage />)
     const inputs = Array.from(container.querySelectorAll('input[type="file"]')) as HTMLInputElement[]
-    const alarmInput = inputs.slice(4, 7).find(input => input.accept.startsWith('.zip'))
+    const alarmInput = inputs.slice(4, 8).find(input =>
+      input.closest('label')?.textContent?.includes('data.stationAlarms'))
     expect(alarmInput).toBeDefined()
 
     const files = [new File(['a'], 'a.zip'), new File(['b'], 'b.zip')]
@@ -127,6 +136,25 @@ describe('DataPage 基站参数/指标/历史告警多选导入', () => {
     expect(h.uploadDataset.mock.calls.map(([file, type]) => [file.name, type])).toEqual([
       ['a.zip', 'station_alarms'],
       ['b.zip', 'station_alarms'],
+    ])
+  })
+
+  it('邻区关系入口支持 zip 多选，每个文件按 station_neighbors 上传', async () => {
+    const { container } = render(<DataPage />)
+    const inputs = Array.from(container.querySelectorAll('input[type="file"]')) as HTMLInputElement[]
+    const neighborInput = inputs.slice(4, 8).find(input =>
+      input.closest('label')?.textContent?.includes('data.stationNeighbors'))
+    expect(neighborInput).toBeDefined()
+    expect(neighborInput!.multiple).toBe(true)
+    expect(neighborInput!.accept).toContain('.zip')
+
+    const files = [new File(['a'], 'a.zip'), new File(['b'], 'b.zip')]
+    fireEvent.change(neighborInput!, { target: { files } })
+
+    await waitFor(() => expect(h.uploadDataset).toHaveBeenCalledTimes(2))
+    expect(h.uploadDataset.mock.calls.map(([file, type]) => [file.name, type])).toEqual([
+      ['a.zip', 'station_neighbors'],
+      ['b.zip', 'station_neighbors'],
     ])
   })
 

@@ -71,7 +71,7 @@ async def start_dataset_upload(
     filename: str = Form(...),
     total_chunks: int = Form(...),
     total_size: int = Form(...),
-    data_type: str = Form(...),  # station_params / station_metrics / station_alarms
+    data_type: str = Form(...),  # station_params / station_metrics / station_alarms / station_neighbors
     current_user=Depends(require_assistant),
 ):
     """初始化助手数据集分块上传会话（大文件规避代理 524 超时，支持进度/重试/取消）。"""
@@ -80,8 +80,8 @@ async def start_dataset_upload(
             status_code=400,
             detail="data_type 必须是 " + " / ".join(ingest_service.DATASET_TYPES))
     suffix = Path(filename).suffix.lower()
-    if suffix not in (".xlsx", ".xls", ".csv", ".txt", ".zip"):
-        raise HTTPException(status_code=400, detail="仅支持 .xlsx/.xls/.csv/.txt/.zip 文件")
+    if suffix not in (".xlsx", ".xls", ".xlsm", ".csv", ".txt", ".zip"):
+        raise HTTPException(status_code=400, detail="仅支持 .xlsx/.xls/.xlsm/.csv/.txt/.zip 文件")
 
     session = chunk_upload_service.create_session(
         filename=filename,
@@ -187,6 +187,19 @@ async def delete_dataset(dataset_id: str, current_user=Depends(require_assistant
     if not ok:
         raise HTTPException(status_code=404, detail="数据集不存在或类型不匹配")
     return {"success": True}
+
+
+@router.post("/external-check")
+async def external_check(payload: Dict[str, Any] = None,
+                         current_user=Depends(require_assistant)) -> Dict[str, Any]:
+    """外部数据一致性核查：外部小区表 vs 本地全量工参（单向，组隔离）。
+
+    可选 workbook_id 限定单个邻区数据集；缺省核查本组全部外部小区数据。
+    """
+    from app.services.assistant.external_check import checker
+    workbook_id = (payload or {}).get("workbook_id")
+    result = await run_in_threadpool(checker.run_check, current_user, workbook_id)
+    return {"success": True, "data": result}
 
 
 @router.get("/rules")

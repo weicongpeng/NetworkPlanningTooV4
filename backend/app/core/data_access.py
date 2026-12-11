@@ -17,9 +17,30 @@ async def require_data_group_access(data_id: str, current_user=Depends(get_curre
     与 get_current_user 共享同一请求级缓存，不产生额外鉴权开销。
     """
     from app.services.data_service import data_service  # 延迟导入避免服务层循环依赖
-    if not data_service.check_access(data_id, current_user):
-        raise HTTPException(status_code=404, detail="数据不存在")
-    return current_user
+    if data_service.check_access(data_id, current_user):
+        return current_user
+    # 助手数据集在入库完成前不在统一索引（index.json）里，列表端点会从
+    # workbooks 表补充展示；鉴权也须回退查 workbooks 按组校验，
+    # 否则「列表可见但删除/详情 404」（processing 条目删不掉的根因）。
+    if _assistant_workbook_visible(data_id, current_user):
+        return current_user
+    raise HTTPException(status_code=404, detail="数据不存在")
+
+
+def _assistant_workbook_visible(data_id: str, user) -> bool:
+    """统一索引未覆盖的助手数据集：查 workbooks 表按组校验可见性。"""
+    from app.core.database import SessionLocal
+    from app.models.database import Workbook
+    from app.services.data_group import user_group
+    group = user_group(user)
+    if group is None:
+        return False
+    with SessionLocal() as db:
+        wb = db.query(Workbook).filter(
+            Workbook.id == data_id, Workbook.deleted_at.is_(None)).first()
+        if wb is None:
+            return False
+        return wb.city == group[0] and wb.operator == group[1]
 
 
 def ensure_task_access(task_id: str, current_user) -> None:

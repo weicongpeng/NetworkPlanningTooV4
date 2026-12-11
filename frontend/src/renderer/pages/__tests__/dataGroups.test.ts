@@ -17,23 +17,24 @@ function item(overrides: Partial<DataItem> & Record<string, unknown> = {}): Data
   } as DataItem
 }
 
-describe('已导入数据六大类', () => {
-  it('固定六类，顺序与「导入数据」框一致', () => {
+describe('已导入数据八大类', () => {
+  it('固定八类，顺序与「导入数据」框一致', () => {
     expect(DATA_GROUPS.map(g => g.key)).toEqual([
       'full_params', 'current_params', 'map_layer', 'geo_data',
-      'station_params', 'station_metrics',
+      'station_params', 'station_metrics', 'station_alarms', 'station_neighbors',
     ])
     expect(DATA_GROUPS.map(g => g.label)).toEqual([
-      '全量工参', '现网工参', '图层文件', '地理化数据', '基站参数', '基站指标',
+      '全量工参', '现网工参', '图层文件', '地理化数据', '基站参数', '基站指标', '历史告警', '邻区关系',
     ])
   })
 
   it('每类图标与「导入数据」框对应入口一致', () => {
     // UPLOAD_ICON_KIND：full_params=excel / current_params=current_params /
-    // map_layer=layers / geo_data=geo_point / station_params / station_metrics
+    // map_layer=layers / geo_data=geo_point / station_params / station_metrics /
+    // station_alarms / station_neighbors
     expect(DATA_GROUPS.map(g => g.icon)).toEqual([
       'excel', 'current_params', 'layers', 'geo_point',
-      'station_params', 'station_metrics',
+      'station_params', 'station_metrics', 'station_alarms', 'station_neighbors',
     ])
   })
 
@@ -46,6 +47,8 @@ describe('已导入数据六大类', () => {
     // 助手数据集的 fileType 未在共享类型中声明，运行时按字符串判定
     expect(dataGroupKeyOf(item({ fileType: 'station_params' as DataItem['fileType'] }))).toBe('station_params')
     expect(dataGroupKeyOf(item({ fileType: 'station_metrics' as DataItem['fileType'] }))).toBe('station_metrics')
+    expect(dataGroupKeyOf(item({ fileType: 'station_alarms' as DataItem['fileType'] }))).toBe('station_alarms')
+    expect(dataGroupKeyOf(item({ fileType: 'station_neighbors' as DataItem['fileType'] }))).toBe('station_neighbors')
   })
 
   it('图层文件的多种 fileType 都归入图层文件', () => {
@@ -75,7 +78,7 @@ describe('已导入数据六大类', () => {
     }))).toBe('map_layer')
   })
 
-  it('归桶保留原顺序、六类齐全（含空类）', () => {
+  it('归桶保留原顺序、各类齐全（含空类）', () => {
     const items = [
       item({ id: '1', name: 'a.xlsx', fileType: 'full_params' }),
       item({ id: '2', name: 'b.zip', type: 'map', fileType: 'map_layer' as DataItem['fileType'] }),
@@ -92,9 +95,9 @@ describe('已导入数据六大类', () => {
     expect(groups.get('station_metrics')).toEqual([])
   })
 
-  it('空列表也返回六个空桶', () => {
+  it('空列表也返回各类空桶', () => {
     const groups = groupDataItems([])
-    expect(groups.size).toBe(6)
+    expect(groups.size).toBe(DATA_GROUPS.length)
     for (const list of groups.values()) expect(list).toEqual([])
   })
 })

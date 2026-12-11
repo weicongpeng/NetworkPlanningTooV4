@@ -59,6 +59,12 @@ _PARAM_FIELDS: Dict[str, Dict[str, Any]] = {
     "site_id": _F("p.site_id", "text", aliases=["基站编号", "基站标识"]),
     "cell_id": _F("p.cell_id", "text", aliases=["小区标识"]),
     "network_type": _F("p.network_type", "text", aliases=["制式", "网络制式"]),
+    # RANCM 统一主键字段（ID 对齐工参）
+    "enb_id": _F("p.enb_id", "text", aliases=["eNodeB标识", "eNodeBId"]),
+    "gnb_id": _F("p.gnb_id", "text", aliases=["gNodeB标识", "gNodeBId"]),
+    "mcc": _F("p.mcc", "text", aliases=["移动国家码", "MCC"]),
+    "mnc": _F("p.mnc", "text", aliases=["移动网络码", "MNC"]),
+    "ne_type": _F("p.ne_type", "text", aliases=["网元类型"]),
 }
 
 DATASETS = ("metrics", "sectors", "params")
