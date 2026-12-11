@@ -56,7 +56,8 @@ def seeded_cells():
         ):
             db.add(Sector(site_id_fk=site.id, workbook_id=TEST_WB_ID, user_id=user.id,
                           city=TEST_CITY, operator=TEST_OPERATOR, sector_id=cell_id,
-                          name=name, longitude=lon, latitude=lat, azimuth=60.0, pci=10))
+                          name=name, longitude=lon, latitude=lat, azimuth=60.0, pci=10,
+                          frequency=1850, first_group="华为", second_group="市区"))
         db.commit()
         yield user.id
     finally:
@@ -100,6 +101,13 @@ def test_map_cells_uses_cell_own_coords(seeded_cells):
         # 坐标 0 / NULL：不得回退成站点坐标 (114.0, 22.0)，应为 None
         assert (by_id["9001_2"]["longitude"], by_id["9001_2"]["latitude"]) == (None, None)
         assert (by_id["9001_3"]["longitude"], by_id["9001_3"]["latitude"]) == (None, None)
+
+        # 小区选择表格新增列：运营商/区县(第二分组)/厂家(第一分组)/频点
+        first = by_id["9001_1"]
+        assert first["operator"] == TEST_OPERATOR
+        assert first["secondGroup"] == "市区"
+        assert first["firstGroup"] == "华为"
+        assert first["frequency"] == 1850
     finally:
         map_module._map_data_cache.clear()
         map_module._map_data_cache_time.clear()

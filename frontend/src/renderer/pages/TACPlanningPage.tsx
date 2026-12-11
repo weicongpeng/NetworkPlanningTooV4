@@ -918,7 +918,7 @@ export function TACPlanningPage() {
             )}
 
             {/* 小区选择与结果面板（页签切换） */}
-            <div className="bg-card p-3 rounded-lg border border-border flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div className="bg-card p-4 rounded-lg border border-border flex-1 min-h-0 flex flex-col overflow-hidden">
                 {/* 页签切换栏 */}
                 <div className="flex items-center gap-1 mb-3 border-b border-border shrink-0">
                     {/* 历史任务 tab */}
@@ -985,8 +985,8 @@ export function TACPlanningPage() {
                             executingProgress={wizardStep === 'executing' ? (taskResult?.progress ?? 0) : undefined}
                         />
                         {/* 每步仅渲染当前操作卡片，居中显示 */}
-                        <div className="flex-1 min-h-0 overflow-y-auto flex justify-center px-4">
-                            <div className="w-full max-w-3xl py-2 flex flex-col gap-4 min-h-0">
+                        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center pt-6">
+                            <div className="w-full flex flex-col min-h-0">
                                 {/* 步骤1：任务名称卡片 */}
                                 {(wizardStep === 'idle' || wizardStep === 'task_created') && (
                                 <div className="bg-card border border-border rounded-xl p-6 w-full">
@@ -1053,7 +1053,8 @@ export function TACPlanningPage() {
                                         onDownloadCellTemplate={wizardStep === 'cells_selected' ? handleDownloadCellTemplate : undefined}
                                         uploading={cellFileUploading}
                                         disabled={wizardStep !== 'cells_selected' || isRunning}
-                                        columnLabels={{ siteId: t('tacPlanning.siteId') || '基站ID', cellId: t('tacPlanning.cellId') || '小区ID', cellName: t('tacPlanning.cellName') || '小区名称', cellFreq: t('tacPlanning.cellFreq') || '频点', cellPci: t('tacPlanning.cellPci') || 'PCI', cellLng: t('tacPlanning.cellLng') || '经度', cellLat: t('tacPlanning.cellLat') || '纬度', selectAll: t('tacPlanning.selectAll') || '全选', clearSelections: t('tacPlanning.clearSelections') || '清空选择', uploadCellFile: t('tacPlanning.uploadCellFile') || '上传待规划小区文件', downloadCellTemplate: t('tacPlanning.downloadCellTemplate') || '下载待规划小区模板' }}
+                                        showFullParamColumns
+                                        columnLabels={{ siteId: t('tacPlanning.siteId') || '基站ID', cellId: t('tacPlanning.cellId') || '小区ID', cellName: t('tacPlanning.cellName') || '小区名称', cellFreq: t('tacPlanning.cellFreq') || '频点', cellPci: t('tacPlanning.cellPci') || 'PCI', operator: t('common.operator') || '运营商', district: t('common.district') || '区县', vendor: t('common.vendor') || '厂家', cellLng: t('tacPlanning.cellLng') || '经度', cellLat: t('tacPlanning.cellLat') || '纬度', selectAll: t('tacPlanning.selectAll') || '全选', clearSelections: t('tacPlanning.clearSelections') || '清空选择', uploadCellFile: t('tacPlanning.uploadCellFile') || '上传待规划小区文件', downloadCellTemplate: t('tacPlanning.downloadCellTemplate') || '下载待规划小区模板' }}
                                     />
                                     </div>
                                 </div>

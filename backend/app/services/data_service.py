@@ -5870,7 +5870,7 @@ class DataService:
                             "workbook_id": data_id,
                             "user_id": user_id,
                             "city": city,
-                            "operator": operator,
+                            "operator": sec.get("operator") or operator,
                             "sector_id": str(sec.get("id", "")),
                             "name": sec.get("name", ""),
                             "longitude": sec.get("longitude", 0.0),
@@ -5888,6 +5888,7 @@ class DataService:
                             "cell_cover_type": sec.get("cell_cover_type", 1),
                             "is_shared": sec.get("is_shared"),
                             "first_group": sec.get("first_group"),
+                            "second_group": sec.get("second_group"),
                             "mcc": sec.get("mcc"),
                             "mnc": sec.get("mnc"),
                         })
@@ -6280,6 +6281,8 @@ class DataService:
                     "eNodeB标识", "eNodeBID", "eNodeB ID", "基站ID",
                 ],
                 "site_name": ["基站名称", "eNodeB Name", "eNBName"],
+                "operator": ["运营商"],
+                "second_group": ["第二分组", "区县", "区县名称", "区域", "县区"],
                 "longitude": ["基站经度", "经度", "小区经度"],
                 "latitude": ["基站纬度", "纬度", "小区纬度"],
                 "sector_id": ["小区标识", "小区ID"],
@@ -6302,6 +6305,8 @@ class DataService:
                     "gNodeB标识", "gNodeBID", "gNodeB ID", "基站ID", "管理网元ID",
                 ],
                 "site_name": ["基站名称", "gNodeB Name", "gNBName"],
+                "operator": ["运营商"],
+                "second_group": ["第二分组", "区县", "区县名称", "区域", "县区"],
                 "longitude": ["基站经度", "经度", "小区经度"],
                 "latitude": ["基站纬度", "纬度", "小区纬度"],
                 "sector_id": ["小区标识", "小区ID"],
@@ -6695,6 +6700,21 @@ class DataService:
             valid = df[col].notna() & ~_fg_clean.isin(['', 'nan', 'None'])
             df.loc[valid, '_first_group'] = _fg_clean[valid]
 
+        # 运营商 / 区县（第二分组）：小区选择表格新增列，按全量工参原值透传
+        df['_operator'] = None
+        if "operator" in mapped_columns:
+            col = mapped_columns["operator"]
+            _op_clean = df[col].astype(str).str.strip().str.replace(_ZW, '', regex=True)
+            valid = df[col].notna() & ~_op_clean.isin(['', 'nan', 'None'])
+            df.loc[valid, '_operator'] = _op_clean[valid]
+
+        df['_second_group'] = None
+        if "second_group" in mapped_columns:
+            col = mapped_columns["second_group"]
+            _sg_clean = df[col].astype(str).str.strip().str.replace(_ZW, '', regex=True)
+            valid = df[col].notna() & ~_sg_clean.isin(['', 'nan', 'None'])
+            df.loc[valid, '_second_group'] = _sg_clean[valid]
+
         # 9) TAC字段处理（数值转换）
         df['_tac'] = None
         if "tac" in mapped_columns:
@@ -6718,7 +6738,7 @@ class DataService:
         record_cols = [
             '_site_id', '_site_name', '_sector_id', '_sector_id_missing',
             '_sector_name_col', '_lon', '_lat', '_azimuth', '_height',
-            '_pci', '_is_shared', '_first_group', '_tac', '_cct',
+            '_pci', '_is_shared', '_first_group', '_second_group', '_operator', '_tac', '_cct',
         ]
         if network_type == "LTE":
             df['_frequency'] = df['_earfcn'] if '_earfcn' in df.columns else None
@@ -6802,12 +6822,12 @@ class DataService:
                 else:
                     sector["is_shared"] = None
 
-                # first_group
-                fgv = rec.get('_first_group')
-                if fgv is not None:
-                    sector["first_group"] = str(fgv).strip()
-                else:
-                    sector["first_group"] = None
+                # first_group / second_group / operator（小区选择表格展示列）
+                for field, key in (("first_group", "_first_group"),
+                                   ("second_group", "_second_group"),
+                                   ("operator", "_operator")):
+                    value = rec.get(key)
+                    sector[field] = str(value).strip() if value is not None else None
 
                 # TAC
                 tac_v = rec.get('_tac')

@@ -224,6 +224,7 @@ class Sector(Base):
     cell_cover_type = Column(Integer, nullable=True, default=1)
     is_shared = Column(String(10), nullable=True)
     first_group = Column(String(100), nullable=True)
+    second_group = Column(String(100), nullable=True)
     mcc = Column(String(10), nullable=True)
     mnc = Column(String(10), nullable=True)
 

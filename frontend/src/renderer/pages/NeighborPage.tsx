@@ -1584,7 +1584,7 @@ export function NeighborPage() {
         {/* 左列：规划参数 + 规划结果 */}
         <div className="flex flex-col gap-4 min-h-0 flex-1 min-w-0">
           {/* 小区选择与结果面板（页签切换） */}
-          <div className="bg-card p-3 rounded-lg border border-border flex flex-col flex-1 min-h-0 overflow-hidden">
+          <div className="bg-card p-4 rounded-lg border border-border flex flex-col flex-1 min-h-0 overflow-hidden">
             {/* 页签切换栏 */}
             <div className="flex items-center gap-1 mb-3 border-b border-border">
               {/* 历史任务 tab */}
@@ -1649,8 +1649,8 @@ export function NeighborPage() {
                     executingProgress={wizardStep === 'executing' ? (taskResult?.progress ?? 0) : undefined}
                   />
                   {/* 每步仅渲染当前操作卡片，居中显示 */}
-                  <div className="flex-1 min-h-0 overflow-y-auto flex justify-center px-4">
-                  <div className="w-full max-w-3xl py-2 flex flex-col gap-4 min-h-0">
+                  <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center pt-6">
+                  <div className="w-full flex flex-col min-h-0">
                     {/* 步骤1：任务名称卡片 */}
                     {(wizardStep === 'idle' || wizardStep === 'task_created') && (
                     <div className="bg-card border border-border rounded-xl p-6 w-full">
@@ -1836,7 +1836,8 @@ export function NeighborPage() {
                         onDownloadCellTemplate={wizardStep === 'cells_selected' ? handleDownloadCellTemplate : undefined}
                         uploading={cellFileUploading}
                         disabled={wizardStep !== 'cells_selected' || isRunning}
-                        columnLabels={{ siteId: i18n.sourceSiteId, cellId: i18n.sourceCellId, cellName: i18n.sourceCellName, cellFreq: i18n.cellFreq, cellPci: i18n.cellPci, cellLng: i18n.cellLng, cellLat: i18n.cellLat, selectAll: i18n.selectAll, clearSelections: i18n.clearSelections, uploadCellFile: i18n.uploadCellFile, downloadCellTemplate: i18n.downloadCellTemplate }}
+                        showFullParamColumns
+                        columnLabels={{ siteId: i18n.sourceSiteId, cellId: i18n.sourceCellId, cellName: i18n.sourceCellName, cellFreq: i18n.cellFreq, cellPci: i18n.cellPci, operator: t('common.operator') || '运营商', district: t('common.district') || '区县', vendor: t('common.vendor') || '厂家', cellLng: i18n.cellLng, cellLat: i18n.cellLat, selectAll: i18n.selectAll, clearSelections: i18n.clearSelections, uploadCellFile: i18n.uploadCellFile, downloadCellTemplate: i18n.downloadCellTemplate }}
                       />
                       </div>
                     </div>

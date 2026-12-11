@@ -15,11 +15,17 @@ const dict: Record<string, string> = {
   'neighborCheck.export': '导出',
   'neighborCheck.exportAll': '全部导出',
   'neighborCheck.exportCsv': '导出当前类别',
+  'neighborCheck.skippedCells': '跳过小区',
+  'neighborCheck.skippedCellsTitle': '已跳过 {{count}} 个工参数据不全的小区',
 }
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string) => dict[key] ?? fallback ?? key,
+    t: (key: string, optionsOrFallback?: string | Record<string, unknown>) => {
+      const raw = dict[key] ?? (typeof optionsOrFallback === 'string' ? optionsOrFallback : key)
+      if (!optionsOrFallback || typeof optionsOrFallback === 'string') return raw
+      return raw.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => String(optionsOrFallback[name] ?? ''))
+    },
   }),
 }))
 
@@ -50,7 +56,8 @@ const RESULT = {
   totalCells: 10,
   poolCells: 100,
   hasNeighborData: true,
-  skippedCount: 0,
+  skippedCount: 1,
+  skippedCells: [{ siteId: 'S9', sectorId: '9', sectorName: '小区9', reason: 'missing_coordinates' as const }],
   startTime: '',
   summary: { too_far: 1, external_mismatch: 1 },
   results: { too_far: [PAIR_ROW], external_mismatch: [EXTERNAL_ROW] },
@@ -91,6 +98,13 @@ describe('NeighborCheckResultPanel', () => {
     expect(screen.getByRole('columnheader', { name: '源小区与目标小区距离(米)' })).toBeTruthy()
     // 类别名只在页签出现一次，下方结果表不再重复标签
     expect(screen.getAllByText('过远邻区')).toHaveLength(1)
+  })
+
+  it('跳过小区卡片点击后展示明细气泡', () => {
+    renderPanel('too_far')
+    expect(screen.queryByText('已跳过 1 个工参数据不全的小区')).toBeNull()
+    fireEvent.click(screen.getByTitle('跳过小区'))
+    expect(screen.getByText('已跳过 1 个工参数据不全的小区')).toBeTruthy()
   })
 
   it('外部不一致表格展示字段级 diff 列', () => {

@@ -1,10 +1,13 @@
+import { useEffect, useRef, useState } from 'react'
 import { AlertCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { LoadingSpinner } from '../LoadingSpinner'
+import { SkippedCellsNotice } from '../SkippedCellsNotice'
 import { CHECK_TYPES, NeighborCheckResultTable, type CheckTypeKey } from './NeighborCheckResultTable'
 import { btn } from '../../utils/buttonStyles'
 import type { NeighborCheckConfig } from '../../store/neighborCheckStore'
 import type { SkippedCellInfo } from '@shared/types'
+
 
 export interface NeighborCheckResultData {
   taskId: string
@@ -127,7 +130,12 @@ export function NeighborCheckResultPanel(props: NeighborCheckResultPanelProps) {
               value={totalRowCount(result)}
               tone="blue"
             />
-            <Stat label={t('neighborCheck.skippedCells') || '跳过小区'} value={result.skippedCount || 0} />
+            <SkippedStatCard
+              label={t('neighborCheck.skippedCells') || '跳过小区'}
+              total={result.skippedCount ?? result.skippedCells?.length ?? 0}
+              checkedCount={result.totalCells || 0}
+              skipped={result.skippedCells || []}
+            />
           </div>
 
           <div className="mb-3 p-2 rounded-md flex items-start gap-2 shrink-0 bg-amber-500/10 border border-amber-500/20">
@@ -189,6 +197,50 @@ function Stat({ label, value, tone, title }: { label: string; value: string | nu
     <div className={`px-2.5 py-1.5 rounded-md ${toneClass}`} title={title}>
       <p className={labelClass}>{label}</p>
       <p className={valueClass}>{value}</p>
+    </div>
+  )
+}
+
+function SkippedStatCard({ label, total, checkedCount, skipped }: {
+  label: string
+  total: number
+  checkedCount: number
+  skipped: SkippedCellInfo[]
+}) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const closeOnOutside = (event: MouseEvent) => {
+      if (!ref.current?.contains(event.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', closeOnOutside)
+    return () => document.removeEventListener('mousedown', closeOnOutside)
+  }, [open])
+
+  return (
+    <div className="relative" ref={ref}>
+      <button
+        type="button"
+        onClick={() => setOpen(prev => !prev)}
+        className="w-full px-2.5 py-1.5 rounded-md bg-muted/50 text-left hover:bg-muted"
+        title={label}
+      >
+        <p className="text-[10px] text-muted-foreground">{label}</p>
+        <p className="text-sm font-semibold">{total}</p>
+      </button>
+      {open && total > 0 && (
+        <div className="absolute left-0 top-full z-30 mt-1 w-80 max-w-[calc(100vw-3rem)] shadow-lg">
+          <SkippedCellsNotice
+            group="neighborCheck"
+            skipped={skipped}
+            checkedCount={checkedCount}
+            skippedCount={total}
+            compact
+          />
+        </div>
+      )}
     </div>
   )
 }

@@ -8,7 +8,6 @@ import { useAuthStore } from '../store/authStore'
 import { btn } from '../utils/buttonStyles'
 import { HistoryTable } from '../components/HistoryTable'
 import { HistoryTabActions } from '../components/HistoryTabActions'
-import { SkippedCellsNotice } from '../components/SkippedCellsNotice'
 import { NeighborCheckWizard } from '../components/NeighborCheck/NeighborCheckWizard'
 import { NeighborCheckResultPanel, totalRowCount, type NeighborCheckResultData } from '../components/NeighborCheck/NeighborCheckResultPanel'
 import { CHECK_TYPES, type CheckTypeKey } from '../components/NeighborCheck/NeighborCheckResultTable'
@@ -469,15 +468,6 @@ export function NeighborCheckPage() {
             <p className="text-red-600 text-xs">{error}</p>
           </div>
         </div>
-      )}
-
-      {taskResult?.skippedCells && taskResult.skippedCells.length > 0 && (
-        <SkippedCellsNotice
-          group="neighborCheck"
-          skipped={taskResult.skippedCells}
-          skippedCount={taskResult.skippedCount}
-          checkedCount={taskResult.totalCells || 0}
-        />
       )}
 
       <div className="bg-card p-4 rounded-lg border border-border flex-1 min-h-0 flex flex-col overflow-hidden">

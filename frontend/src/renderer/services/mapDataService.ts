@@ -625,6 +625,10 @@ export interface CellListItem {
   networkType: 'LTE' | 'NR'
   frequency?: number
   pci?: number
+  /** 全量工参：运营商 / 区县（第二分组）/ 厂家（第一分组） */
+  operator?: string
+  secondGroup?: string
+  firstGroup?: string
   longitude?: number | null
   latitude?: number | null
   /** 方向角（0-360 度）；缺失或非法时后端返回 null */
@@ -646,7 +650,8 @@ const _CELL_LIST_CACHE_TTL = 24 * 60 * 60 * 1000 // 24小时缓存
 // v6：桌面端在后台同步落地前可能把"空列表"写进 IndexedDB（TTL 24h），
 //     旧版本（v5）留下的空缓存升级后仍会被命中，导致「小区选择」一直空白
 // v7：新增 azimuth 字段，旧缓存没有方向角会让 PCI 规划校验误判为缺失
-export const CELL_LIST_CACHE_VERSION = 7
+// v8：新增运营商/区县/厂家列所需字段，旧缓存无法展示新增列
+export const CELL_LIST_CACHE_VERSION = 8
 
 // 内存缓存（持久化，仅在数据更新时失效），按登录用户分键防止切账号串组
 const _cellListCacheByUser = new Map<string, { data: CellListResponse; time: number }>()

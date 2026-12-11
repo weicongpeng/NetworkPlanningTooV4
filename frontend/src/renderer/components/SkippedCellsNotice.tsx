@@ -16,16 +16,19 @@ interface SkippedCellsNoticeProps {
   skippedCount?: number
   /** 只保留标题行（核查页要求：明细与补充说明都不展示） */
   titleOnly?: boolean
+  /** 作为卡片内气泡展示：去掉外层留白与卡片边框 */
+  compact?: boolean
 }
 
 /**
  * 工参数据不全被跳过的小区提示横幅（黄色，非阻断）
  * 挂在错误横幅同区域，核查/规划完成与查看历史任务时均展示
  */
-export function SkippedCellsNotice({ group, skipped, checkedCount, skippedCount, titleOnly = false }: SkippedCellsNoticeProps) {
+export function SkippedCellsNotice({ group, skipped, checkedCount, skippedCount, titleOnly = false, compact = false }: SkippedCellsNoticeProps) {
   const { t } = useTranslation()
-  if (!skipped || skipped.length === 0) return null
-  const total = skippedCount ?? skipped.length
+  const details = skipped || []
+  if (details.length === 0 && !skippedCount) return null
+  const total = skippedCount ?? details.length
 
   const reasonText = (reason: SkippedCellInfo['reason']) => {
     switch (reason) {
@@ -43,7 +46,7 @@ export function SkippedCellsNotice({ group, skipped, checkedCount, skippedCount,
   const cellName = (cell: SkippedCellInfo) => cell.sectorName || cell.sectorId || '-'
 
   return (
-    <div className="mb-6 p-3 bg-amber-500/10 border border-amber-500/20 rounded-lg flex items-start gap-2 shrink-0">
+    <div className={`${compact ? 'p-2' : 'mb-6 p-3'} bg-amber-500/10 border border-amber-500/20 rounded-lg flex items-start gap-2 shrink-0`}>
       <AlertCircle size={16} className="text-amber-500 flex-shrink-0 mt-0.5" />
       <div className="flex-1">
         <p className="text-amber-500 text-sm font-medium">
@@ -56,13 +59,13 @@ export function SkippedCellsNotice({ group, skipped, checkedCount, skippedCount,
               {t(`${group}.skippedCellsSummary`, { skipped: total, checked: checkedCount })}
             </p>
             <ul className="mt-1 ml-4 list-disc text-xs text-amber-600 space-y-0.5">
-              {skipped.slice(0, MAX_LISTED).map((cell, i) => (
+              {details.slice(0, MAX_LISTED).map((cell, i) => (
                 <li key={`${cell.siteId || ''}_${cell.sectorId || ''}_${i}`}>
                   {t(`${group}.skippedCellItem`, { name: cellName(cell), reason: reasonText(cell.reason) })}
                 </li>
               ))}
             </ul>
-            {skipped.length > MAX_LISTED && (
+            {details.length > MAX_LISTED && (
               <p className="mt-1 ml-4 text-xs text-amber-600">
                 {t(`${group}.skippedCellsMore`, { count: total - MAX_LISTED })}
               </p>

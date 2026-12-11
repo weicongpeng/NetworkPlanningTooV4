@@ -1279,7 +1279,7 @@ export function PCIPage() {
       <div className="flex flex-row gap-1 min-h-0 flex-1 overflow-hidden">
         {/* 左列 */}
         <div className="flex flex-col gap-1 min-h-0 overflow-hidden flex-1 min-w-0">
-          <div className="bg-card p-3 rounded-lg border border-border flex flex-col flex-1 min-h-0 overflow-hidden">
+          <div className="bg-card p-4 rounded-lg border border-border flex flex-col flex-1 min-h-0 overflow-hidden">
             {/* 页签切换栏 */}
             <div className="flex items-center gap-1 mb-3 border-b border-border">
               <button
@@ -1334,8 +1334,8 @@ export function PCIPage() {
                     executingProgress={wizardStep === 'executing' ? (currentTaskResult?.progress ?? 0) : undefined}
                   />
                   {/* 每步仅渲染当前操作卡片，居中显示 */}
-                  <div className="flex-1 min-h-0 overflow-y-auto flex justify-center px-4">
-                    <div className="w-full max-w-3xl py-2 flex flex-col gap-4 min-h-0">
+                  <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center pt-6">
+                    <div className="w-full flex flex-col min-h-0">
                       {/* 步骤1：任务名称卡片 */}
                       {(wizardStep === 'idle' || wizardStep === 'task_created') && (
                       <div className="bg-card border border-border rounded-xl p-6 w-full">
@@ -1488,12 +1488,16 @@ export function PCIPage() {
                           onDownloadCellTemplate={wizardStep === 'cells_selected' ? handleDownloadCellTemplate : undefined}
                           uploading={cellFileUploading}
                           disabled={wizardStep !== 'cells_selected' || isRunning}
+                          showFullParamColumns
                           columnLabels={{
                             siteId: t('pci.siteId') || '基站ID',
                             cellId: t('pci.sectorId') || '小区ID',
                             cellName: t('pci.sectorName') || '小区名称',
                             cellFreq: t('pci.cellFreq') || '频点',
                             cellPci: t('pci.cellPci') || 'PCI',
+                            operator: t('common.operator') || '运营商',
+                            district: t('common.district') || '区县',
+                            vendor: t('common.vendor') || '厂家',
                             cellLng: t('pci.cellLng') || '经度',
                             cellLat: t('pci.cellLat') || '纬度',
                             selectAll: t('pci.selectAll') || '全选',

@@ -273,6 +273,11 @@ def init_db():
         if tr_cols and "rows_ready" not in tr_cols:
             conn.exec_driver_sql("ALTER TABLE task_results ADD COLUMN rows_ready INTEGER NOT NULL DEFAULT 0")
 
+        # 迁移：小区选择表格新增「区县」（全量工参第二分组）
+        sec_cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sectors)").fetchall()]
+        if sec_cols and "second_group" not in sec_cols:
+            conn.exec_driver_sql("ALTER TABLE sectors ADD COLUMN second_group VARCHAR(100)")
+
         # 迁移：网优助手指标表添加口径 ID 列（关联指标注册表，比率按分子分母聚合）
         sm_cols = [row[1] for row in conn.exec_driver_sql(
             "PRAGMA table_info(station_metric_rows)").fetchall()]

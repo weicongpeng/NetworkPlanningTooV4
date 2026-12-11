@@ -20,6 +20,9 @@ export interface CellSector {
   name?: string
   frequency?: number
   pci?: number
+  operator?: string
+  secondGroup?: string
+  firstGroup?: string
   longitude?: number | null
   latitude?: number | null
 }
@@ -28,6 +31,9 @@ export interface CellSector {
 const COLUMN_ACCESSORS: Record<string, (sector: CellSector) => string> = {
   siteId: s => s.siteId ?? '',
   cellId: s => s.id,
+  operator: s => s.operator ?? '',
+  district: s => s.secondGroup ?? '',
+  vendor: s => s.firstGroup ?? '',
   cellFreq: s => s.frequency == null ? '' : String(s.frequency),
   cellPci: s => s.pci == null ? '' : String(s.pci),
   cellName: s => s.name ?? '',
@@ -35,8 +41,10 @@ const COLUMN_ACCESSORS: Record<string, (sector: CellSector) => string> = {
   cellLat: s => s.latitude == null ? '' : String(s.latitude),
 }
 
+type FilterColumn = { key: string; width: string; fallbackLabel: string }
+
 /** 表头下方过滤行的列顺序与宽度，与表头保持一致 */
-const FILTER_COLUMNS: Array<{ key: string; width: string; fallbackLabel: string }> = [
+const BASE_FILTER_COLUMNS: FilterColumn[] = [
   { key: 'siteId', width: 'w-[80px] shrink-0', fallbackLabel: '基站ID' },
   { key: 'cellId', width: 'w-[80px] shrink-0', fallbackLabel: '小区ID' },
   { key: 'cellFreq', width: 'w-[90px] shrink-0', fallbackLabel: '频点' },
@@ -44,6 +52,16 @@ const FILTER_COLUMNS: Array<{ key: string; width: string; fallbackLabel: string 
   { key: 'cellName', width: 'flex-1 min-w-0', fallbackLabel: '小区名称' },
   { key: 'cellLng', width: 'w-[95px] shrink-0', fallbackLabel: '经度' },
   { key: 'cellLat', width: 'w-[85px] shrink-0', fallbackLabel: '纬度' },
+]
+const FULL_PARAM_FILTER_COLUMNS: FilterColumn[] = [
+  { key: 'operator', width: 'w-[70px] shrink-0', fallbackLabel: '运营商' },
+  { key: 'district', width: 'w-[80px] shrink-0', fallbackLabel: '区县' },
+  { key: 'vendor', width: 'w-[80px] shrink-0', fallbackLabel: '厂家' },
+]
+const FILTER_COLUMNS = [
+  ...BASE_FILTER_COLUMNS.slice(0, 2),
+  ...FULL_PARAM_FILTER_COLUMNS,
+  ...BASE_FILTER_COLUMNS.slice(2),
 ]
 
 export interface CellSelectionTableProps {
@@ -63,6 +81,8 @@ export interface CellSelectionTableProps {
   searchPlaceholder?: string
   /** 是否启用「搜索」按钮 + 表头下方按列模糊过滤（默认关闭，保持其他页面原样） */
   enableColumnSearch?: boolean
+  /** 是否展示全量工参扩展列：运营商 / 区县 / 厂家（频点列原有） */
+  showFullParamColumns?: boolean
   /** 加载状态 */
   loading?: boolean
   /** 列标题文本（可选，用于国际化） */
@@ -72,6 +92,9 @@ export interface CellSelectionTableProps {
     cellName: string
     cellFreq: string
     cellPci: string
+    operator?: string
+    district?: string
+    vendor?: string
     cellLng?: string
     cellLat?: string
     selectAll: string
@@ -109,6 +132,7 @@ export const CellSelectionTable = ({
   selectedCountText,
   searchPlaceholder = '搜索基站ID、小区ID或名称...',
   enableColumnSearch = false,
+  showFullParamColumns = false,
   loading = false,
   columnLabels,
   onUploadCellFile,
@@ -136,7 +160,10 @@ export const CellSelectionTable = ({
       if (globalQuery && !(
         (s.siteId || '').toLowerCase().includes(globalQuery) ||
         s.id.toLowerCase().includes(globalQuery) ||
-        (s.name || '').toLowerCase().includes(globalQuery)
+        (s.name || '').toLowerCase().includes(globalQuery) ||
+        (s.operator || '').toLowerCase().includes(globalQuery) ||
+        (s.secondGroup || '').toLowerCase().includes(globalQuery) ||
+        (s.firstGroup || '').toLowerCase().includes(globalQuery)
       )) return false
       return activeColumns.every(([key, value]) =>
         COLUMN_ACCESSORS[key](s).toLowerCase().includes(value.trim().toLowerCase())
@@ -181,11 +208,16 @@ export const CellSelectionTable = ({
     cellName: '小区名称',
     cellFreq: '频点',
     cellPci: 'PCI',
+    operator: '运营商',
+    district: '区县',
+    vendor: '厂家',
     cellLng: '经度',
     cellLat: '纬度',
     selectAll: '全选',
     clearSelections: '清空选择'
   }
+
+  const filterColumns = showFullParamColumns ? FILTER_COLUMNS : BASE_FILTER_COLUMNS
 
   // 经纬度格式化：6 位小数，无效值显示 '-'
   const formatCoord = (v?: number | null) =>
@@ -320,6 +352,13 @@ export const CellSelectionTable = ({
                 </div>
                 <div className="p-2 bg-muted border-r border-border w-[80px] shrink-0">{colLabels.siteId}</div>
                 <div className="p-2 bg-muted border-r border-border w-[80px] shrink-0">{colLabels.cellId}</div>
+                {showFullParamColumns && (
+                  <>
+                    <div className="p-2 bg-muted border-r border-border w-[70px] shrink-0">{colLabels.operator}</div>
+                    <div className="p-2 bg-muted border-r border-border w-[80px] shrink-0">{colLabels.district}</div>
+                    <div className="p-2 bg-muted border-r border-border w-[80px] shrink-0">{colLabels.vendor}</div>
+                  </>
+                )}
                 <div className="p-2 bg-muted border-r border-border w-[90px] shrink-0">{colLabels.cellFreq}</div>
                 <div className="p-2 bg-muted border-r border-border w-[70px] shrink-0">{colLabels.cellPci}</div>
                 <div className="p-2 bg-muted border-r border-border flex-1 min-w-0" data-npt-flex-col>{colLabels.cellName}</div>
@@ -329,7 +368,7 @@ export const CellSelectionTable = ({
               {enableColumnSearch && columnSearchEnabled && (
                 <div className="npt-row flex text-[10px]">
                   <div className="p-1 bg-card border-t border-r border-border w-10 shrink-0" />
-                  {FILTER_COLUMNS.map((column) => (
+                  {filterColumns.map((column) => (
                     <div key={column.key} className={`p-1 bg-card border-t border-r border-border ${column.width}`}>
                       <input
                         type="text"
@@ -394,6 +433,31 @@ export const CellSelectionTable = ({
                   >
                     {sector.id.split('_').pop() || sector.id}
                   </div>
+                  {showFullParamColumns && (
+                    <>
+                      <div
+                        className="p-2 truncate border-r border-border w-[70px] shrink-0"
+                        title={sector.operator || '-'}
+                        style={{ lineHeight: `${ITEM_HEIGHT - 16}px` }}
+                      >
+                        {sector.operator || '-'}
+                      </div>
+                      <div
+                        className="p-2 truncate border-r border-border w-[80px] shrink-0"
+                        title={sector.secondGroup || '-'}
+                        style={{ lineHeight: `${ITEM_HEIGHT - 16}px` }}
+                      >
+                        {sector.secondGroup || '-'}
+                      </div>
+                      <div
+                        className="p-2 truncate border-r border-border w-[80px] shrink-0"
+                        title={sector.firstGroup || '-'}
+                        style={{ lineHeight: `${ITEM_HEIGHT - 16}px` }}
+                      >
+                        {sector.firstGroup || '-'}
+                      </div>
+                    </>
+                  )}
                   <div
                     className="p-2 font-mono truncate border-r border-border w-[90px] shrink-0"
                     title={sector.frequency != null ? String(sector.frequency) : '-'}

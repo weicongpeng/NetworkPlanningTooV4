@@ -189,6 +189,8 @@ def _load_map_data_from_files(data_service, user=None) -> Dict[str, Any]:
                 "mnc": s.mnc,
                 "is_shared": s.is_shared,
                 "first_group": s.first_group,
+                "second_group": s.second_group,
+                "operator": s.operator,
             }
         sectors_by_site: Dict[int, List[Dict]] = {}
         for (site_pk, _sector_id), sec_dict in sectors_by_key.items():
@@ -331,6 +333,9 @@ async def get_cell_list(limit: int = 50000, current_user=Depends(get_current_use
                     "networkType": network_type,
                     "frequency": sector.get("frequency"),
                     "pci": sector.get("pci"),
+                    "operator": sector.get("operator"),
+                    "secondGroup": sector.get("second_group"),
+                    "firstGroup": sector.get("first_group"),
                     "longitude": longitude,
                     "latitude": latitude,
                     "azimuth": azimuth,

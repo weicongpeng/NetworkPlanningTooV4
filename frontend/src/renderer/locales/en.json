@@ -606,6 +606,7 @@
     "neighborDesc": "Auto generate neighbor relations",
     "tacDesc": "Compare layer TAC with network TAC",
     "pciCheckDesc": "Check PCI reuse distance, collision/confusion and mod3/mod30 conflicts",
+    "neighborCheckDesc": "Check too-far, missing, one-way, count anomalies and external data mismatches",
     "tacPlanningDesc": "Data-driven new cell TAC allocation",
     "mapDesc": "View base station distribution",
     "configDesc": "Manage system configuration",
@@ -2165,6 +2166,9 @@
   "common": {
     "total": "Total",
     "count": "version(s)",
+    "operator": "Operator",
+    "district": "District",
+    "vendor": "Vendor",
     "confirmDeleteTitle": "Confirm Delete",
     "confirmDeleteTaskMsg": "Confirm to delete this task?",
     "executing": "Executing...",
