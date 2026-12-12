@@ -854,6 +854,8 @@ class StationExternalRow(Base):
     __table_args__ = (
         Index("idx_external_rows_lte", "city", "operator", "enb_id", "cell_id"),
         Index("idx_external_rows_nr", "city", "operator", "mcc", "mnc", "gnb_id", "cell_id"),
+        Index("idx_external_rows_source_lte", "city", "operator", "source_enb_id"),
+        Index("idx_external_rows_source_nr", "city", "operator", "source_gnb_id"),
     )
 
 

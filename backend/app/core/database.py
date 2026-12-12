@@ -289,6 +289,12 @@ def init_db():
                 if col_name not in ext_cols:
                     conn.exec_driver_sql(
                         f"ALTER TABLE station_external_rows ADD COLUMN {col_name} {col_type}")
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS idx_external_rows_source_lte "
+                "ON station_external_rows(city, operator, source_enb_id)")
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS idx_external_rows_source_nr "
+                "ON station_external_rows(city, operator, source_gnb_id)")
 
         # 迁移：邻区核查结果表新增搜索列（覆盖之前无法过滤的覆盖类型/外部规则等）
         trr_cols = [row[1] for row in conn.exec_driver_sql(

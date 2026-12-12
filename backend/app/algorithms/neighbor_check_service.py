@@ -17,6 +17,7 @@ station_neighbor_rows / station_external_rows（按组隔离）；漏配的「�
 """
 
 import logging
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy import and_, or_
@@ -47,6 +48,14 @@ from app.services.assistant.identity import cell_key, workparams_index
 from app.services.data_group import group_sql_filter
 
 logger = logging.getLogger(__name__)
+
+# 外部小区 57 万行不能整对象 ORM 物化：只取核查需要的列
+_EXTERNAL_COLUMNS = (
+    "workbook_id", "relation_sheet", "network_type",
+    "source_enb_id", "source_gnb_id", "source_mcc", "source_mnc",
+    "enb_id", "gnb_id", "cell_id", "mcc", "mnc", "plmn", "cell_name",
+    "ul_freq", "dl_freq", "ul_bw", "dl_bw", "pci", "tac", "ssb_freq",
+)
 
 
 def _session_factory():
@@ -277,7 +286,14 @@ class NeighborCheckService:
                 conds.append(StationExternalRow.source_gnb_id.in_(gnbs))
             if conds:
                 ext_cond = or_(*conds)
-            external_rows = _base(StationExternalRow).filter(ext_cond).all() if ext_cond is not None else []
+            external_rows: List[Any] = []
+            if ext_cond is not None:
+                ext_entities = [getattr(StationExternalRow, name) for name in _EXTERNAL_COLUMNS]
+                external_rows = [
+                    SimpleNamespace(**dict(zip(_EXTERNAL_COLUMNS, row)))
+                    for row in _base(StationExternalRow).filter(ext_cond)
+                    .with_entities(*ext_entities).distinct().yield_per(5000)
+                ]
             has_ext = _base(StationExternalRow).first() is not None
 
             wb_ids = {r.workbook_id for r in neighbor_rows} | {r.workbook_id for r in external_rows}
