@@ -37,9 +37,9 @@ class NeighborCheckParams:
     """邻区核查参数（距离门限公里，与 PCI 核查参数同风格）"""
 
     network_type: str
-    max_neighbor_distance_km: float = 3.0
-    min_neighbor_count: int = 3
-    max_neighbor_count: int = 64
+    max_neighbor_distance_km: float = 5.0
+    min_neighbor_count: int = 10
+    max_neighbor_count: int = 128
     enable_too_far: bool = True
     enable_missing: bool = True
     enable_none: bool = True
@@ -96,14 +96,14 @@ def build_pair_row(check_type: CheckType, source: Dict, target: Dict, *,
     return row
 
 
-def build_external_row(check_type: CheckType, cell: Dict, *, rule: str,
+def build_external_row(check_type: CheckType, source: Dict, target: Dict, *, rule: str,
                        cell_key: str, field: str, external: str,
                        workparams: str, source_file: str) -> Dict[str, Any]:
-    """外部数据不一致的字段级 diff 行"""
+    """外部数据不一致：源基站定义的外部目标小区与工参目标小区的字段级 diff"""
     row: Dict[str, Any] = {
         "checkType": check_type.value,
         "checkTypeName": CHECK_TYPE_NAMES[check_type],
-        "networkType": cell["networkType"],
+        "networkType": source["networkType"],
         "rule": rule,
         "cellKey": cell_key,
         "field": field,
@@ -112,5 +112,6 @@ def build_external_row(check_type: CheckType, cell: Dict, *, rule: str,
         "sourceFile": source_file,
         "reason": f"{rule}：{field} 外部值 {external} / 工参值 {workparams}",
     }
-    row.update(cell_columns(cell, "a"))
+    row.update(cell_columns(source, "a"))
+    row.update(cell_columns(target, "b"))
     return row

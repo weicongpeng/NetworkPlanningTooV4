@@ -278,11 +278,24 @@ def init_db():
         if sec_cols and "second_group" not in sec_cols:
             conn.exec_driver_sql("ALTER TABLE sectors ADD COLUMN second_group VARCHAR(100)")
 
+        # 迁移：外部小区表新增源基站列（外部邻区是「源基站 → 目标外部小区」定义）
+        ext_cols = [row[1] for row in conn.exec_driver_sql(
+            "PRAGMA table_info(station_external_rows)").fetchall()]
+        if ext_cols:
+            for col_name, col_type in (
+                ("source_enb_id", "VARCHAR(100)"), ("source_gnb_id", "VARCHAR(100)"),
+                ("source_mcc", "VARCHAR(10)"), ("source_mnc", "VARCHAR(10)"),
+            ):
+                if col_name not in ext_cols:
+                    conn.exec_driver_sql(
+                        f"ALTER TABLE station_external_rows ADD COLUMN {col_name} {col_type}")
+
         # 迁移：邻区核查结果表新增搜索列（覆盖之前无法过滤的覆盖类型/外部规则等）
         trr_cols = [row[1] for row in conn.exec_driver_sql(
             "PRAGMA table_info(task_result_rows)").fetchall()]
         if trr_cols:
             for col_name, col_type in (
+                ("a_vendor", "VARCHAR(100)"), ("b_vendor", "VARCHAR(100)"),
                 ("a_coverage_type", "VARCHAR(40)"), ("b_coverage_type", "VARCHAR(40)"),
                 ("neighbor_count", "VARCHAR(40)"), ("rule", "VARCHAR(100)"),
                 ("cell_key", "VARCHAR(100)"), ("field", "VARCHAR(100)"),

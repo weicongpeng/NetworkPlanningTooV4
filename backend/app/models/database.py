@@ -381,6 +381,8 @@ class TaskResultRow(Base):
     target_freq = Column(String(40), nullable=True)
     distance = Column(String(40), nullable=True)
     # 邻区核查（结果表搜索列）
+    a_vendor = Column(String(100), nullable=True)
+    b_vendor = Column(String(100), nullable=True)
     a_coverage_type = Column(String(40), nullable=True)
     b_coverage_type = Column(String(40), nullable=True)
     neighbor_count = Column(String(40), nullable=True)
@@ -823,6 +825,11 @@ class StationExternalRow(Base):
     operator = Column(String(50), nullable=True)
     relation_sheet = Column(String(64), nullable=True)  # ExternalEUtranCellFDDLTE 等
     network_type = Column(String(10), nullable=True)  # 外部小区制式 LTE/NR
+    # 源基站（哪个基站定义了这个外部邻区），主键仍为下面的目标外部小区
+    source_enb_id = Column(String(100), nullable=True)
+    source_gnb_id = Column(String(100), nullable=True)
+    source_mcc = Column(String(10), nullable=True)
+    source_mnc = Column(String(10), nullable=True)
     # 主键
     enb_id = Column(String(100), nullable=True)
     gnb_id = Column(String(100), nullable=True)

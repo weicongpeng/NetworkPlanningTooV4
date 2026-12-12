@@ -49,8 +49,9 @@ const PAIR_ROW = {
 
 const EXTERNAL_ROW = {
   networkType: 'LTE', rule: '4G到4G外部数据',
-  aSiteId: 'S1', aSectorId: '1', aSectorName: '小区1',
-  cellKey: 'LTE:1_1', field: '物理小区识别码',
+  aSiteId: 'S1', aSectorId: '1', aSectorName: '小区1', aVendor: '华为',
+  cellKey: 'LTE:1_1', bSectorName: '外部小区3', bVendor: '中兴',
+  field: '物理小区识别码',
   externalValue: '99', workparamsValue: '10', sourceFile: 'nbr.xlsx',
   reason: '外部值不一致',
 }
@@ -129,6 +130,9 @@ describe('NeighborCheckResultPanel', () => {
     expect(screen.getByRole('columnheader', { name: '外部值' })).toBeTruthy()
     expect(screen.getByRole('columnheader', { name: '工参值' })).toBeTruthy()
     expect(screen.getByRole('columnheader', { name: '来源文件' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '厂家-源' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '厂家-目标' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '目标小区名称' })).toBeTruthy()
     expect(screen.queryByRole('columnheader', { name: '小区ID' })).toBeNull()
     expect(screen.queryByRole('columnheader', { name: '小区名称' })).toBeNull()
   })

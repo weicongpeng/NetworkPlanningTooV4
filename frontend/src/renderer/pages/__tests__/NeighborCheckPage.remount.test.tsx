@@ -78,7 +78,7 @@ const resetStores = (activeLeftTab: 'history' | 'task-config' | 'planning-result
     wizardStep: 'executing',
     config: {
       networkType: 'LTE',
-      maxNeighborDistanceM: 3000, minNeighborCount: 3, maxNeighborCount: 64,
+      maxNeighborDistanceM: 5000, minNeighborCount: 10, maxNeighborCount: 128,
       tooFarCheck: true, missingCheck: true, noneCheck: true, tooFewCheck: true,
       oneWayCheck: true, tooManyCheck: true, externalCheck: true,
     },

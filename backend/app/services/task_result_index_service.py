@@ -190,12 +190,14 @@ def _neighbor_check_mapping(task_id: str, seq: int, row: Dict[str, Any],
         "source_name": _text(row.get("aSectorName")),
         "source_pci": _text(row.get("aPci")),
         "source_freq": _text(row.get("aFrequency")),
+        "a_vendor": _text(row.get("aVendor")),
         "a_coverage_type": _text(row.get("aCoverageType")),
         "target_site": _text(row.get("bSiteId")),
         "target_cell": _text(row.get("bSectorId")),
         "target_name": _text(row.get("bSectorName")),
         "target_pci": _text(row.get("bPci")),
         "target_freq": _text(row.get("bFrequency")),
+        "b_vendor": _text(row.get("bVendor")),
         "b_coverage_type": _text(row.get("bCoverageType")),
         "distance": _text(row.get("distanceM")),
         "neighbor_count": _text(row.get("neighborCount")),
@@ -545,12 +547,15 @@ _NEIGHBOR_CHECK_FILTERS = {
     "aSectorName": TaskResultRow.source_name,
     "aPci": TaskResultRow.source_pci,
     "aFrequency": TaskResultRow.source_freq,
+    "aVendor": TaskResultRow.a_vendor,
     "aCoverageType": TaskResultRow.a_coverage_type,
     "bSiteId": TaskResultRow.target_site,
     "bSectorId": TaskResultRow.target_cell,
     "bSectorName": TaskResultRow.target_name,
     "bPci": TaskResultRow.target_pci,
     "bFrequency": TaskResultRow.target_freq,
+    "bVendor": TaskResultRow.b_vendor,
+    "bSectorName": TaskResultRow.target_name,
     "bCoverageType": TaskResultRow.b_coverage_type,
     "distanceM": TaskResultRow.distance,
     "neighborCount": TaskResultRow.neighbor_count,
@@ -936,7 +941,7 @@ def backfill_neighbor_check_vendors() -> int:
                 TaskResultRow.id.in_(row_ids[start:start + 2000])
             ).all():
                 record = _decode_record(row.record_blob)
-                if not record or "aVendor" in record:
+                if not record or ("aVendor" in record and row.a_vendor is not None):
                     continue
                 for prefix in ("a", "b"):
                     site = str(record.get(f"{prefix}SiteId") or "")
@@ -949,6 +954,8 @@ def backfill_neighbor_check_vendors() -> int:
                 mappings.append({
                     "id": row.id,
                     "record_blob": zlib.compress(payload, 1),
+                    "a_vendor": record.get("aVendor") or None,
+                    "b_vendor": record.get("bVendor") or None,
                 })
             if mappings:
                 db.bulk_update_mappings(TaskResultRow, mappings)

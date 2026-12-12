@@ -77,7 +77,8 @@ def _ext(env, enb, cell, city=CITY, operator=OPERATOR, **kw):
     db = env["db"]["session"]()
     base = dict(workbook_id="wb-nbr", user_id=1, city=city, operator=operator,
                 created_at="2026-12-10T00:00", relation_sheet="ExternalEUtranCellFDDLTE",
-                network_type="LTE", enb_id=enb, cell_id=cell, mcc="460", mnc="11")
+                network_type="LTE", source_enb_id=enb,
+                enb_id=enb, cell_id=cell, mcc="460", mnc="11")
     db.add(StationExternalRow(**{**base, **kw}))
     db.commit()
     db.close()
@@ -149,6 +150,8 @@ def test_external_scope_and_mismatch(env):
     assert rows[0]["aSiteId"] == "1"
     assert rows[0]["field"] == "物理小区识别码"
     assert rows[0]["externalValue"] == "99" and rows[0]["workparamsValue"] == "10"
+    assert rows[0]["aVendor"] == "华为" and rows[0]["bVendor"] == "华为"
+    assert rows[0]["bSectorName"] == "小区1"
 
 
 def test_external_5g_to_4g_rule_excluded_from_lte(env):

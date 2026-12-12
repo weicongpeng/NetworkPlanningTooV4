@@ -107,7 +107,6 @@ export function NeighborCheckWizard(props: NeighborCheckWizardProps) {
                   />
                   <CheckRow
                     label={t('neighborCheck.missingCheck') || '邻区漏配'}
-                    hint={t('neighborCheck.missingHint') || '应配参考集复用邻区规划算法（覆盖圆/站间距/朝向）'}
                     checked={config.missingCheck}
                     onChange={(value) => onConfigChange({ missingCheck: value })}
                   />
@@ -133,7 +132,6 @@ export function NeighborCheckWizard(props: NeighborCheckWizardProps) {
                   />
                   <CheckRow
                     label={t('neighborCheck.externalCheck') || '外部数据不一致'}
-                    hint={t('neighborCheck.externalHint') || '外部数据频点/TAC/PCI/带宽/PLMN 与工参比对，范围限勾选小区'}
                     checked={config.externalCheck}
                     onChange={(value) => onConfigChange({ externalCheck: value })}
                   />
@@ -145,21 +143,21 @@ export function NeighborCheckWizard(props: NeighborCheckWizardProps) {
                 <div className="grid grid-cols-2 gap-x-4 gap-y-3">
                   <NumberField
                     label={t('neighborCheck.maxNeighborDistanceM') || '过远邻区距离门限(米)'}
-                    hint={t('neighborCheck.maxNeighborDistanceHint') || '已配邻区距离超过该值判过远（默认3000米）'}
+                    hint={t('neighborCheck.maxNeighborDistanceHint') || '已配邻区距离超过该值判过远（默认5000米）'}
                     value={config.maxNeighborDistanceM}
                     step={100}
                     onChange={(value) => onConfigChange({ maxNeighborDistanceM: value })}
                   />
                   <NumberField
                     label={t('neighborCheck.minNeighborCount') || '邻区过少门限(个)'}
-                    hint={t('neighborCheck.minNeighborCountHint') || '源邻区数小于该值(且>0)判过少（默认3个）'}
+                    hint={t('neighborCheck.minNeighborCountHint') || '源邻区数小于该值(且>0)判过少（默认10个）'}
                     value={config.minNeighborCount}
                     step={1}
                     onChange={(value) => onConfigChange({ minNeighborCount: value })}
                   />
                   <NumberField
                     label={t('neighborCheck.maxNeighborCount') || '邻区过多门限(个)'}
-                    hint={t('neighborCheck.maxNeighborCountHint') || '源邻区数大于该值判过多（默认64个）'}
+                    hint={t('neighborCheck.maxNeighborCountHint') || '源邻区数大于该值判过多（默认128个）'}
                     value={config.maxNeighborCount}
                     step={1}
                     onChange={(value) => onConfigChange({ maxNeighborCount: value })}

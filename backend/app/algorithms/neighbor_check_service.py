@@ -270,12 +270,11 @@ class NeighborCheckService:
 
             ext_cond = None
             conds = []
+            # 外部邻区按「源基站」归集：勾选哪些基站，就核查这些基站定义的外部小区
             if enbs:
-                conds.append(and_(StationExternalRow.network_type == "LTE",
-                                  StationExternalRow.enb_id.in_(enbs)))
+                conds.append(StationExternalRow.source_enb_id.in_(enbs))
             if gnbs:
-                conds.append(and_(StationExternalRow.network_type == "NR",
-                                  StationExternalRow.gnb_id.in_(gnbs)))
+                conds.append(StationExternalRow.source_gnb_id.in_(gnbs))
             if conds:
                 ext_cond = or_(*conds)
             external_rows = _base(StationExternalRow).filter(ext_cond).all() if ext_cond is not None else []
@@ -475,8 +474,10 @@ class NeighborCheckService:
 
     def _check_external(self, selected, by_key, external_rows, wb_names, index, has_ext,
                         network_type: str):
-        """外部数据不一致：外部行主键命中勾选小区且归一化后字段不等（引擎同口径）"""
-        selected_keys = {c["key"] for c in selected}
+        """外部数据不一致：源基站对目标外部小区定义的字段与工参目标小区不一致。"""
+        source_by_site: Dict[str, Dict] = {}
+        for cell in selected:
+            source_by_site.setdefault(str(cell["siteId"]), cell)
         rows: List[Dict] = []
         notes: List[str] = []
         skipped_cells = 0
@@ -491,18 +492,23 @@ class NeighborCheckService:
                 continue
             if network_type == "NR" and rule_name.startswith("4G"):
                 continue
+            source = source_by_site.get(str(row.source_enb_id or row.source_gnb_id or ""))
+            if source is None:
+                continue
             key = external_checker._external_key(row)
             cell_key_str = (index.resolve_cell_key("NR", (key[1][0], key[1][2], key[1][3]))
                             if net == "NR" else index.resolve_cell_key("LTE", key[1]))
-            if not cell_key_str or cell_key_str not in selected_keys:
+            if not cell_key_str:
                 continue
-            dedup_key = (key, tuple(str(getattr(row, fr[0], None)) for fr in field_rules))
+            # 同一源基站对同一外部小区只报一次，不按源小区重复展开
+            dedup_key = (source["key"], key,
+                         tuple(str(getattr(row, fr[0], None)) for fr in field_rules))
             if dedup_key in seen:
                 continue
             seen.add(dedup_key)
-            cell = by_key.get(cell_key_str)
+            target = by_key.get(cell_key_str)
             info = (index.resolve_nr(*key[1]) if net == "NR" else index.resolve_lte(*key[1]))
-            if cell is None or info is None:
+            if target is None or info is None:
                 continue
             # 工参侧取值与旧外部核查引擎同源（WorkparamsIndex，含 SSB 回退口径）
             mismatches, skipped = external_checker.compare_external_row(row, info, field_rules)
@@ -510,13 +516,13 @@ class NeighborCheckService:
                 skipped_cells += 1
             for mismatch in mismatches:
                 rows.append(build_external_row(
-                    CheckType.EXTERNAL_MISMATCH, cell, rule=rule_name,
+                    CheckType.EXTERNAL_MISMATCH, source, target, rule=rule_name,
                     cell_key=external_checker._key_str(key), field=mismatch["field"],
                     external=mismatch["external"], workparams=mismatch["workparams"],
                     source_file=row._wb_name))
         if not has_ext:
             notes.append("尚未导入外部小区数据（随邻区关系包导入），外部核查未执行")
         if skipped_cells:
-            notes.append(f"{skipped_cells} 个勾选小区的部分工参字段为空（上行载频/带宽/SSB），"
+            notes.append(f"{skipped_cells} 个目标小区的部分工参字段为空（上行载频/带宽/SSB），"
                          "对应比对项标「工参未提供」，补全工参列值并重新导入后可完整核查")
         return rows, notes

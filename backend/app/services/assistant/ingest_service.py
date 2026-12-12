@@ -919,22 +919,26 @@ def _ingest_rancm_neighbors(sheet: "rancm_reader.RancmSheet", wb_id: str, user_i
 _EXTERNAL_COLMAP = {
     "ExternalEUtranCellFDDLTE": {
         "network": "LTE", "enb": "邻接小区所在的eNodeB标识", "cell": "小区标识",
+        "source_object": "ENBCUCPFunction对象标识",
         "mcc": "邻接小区所在的移动国家码", "mnc": "邻接小区所在的移动网络码",
         "ul_freq": "上行链路的中心载频", "dl_freq": "下行链路的中心载频",
         "ul_bw": "小区上行系统频域带宽", "dl_bw": "小区下行系统频域带宽",
         "pci": "物理小区识别码", "tac": "跟踪区码", "name": "用户标识"},
     "ExternalEUtranCellFDD": {
         "network": "LTE", "enb": "邻接小区所在的eNodeB标识", "cell": "小区标识",
+        "source_object": "ENBCUCPFunction对象标识",
         "mcc": "邻接小区所在的移动国家码", "mnc": "邻接小区所在的移动网络码",
         "ul_freq": "上行链路的中心载频(MHz)", "dl_freq": "下行链路的中心载频(MHz)",
         "ul_bw": "小区上行系统频域带宽(MHz)", "dl_bw": "小区下行系统频域带宽(MHz)",
         "pci": "物理小区识别码", "tac": "跟踪区码", "name": "用户标识"},
     "ExternalNRCellCU": {
         "network": "NR", "gnb": "目标基站标识", "cell": "目标小区标识",
+        "source_id": "源基站标识", "source_plmn": "源公共陆地移动网络标识号",
         "plmn": "目标公共陆地移动网络标识号", "ssb_freq": "NRFreq的SSB的频点",
         "pci": "物理小区ID", "tac": "跟踪区域码", "name": "用户标识"},
     "ExternalEutranCellFDD": {
         "network": "LTE", "enb": "eNodeB标识", "cell": "小区标识",
+        "source_id": "源基站标识", "source_plmn": "源公共陆地移动网络标识号",
         "plmn": "PLMN", "ul_freq": "上行中心载频", "dl_freq": "下行中心载频",
         "ul_bw": "上行系统带宽", "dl_bw": "下行系统带宽",
         "pci": "物理小区ID", "tac": "跟踪区域码", "name": "用户标识"},
@@ -967,6 +971,22 @@ def _ingest_rancm_external(sheet: "rancm_reader.RancmSheet", wb_id: str, user_id
             enb_id, gnb_id = None, cell_key.norm_id(g("gnb"))
             plmn = g("plmn")
             mcc, mnc = cell_key.parse_plmn(plmn)
+
+        # 源基站：外部邻区是「源基站定义的目标外部小区」，不是源小区自身
+        source_enb_id = source_gnb_id = source_mcc = source_mnc = None
+        source_plmn = g("source_plmn")
+        if source_plmn:
+            source_mcc, source_mnc = cell_key.parse_plmn(source_plmn)
+        source_id = g("source_id")
+        if source_id:
+            source_gnb_id = cell_key.norm_id(source_id)
+        source_object = g("source_object")
+        if source_object:
+            plmn_part, _, id_part = source_object.partition("_")
+            if id_part:
+                if "-" in plmn_part:
+                    source_mcc, source_mnc = cell_key.parse_plmn(plmn_part)
+                source_enb_id = cell_key.norm_id(id_part)
         cell_id = cell_key.norm_id(g("cell"))
         if not cell_id or (cmap["network"] == "LTE" and not enb_id) or \
            (cmap["network"] == "NR" and not gnb_id):
@@ -975,6 +995,8 @@ def _ingest_rancm_external(sheet: "rancm_reader.RancmSheet", wb_id: str, user_id
         rows.append({
             "workbook_id": wb_id, "user_id": user_id, "city": city, "operator": operator,
             "relation_sheet": sheet.sheet_name, "network_type": cmap["network"],
+            "source_enb_id": source_enb_id, "source_gnb_id": source_gnb_id,
+            "source_mcc": source_mcc, "source_mnc": source_mnc,
             "enb_id": enb_id or None, "gnb_id": gnb_id or None, "cell_id": cell_id,
             "mcc": mcc or None, "mnc": mnc or None, "plmn": plmn,
             "cell_name": g("name"),
@@ -1383,3 +1405,85 @@ def delete_dataset(workbook_id: str, user=None, *, notify_sync: bool = True) -> 
     from . import catalog
     catalog.invalidate_cache()
     return True
+
+
+def backfill_external_source_rows() -> int:
+    """存量外部小区行回填源基站：重新读取邻区包 External sheet，不重灌整包。"""
+    db = SessionLocal()
+    try:
+        pending = db.query(StationExternalRow).filter(
+            StationExternalRow.source_enb_id.is_(None),
+            StationExternalRow.source_gnb_id.is_(None),
+        ).all()
+        if not pending:
+            return 0
+        by_workbook: Dict[str, List[StationExternalRow]] = {}
+        for row in pending:
+            by_workbook.setdefault(row.workbook_id, []).append(row)
+
+        updated = 0
+        for wb_id, wb_rows in by_workbook.items():
+            path = next(
+                (p for suffix in (".zip", ".xlsx", ".xls")
+                 if (p := settings.UPLOAD_DIR / f"{wb_id}{suffix}").is_file()),
+                None,
+            )
+            if path is None:
+                continue
+            sources: Dict[Tuple[str, str], Tuple[Optional[str], Optional[str], Optional[str], Optional[str]]] = {}
+            for sheet in rancm_reader.read_rancm_package(
+                path, _open_data_files(path, allow_multiple=True)
+            ):
+                cmap = _EXTERNAL_COLMAP.get(sheet.sheet_name)
+                if cmap is None:
+                    continue
+                for raw in sheet.df.to_dict("records"):
+                    def g(key: str) -> Optional[str]:
+                        col = cmap.get(key)
+                        return _clean(raw.get(col)) if col else None
+
+                    target_id = cell_key.norm_id(g("enb") or g("gnb"))
+                    cell_id = cell_key.norm_id(g("cell"))
+                    if not target_id or not cell_id:
+                        continue
+                    src_enb = src_gnb = src_mcc = src_mnc = None
+                    source_plmn = g("source_plmn")
+                    if source_plmn:
+                        src_mcc, src_mnc = cell_key.parse_plmn(source_plmn)
+                    source_id = g("source_id")
+                    if source_id:
+                        src_gnb = cell_key.norm_id(source_id)
+                    source_object = g("source_object")
+                    if source_object:
+                        plmn_part, _, id_part = source_object.partition("_")
+                        if id_part:
+                            if "-" in plmn_part:
+                                src_mcc, src_mnc = cell_key.parse_plmn(plmn_part)
+                            src_enb = cell_key.norm_id(id_part)
+                    sources[(target_id, cell_id)] = (src_enb, src_gnb, src_mcc, src_mnc)
+
+            mappings = []
+            for row in wb_rows:
+                key = (str(row.enb_id or row.gnb_id or ""), str(row.cell_id or ""))
+                values = sources.get(key)
+                if not values or not any(values):
+                    continue
+                mappings.append({
+                    "id": row.id,
+                    "source_enb_id": values[0],
+                    "source_gnb_id": values[1],
+                    "source_mcc": values[2],
+                    "source_mnc": values[3],
+                })
+            if mappings:
+                db.bulk_update_mappings(StationExternalRow, mappings)
+                db.commit()
+                updated += len(mappings)
+        logger.info("存量外部小区源基站回填 %d 行", updated)
+        return updated
+    except Exception:
+        db.rollback()
+        logger.warning("存量外部小区源基站回填失败", exc_info=True)
+        return 0
+    finally:
+        db.close()
