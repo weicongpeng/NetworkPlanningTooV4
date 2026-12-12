@@ -20,7 +20,7 @@ import logging
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, func, or_, select
 
 from app.algorithms.distance_calculator import DistanceCalculator
 from app.algorithms.neighbor_planning_v1_service import (
@@ -51,7 +51,7 @@ logger = logging.getLogger(__name__)
 
 # 外部小区 57 万行不能整对象 ORM 物化：只取核查需要的列
 _EXTERNAL_COLUMNS = (
-    "workbook_id", "relation_sheet", "network_type",
+    "id", "workbook_id", "relation_sheet", "network_type",
     "source_enb_id", "source_gnb_id", "source_mcc", "source_mnc",
     "enb_id", "gnb_id", "cell_id", "mcc", "mnc", "plmn", "cell_name",
     "ul_freq", "dl_freq", "ul_bw", "dl_bw", "pci", "tac", "ssb_freq",
@@ -288,11 +288,31 @@ class NeighborCheckService:
                 ext_cond = or_(*conds)
             external_rows: List[Any] = []
             if ext_cond is not None:
+                # 同一源/目标/PLMN 可能有多次导入的重复配置；只取最新一行，
+                # 否则旧批次的错误值会被当成独立问题重复上报（NR/LTE 三类表同口径）。
+                latest_ids = (
+                    _base(StationExternalRow).filter(ext_cond)
+                    .with_entities(func.max(StationExternalRow.id).label("latest_id"))
+                    .group_by(
+                        StationExternalRow.source_enb_id,
+                        StationExternalRow.source_gnb_id,
+                        StationExternalRow.mcc,
+                        StationExternalRow.mnc,
+                        StationExternalRow.enb_id,
+                        StationExternalRow.gnb_id,
+                        StationExternalRow.cell_id,
+                        StationExternalRow.network_type,
+                        StationExternalRow.relation_sheet,
+                    )
+                    .subquery()
+                )
                 ext_entities = [getattr(StationExternalRow, name) for name in _EXTERNAL_COLUMNS]
                 external_rows = [
                     SimpleNamespace(**dict(zip(_EXTERNAL_COLUMNS, row)))
-                    for row in _base(StationExternalRow).filter(ext_cond)
-                    .with_entities(*ext_entities).distinct().yield_per(5000)
+                    for row in _base(StationExternalRow).filter(
+                        ext_cond,
+                        StationExternalRow.id.in_(select(latest_ids.c.latest_id)),
+                    ).with_entities(*ext_entities).yield_per(5000)
                 ]
             has_ext = _base(StationExternalRow).first() is not None
 

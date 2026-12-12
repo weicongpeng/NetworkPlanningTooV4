@@ -154,6 +154,14 @@ def test_external_scope_and_mismatch(env):
     assert rows[0]["bSectorName"] == "小区1"
 
 
+def test_external_duplicate_uses_latest_import(env):
+    """同一外部小区多次导入时只按最新配置核查，旧批次错误值不再误报。"""
+    _ext(env, "1", "1", pci="99", tac="100", dl_freq="100")   # 过期行
+    _ext(env, "1", "1", pci="10", tac="100", dl_freq="100")   # 最新行与工参一致
+    res = _service().run(env["sites"], ["1_1"], _params(), CITY, OPERATOR)
+    assert res["results"]["external_mismatch"] == []
+
+
 def test_external_5g_to_4g_rule_excluded_from_lte(env):
     """5G包里的「5G到4G外部数据」归 NR 来源，不进入 LTE 核查结果。"""
     db = env["db"]["session"]()
