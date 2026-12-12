@@ -13,7 +13,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from sqlalchemy import and_, func, insert, or_
 
-from app.models.database import TaskResult, TaskResultRow, TaskResultSourceGroup
+from app.models.database import Sector, Site, TaskResult, TaskResultRow, TaskResultSourceGroup
 
 logger = logging.getLogger(__name__)
 
@@ -894,6 +894,72 @@ def _update_result_metadata(task_id: str, task_type: str, result: Dict[str, Any]
             TaskResult.applied_values_json: task_manager._dump_meta_json(applied_values),
         }, synchronize_session=False)
         db.commit()
+    finally:
+        db.close()
+
+
+def backfill_neighbor_check_vendors() -> int:
+    """给旧邻区核查结果补厂家（全量工参「第一分组」），只改明细 record_blob。"""
+    db = _new_session()
+    try:
+        task_ids = [
+            row[0] for row in db.query(TaskResult.task_id).filter(
+                TaskResult.task_type == "neighbor_check",
+                TaskResult.status == "completed",
+            ).all()
+        ]
+        if not task_ids:
+            return 0
+
+        by_cell: Dict[Tuple[str, str], str] = {}
+        by_name: Dict[Tuple[str, str], str] = {}
+        for site_id, sector_id, name, vendor in db.query(
+            Site.site_id, Sector.sector_id, Sector.name, Sector.first_group
+        ).join(Site, Site.id == Sector.site_id_fk).all():
+            if not vendor:
+                continue
+            by_cell[(str(site_id or ""), str(sector_id or ""))] = vendor
+            by_name[(str(sector_id or ""), str(name or ""))] = vendor
+        if not by_cell:
+            return 0
+
+        row_ids = [
+            row[0] for row in db.query(TaskResultRow.id).filter(
+                TaskResultRow.task_id.in_(task_ids),
+                TaskResultRow.category.isnot(None),
+            ).all()
+        ]
+        updated = 0
+        for start in range(0, len(row_ids), 2000):
+            mappings = []
+            for row in db.query(TaskResultRow).filter(
+                TaskResultRow.id.in_(row_ids[start:start + 2000])
+            ).all():
+                record = _decode_record(row.record_blob)
+                if not record or "aVendor" in record:
+                    continue
+                for prefix in ("a", "b"):
+                    site = str(record.get(f"{prefix}SiteId") or "")
+                    cell = str(record.get(f"{prefix}SectorId") or "")
+                    name = str(record.get(f"{prefix}SectorName") or "")
+                    record[f"{prefix}Vendor"] = (
+                        by_cell.get((site, cell)) or by_name.get((cell, name)) or ""
+                    )
+                payload = json.dumps(record, ensure_ascii=False, default=str).encode("utf-8")
+                mappings.append({
+                    "id": row.id,
+                    "record_blob": zlib.compress(payload, 1),
+                })
+            if mappings:
+                db.bulk_update_mappings(TaskResultRow, mappings)
+                db.commit()
+                updated += len(mappings)
+        logger.info("[TaskResultIndex] 邻区核查结果厂家回填 %d 行", updated)
+        return updated
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        logger.warning("[TaskResultIndex] 邻区核查结果厂家回填失败: %s", exc)
+        return 0
     finally:
         db.close()
 

@@ -129,6 +129,8 @@ describe('NeighborCheckResultPanel', () => {
     expect(screen.getByRole('columnheader', { name: '外部值' })).toBeTruthy()
     expect(screen.getByRole('columnheader', { name: '工参值' })).toBeTruthy()
     expect(screen.getByRole('columnheader', { name: '来源文件' })).toBeTruthy()
+    expect(screen.queryByRole('columnheader', { name: '小区ID' })).toBeNull()
+    expect(screen.queryByRole('columnheader', { name: '小区名称' })).toBeNull()
   })
 
   it('搜索在导出左侧，导出下拉提供全部导出与导出当前类别', () => {
