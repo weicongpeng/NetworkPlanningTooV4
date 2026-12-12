@@ -170,9 +170,9 @@ def _neighbor_check_result():
     pair = {
         "checkType": "too_far", "checkTypeName": "过远邻区", "networkType": "LTE",
         "relationType": "LTE-LTE",
-        "aSiteId": "S1", "aSectorId": "1", "aSectorName": "A", "aPci": 10,
+        "aSiteId": "S1", "aSiteName": "站点A", "aSectorId": "1", "aSectorName": "A", "aPci": 10,
         "aFrequency": 1850, "aCoverageType": "室外",
-        "bSiteId": "S2", "bSectorId": "1", "bSectorName": "B", "bPci": 11,
+        "bSiteId": "S2", "bSiteName": "站点B", "bSectorId": "1", "bSectorName": "B", "bPci": 11,
         "bFrequency": 1850, "bCoverageType": "室外",
         "distanceM": 5100.0, "reason": "过远",
     }
@@ -220,6 +220,13 @@ def test_neighbor_check_index_category_paging_and_search(index_db):
     page = index_service.query_rows("t-nc", "neighbor_check", page=1, page_size=10,
                                     category="too_far", filters={"aCoverageType": "室分"})
     assert page["total"] == 0
+
+    page = index_service.query_rows("t-nc", "neighbor_check", page=1, page_size=10,
+                                    category="too_far", filters={"aSiteName": "站点A"})
+    assert page["total"] == 1
+    page = index_service.query_rows("t-nc", "neighbor_check", page=1, page_size=10,
+                                    category="too_far", filters={"bSiteName": "站点B"})
+    assert page["total"] == 1
 
     rows = list(index_service.iter_category_rows("t-nc", "too_far"))
     assert len(rows) == 1 and rows[0]["bSiteId"] == "S2"

@@ -295,6 +295,7 @@ def init_db():
             "PRAGMA table_info(task_result_rows)").fetchall()]
         if trr_cols:
             for col_name, col_type in (
+                ("a_site_name", "VARCHAR(255)"), ("b_site_name", "VARCHAR(255)"),
                 ("a_vendor", "VARCHAR(100)"), ("b_vendor", "VARCHAR(100)"),
                 ("a_coverage_type", "VARCHAR(40)"), ("b_coverage_type", "VARCHAR(40)"),
                 ("neighbor_count", "VARCHAR(40)"), ("rule", "VARCHAR(100)"),

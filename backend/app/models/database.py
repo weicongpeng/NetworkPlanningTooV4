@@ -381,6 +381,8 @@ class TaskResultRow(Base):
     target_freq = Column(String(40), nullable=True)
     distance = Column(String(40), nullable=True)
     # 邻区核查（结果表搜索列）
+    a_site_name = Column(String(255), nullable=True)
+    b_site_name = Column(String(255), nullable=True)
     a_vendor = Column(String(100), nullable=True)
     b_vendor = Column(String(100), nullable=True)
     a_coverage_type = Column(String(40), nullable=True)
