@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, Download, GripVertical, Loader2, Search } from 'lucide-react'
+import { Check, ChevronDown, Download, GripVertical, Loader2, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 /** 虚拟滚动配置（与 PCI核查结果表一致） */
@@ -252,9 +252,13 @@ export function NeighborCheckResultTable({
               disabled={exportState !== 'idle'}
               className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm bg-muted hover:bg-muted/80 disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <Download size={16} />
               {exportState === 'exporting'
-                ? (t('neighborCheck.exporting') || '导出中')
+                ? <Loader2 size={16} className="animate-spin text-primary" />
+                : exportState === 'success'
+                  ? <Check size={16} className="text-green-600" />
+                  : <Download size={16} />}
+              {exportState === 'exporting'
+                ? (t('neighborCheck.exporting') || '导出中...')
                 : exportState === 'success'
                   ? (t('neighborCheck.exportSuccess') || '已导出')
                   : (t('neighborCheck.export') || '导出')}

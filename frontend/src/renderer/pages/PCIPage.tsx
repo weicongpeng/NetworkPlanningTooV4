@@ -182,6 +182,7 @@ export function PCIPage() {
 
   const [applyingToParams, setApplyingToParams] = useState(false)
   const [applySuccess, setApplySuccess] = useState(false)
+  const [exportState, setExportState] = useState<'idle' | 'exporting' | 'success'>('idle')
 
   // 批量操作状态
   const [selectedCount, setSelectedCount] = useState(0)
@@ -913,7 +914,9 @@ export function PCIPage() {
 
   const handleExport = async () => {
     const exportTaskId = taskId || currentTaskResult?.taskId
-    if (!exportTaskId) return
+    if (!exportTaskId || exportState !== 'idle') return
+    setError(null)
+    setExportState('exporting')
     try {
       const blob = await pciApi.export(exportTaskId, 'xlsx')
       const url = window.URL.createObjectURL(blob)
@@ -928,7 +931,10 @@ export function PCIPage() {
       a.click()
       document.body.removeChild(a)
       window.URL.revokeObjectURL(url)
+      setExportState('success')
+      setTimeout(() => setExportState('idle'), 2000)
     } catch (err: any) {
+      setExportState('idle')
       setError((t('pci.exportFailed') || '导出失败: ') + (err.message || '未知错误'))
     }
   }
@@ -1594,9 +1600,27 @@ export function PCIPage() {
                           <Search size={14} />
                           {t('pci.search') || '搜索'}
                         </button>
-                        <button onClick={handleExport} className="flex items-center justify-center gap-2 px-4 py-2 bg-card border border-border rounded-lg hover:bg-muted/80 transition-colors disabled:opacity-50 disabled:cursor-not-allowed text-xs font-medium whitespace-nowrap">
-                          <Download size={14} />
-                          {t('pci.export') || '导出'}
+                        <button
+                          onClick={handleExport}
+                          disabled={exportState !== 'idle'}
+                          className={`flex items-center justify-center gap-2 px-4 py-2 rounded-lg transition-colors disabled:cursor-not-allowed text-xs font-medium whitespace-nowrap ${
+                            exportState === 'exporting'
+                              ? 'bg-primary/10 text-primary border border-primary/30'
+                              : exportState === 'success'
+                                ? 'bg-green-500/10 text-green-600 border border-green-500/30'
+                                : 'bg-card border border-border hover:bg-muted/80'
+                          }`}
+                        >
+                          {exportState === 'exporting'
+                            ? <Loader2 size={14} className="animate-spin" />
+                            : exportState === 'success'
+                              ? <Check size={14} />
+                              : <Download size={14} />}
+                          {exportState === 'exporting'
+                            ? (t('pci.exporting') || '导出中...')
+                            : exportState === 'success'
+                              ? (t('pci.exportSuccess') || '已导出')
+                              : (t('pci.export') || '导出')}
                         </button>
                         <button
                           onClick={handleApplyToParams}

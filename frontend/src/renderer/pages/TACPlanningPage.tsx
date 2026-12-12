@@ -93,6 +93,7 @@ export function TACPlanningPage() {
     const cellFileInputRef = useRef<HTMLInputElement>(null)
     const viewedTaskIdRef = useRef<string | null>(null)
     const [resultLoading, setResultLoading] = useState(false) // 结果页加载动画
+    const [exportState, setExportState] = useState<'idle' | 'exporting' | 'success'>('idle')
     const errorCountRef = useRef(0)
     const [selectedCount, setSelectedCount] = useState(0)
     const [unappliedCount, setUnappliedCount] = useState(0)
@@ -551,8 +552,9 @@ export function TACPlanningPage() {
     }
 
     const handleExport = async (format: 'xlsx' | 'csv' = 'xlsx') => {
-        if (!taskId) return
-
+        if (!taskId || exportState !== 'idle') return
+        setError(null)
+        setExportState('exporting')
         try {
             const blob = await tacPlanningApi.export(taskId, format)
             const url = window.URL.createObjectURL(blob)
@@ -580,7 +582,10 @@ export function TACPlanningPage() {
             }, 100)
 
             setResult((prev: TACResultData | null) => prev ? { ...prev, exportPath: filename } : null)
+            setExportState('success')
+            setTimeout(() => setExportState('idle'), 2000)
         } catch (err: any) {
+            setExportState('idle')
             setError((t('tacPlanning.exportFailed') || '导出失败:') + (err.message || (t('tacPlanning.unknownError') || '未知错误')))
         }
     }
@@ -1259,10 +1264,27 @@ export function TACPlanningPage() {
                                             {taskResult.status === 'completed' && (
                                                 <button
                                                     onClick={() => handleExport('xlsx')}
-                                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors text-xs bg-card border border-border hover:bg-muted/80"
+                                                    disabled={exportState !== 'idle'}
+                                                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors text-xs disabled:cursor-not-allowed ${
+                                                        exportState === 'exporting'
+                                                            ? 'bg-primary/10 text-primary border border-primary/30'
+                                                            : exportState === 'success'
+                                                                ? 'bg-green-500/10 text-green-600 border border-green-500/30'
+                                                                : 'bg-card border border-border hover:bg-muted/80'
+                                                    }`}
                                                 >
-                                                    <Download size={12} />
-                                                    <span>{t('tacPlanning.export') || '导出'}</span>
+                                                    {exportState === 'exporting'
+                                                        ? <Loader2 size={12} className="animate-spin" />
+                                                        : exportState === 'success'
+                                                            ? <Check size={12} />
+                                                            : <Download size={12} />}
+                                                    <span>
+                                                        {exportState === 'exporting'
+                                                            ? (t('tacPlanning.exporting') || '导出中...')
+                                                            : exportState === 'success'
+                                                                ? (t('tacPlanning.exportSuccess') || '已导出')
+                                                                : (t('tacPlanning.export') || '导出')}
+                                                    </span>
                                                 </button>
                                             )}
                                         </div>
