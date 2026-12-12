@@ -54,7 +54,7 @@ def env(assistant_db):
                       longitude=lon, latitude=lat, pci=int(sid) * 10, tac=100,
                       frequency=100, azimuth=0, cell_cover_type=1))
         db.commit()
-        sites.append(_site(lon, lat, [("1", f"小区{sid}", int(sid) * 10, {})], sid))
+        sites.append(_site(lon, lat, [("1", f"小区{sid}", int(sid) * 10, {"first_group": "华为"})], sid))
     db.close()
     return {"db": assistant_db, "sites": sites}
 
@@ -94,6 +94,7 @@ def test_too_far_boundary(env):
     assert len(rows) == 1
     assert rows[0]["aSiteId"] == "1" and rows[0]["bSiteId"] == "3"
     assert rows[0]["distanceM"] > 3000
+    assert rows[0]["aVendor"] == "华为" and rows[0]["bVendor"] == "华为"
     # 门限放宽到 6km：两对都不报
     res = _service().run(env["sites"], ["1_1"], _params(max_neighbor_distance_km=6.0),
                          CITY, OPERATOR)
@@ -148,6 +149,22 @@ def test_external_scope_and_mismatch(env):
     assert rows[0]["aSiteId"] == "1"
     assert rows[0]["field"] == "物理小区识别码"
     assert rows[0]["externalValue"] == "99" and rows[0]["workparamsValue"] == "10"
+
+
+def test_external_5g_to_4g_rule_excluded_from_lte(env):
+    """5G包里的「5G到4G外部数据」归 NR 来源，不进入 LTE 核查结果。"""
+    db = env["db"]["session"]()
+    db.add(Workbook(id="wb-5g-ext", user_id=1, city=CITY, operator=OPERATOR,
+                    name="cfgCellRelation_NR-5G.xlsx", file_type="station_neighbors",
+                    status="ready", created_at="2026-12-10T00:00:00"))
+    db.commit()
+    db.close()
+    _ext(env, "1", "1", workbook_id="wb-5g-ext",
+         relation_sheet="ExternalEutranCellFDD", plmn="460-11",
+         pci="99", tac="100", ul_freq="100", dl_freq="100",
+         ul_bw="10M", dl_bw="10M")
+    res = _service().run(env["sites"], ["1_1"], _params(), CITY, OPERATOR)
+    assert res["results"]["external_mismatch"] == []
 
 
 def test_external_no_data_note(env):
@@ -351,3 +368,23 @@ def test_save_indexed_result_skips_giant_result_json(env, monkeypatch):
         assert task_manager.delete_task(task_id)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+async def test_export_endpoint_awaits_async_exporter(monkeypatch, tmp_path):
+    """索引就绪时导出端点必须 await async 导出函数，不能返回 coroutine。"""
+    from fastapi.responses import FileResponse
+    from app.api.v1.endpoints import neighbor_check as endpoint
+    from app.services import export_service as exporter
+    from app.services import task_result_index_service as index_service
+
+    expected = FileResponse(path=tmp_path / "export.csv", media_type="text/csv")
+    monkeypatch.setattr(index_service, "is_ready", lambda task_id: True)
+
+    async def fake_export(task_id, result, format, check_type):
+        assert result is None and format == "csv" and check_type == "none"
+        return expected
+
+    monkeypatch.setattr(exporter, "export_neighbor_check_result", fake_export)
+    actual = await endpoint.export_neighbor_check_result("t-export", "csv", "none", None)
+    assert actual is expected

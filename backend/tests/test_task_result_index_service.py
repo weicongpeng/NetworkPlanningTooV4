@@ -214,6 +214,13 @@ def test_neighbor_check_index_category_paging_and_search(index_db):
                                     category="too_far", filters={"aSectorName": "C"})
     assert page["total"] == 0
 
+    page = index_service.query_rows("t-nc", "neighbor_check", page=1, page_size=10,
+                                    category="too_far", filters={"aCoverageType": "室外"})
+    assert page["total"] == 1
+    page = index_service.query_rows("t-nc", "neighbor_check", page=1, page_size=10,
+                                    category="too_far", filters={"aCoverageType": "室分"})
+    assert page["total"] == 0
+
     rows = list(index_service.iter_category_rows("t-nc", "too_far"))
     assert len(rows) == 1 and rows[0]["bSiteId"] == "S2"
 
@@ -304,3 +311,26 @@ def test_drop_inline_results_skips_tasks_without_sidecar(index_db, tmp_path, mon
         db.close()
     assert values["t-backed"] is None
     assert values["t-no-sidecar"] is not None
+
+
+def test_neighbor_check_external_rule_search(index_db):
+    """外部表规则此前不在索引列里，搜索框输入后无结果。"""
+    row = {
+        "checkType": "external_mismatch", "networkType": "LTE",
+        "rule": "5G到4G外部数据", "aSiteId": "S1", "aSectorName": "A",
+        "field": "下行中心载频", "externalValue": "1867.5",
+    }
+    result = {"summary": {"external_mismatch": 1},
+              "results": {"external_mismatch": [row]}}
+    _add_task(index_db, "t-rule", "neighbor_check", result,
+              {"totalCells": 1, "cellCount": 1, "summary": result["summary"]})
+    index_service.index_task_result("t-rule", "neighbor_check", result)
+
+    page = index_service.query_rows("t-rule", "neighbor_check",
+                                    category="external_mismatch",
+                                    filters={"rule": "5G到4G"})
+    assert page["total"] == 1
+    page = index_service.query_rows("t-rule", "neighbor_check",
+                                    category="external_mismatch",
+                                    filters={"rule": "4G到4G"})
+    assert page["total"] == 0

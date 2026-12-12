@@ -1489,7 +1489,9 @@ export function PCIPage() {
                           uploading={cellFileUploading}
                           disabled={wizardStep !== 'cells_selected' || isRunning}
                           showFullParamColumns
+                          enableColumnSearch
                           columnLabels={{
+                            search: t('common.search') || '搜索',
                             siteId: t('pci.siteId') || '基站ID',
                             cellId: t('pci.sectorId') || '小区ID',
                             cellName: t('pci.sectorName') || '小区名称',

@@ -34,6 +34,7 @@ const PAIR_COLUMNS: ResultColumn[] = [
   { key: 'aSiteName', label: '源基站名称', defaultWidth: 150 },
   { key: 'aSectorId', label: '源小区ID', defaultWidth: 90 },
   { key: 'aSectorName', label: '源小区名称', defaultWidth: 170 },
+  { key: 'aVendor', label: '厂家-源', defaultWidth: 100 },
   { key: 'aPci', label: '源小区PCI', defaultWidth: 80 },
   { key: 'aFrequency', label: '源小区频点', defaultWidth: 90 },
   { key: 'aCoverageType', label: '源小区覆盖类型', defaultWidth: 100 },
@@ -41,6 +42,7 @@ const PAIR_COLUMNS: ResultColumn[] = [
   { key: 'bSiteName', label: '目标基站名称', defaultWidth: 150 },
   { key: 'bSectorId', label: '目标小区ID', defaultWidth: 90 },
   { key: 'bSectorName', label: '目标小区名称', defaultWidth: 170 },
+  { key: 'bVendor', label: '厂家-目标', defaultWidth: 100 },
   { key: 'bPci', label: '目标小区PCI', defaultWidth: 80 },
   { key: 'bFrequency', label: '目标小区频点', defaultWidth: 90 },
   { key: 'bCoverageType', label: '目标小区覆盖类型', defaultWidth: 100 },
@@ -54,6 +56,7 @@ const CELL_COLUMNS: ResultColumn[] = [
   { key: 'aSiteName', label: '基站名称', defaultWidth: 150 },
   { key: 'aSectorId', label: '小区ID', defaultWidth: 90 },
   { key: 'aSectorName', label: '小区名称', defaultWidth: 170 },
+  { key: 'aVendor', label: '厂家', defaultWidth: 100 },
   { key: 'aPci', label: '小区PCI', defaultWidth: 80 },
   { key: 'aFrequency', label: '小区频点', defaultWidth: 90 },
   { key: 'aCoverageType', label: '小区覆盖类型', defaultWidth: 100 },
@@ -68,6 +71,7 @@ const EXTERNAL_COLUMNS: ResultColumn[] = [
   { key: 'aSiteName', label: '基站名称', defaultWidth: 150 },
   { key: 'aSectorId', label: '小区ID', defaultWidth: 90 },
   { key: 'aSectorName', label: '小区名称', defaultWidth: 170 },
+  { key: 'aVendor', label: '厂家', defaultWidth: 100 },
   { key: 'cellKey', label: '外部小区主键', defaultWidth: 140 },
   { key: 'field', label: '不一致字段', defaultWidth: 140 },
   { key: 'externalValue', label: '外部值', defaultWidth: 100 },
@@ -147,7 +151,12 @@ export function NeighborCheckResultTable({
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [exportMenuOpen])
 
-  const columnLabel = (column: ResultColumn) => t(`neighborCheck.column.${column.key}`) || column.label
+  // 邻区对类别用「源/目标」口径，其它类别去掉「源」前缀；i18n 按作用域分键
+  const columnScope = checkType === 'too_far' || checkType === 'missing' || checkType === 'one_way'
+    ? 'pair'
+    : checkType === 'external_mismatch' ? 'external' : 'cell'
+  const columnLabel = (column: ResultColumn) =>
+    t(`neighborCheck.column.${columnScope}.${column.key}`) || t(`neighborCheck.column.${column.key}`) || column.label
 
   // 搜索走服务端：输入防抖后上抛条件，由页面按类别+条件重新分页查询
   const filtersRef = useRef(searchFilters)

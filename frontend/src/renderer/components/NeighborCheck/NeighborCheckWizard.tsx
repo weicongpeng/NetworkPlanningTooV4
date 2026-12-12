@@ -188,6 +188,7 @@ export function NeighborCheckWizard(props: NeighborCheckWizardProps) {
                 uploading={cellFileUploading}
                 disabled={wizardStep !== 'cells_selected' || isRunning}
                 enableColumnSearch
+                showFullParamColumns
                 columnLabels={{
                   search: t('neighborCheck.search') || '搜索',
                   siteId: t('neighborCheck.siteId') || '基站ID',
@@ -195,6 +196,9 @@ export function NeighborCheckWizard(props: NeighborCheckWizardProps) {
                   cellName: t('neighborCheck.cellName') || '小区名称',
                   cellFreq: t('neighborCheck.cellFreq') || '频点',
                   cellPci: t('neighborCheck.cellPci') || 'PCI',
+                  operator: t('common.operator') || '运营商',
+                  district: t('common.district') || '区县',
+                  vendor: t('common.vendor') || '厂家',
                   cellLng: t('neighborCheck.cellLng') || '经度',
                   cellLat: t('neighborCheck.cellLat') || '纬度',
                   selectAll: t('neighborCheck.selectAll') || '全选',

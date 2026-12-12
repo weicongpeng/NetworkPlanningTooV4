@@ -1262,7 +1262,8 @@ export function TACPage() {
                         uploading={cellFileUploading}
                         disabled={wizardStep !== 'cells_selected' || isRunning}
                         showFullParamColumns
-                        columnLabels={{ siteId: t('tac.siteId') || '基站ID', cellId: t('tac.cellId') || '小区ID', cellName: t('tac.cellName') || '小区名称', cellFreq: t('tac.cellFreq') || '频点', cellPci: t('tac.cellPci') || 'PCI', operator: t('common.operator') || '运营商', district: t('common.district') || '区县', vendor: t('common.vendor') || '厂家', cellLng: t('tac.cellLng') || '经度', cellLat: t('tac.cellLat') || '纬度', selectAll: t('tac.selectAll') || '全选', clearSelections: t('tac.clearSelections') || '清空选择', uploadCellFile: t('tac.uploadCellFile') || '上传待规划小区文件', downloadCellTemplate: t('tac.downloadCellTemplate') || '下载待规划小区模板' }}
+                        enableColumnSearch
+                        columnLabels={{ search: t('common.search') || '搜索', siteId: t('tac.siteId') || '基站ID', cellId: t('tac.cellId') || '小区ID', cellName: t('tac.cellName') || '小区名称', cellFreq: t('tac.cellFreq') || '频点', cellPci: t('tac.cellPci') || 'PCI', operator: t('common.operator') || '运营商', district: t('common.district') || '区县', vendor: t('common.vendor') || '厂家', cellLng: t('tac.cellLng') || '经度', cellLat: t('tac.cellLat') || '纬度', selectAll: t('tac.selectAll') || '全选', clearSelections: t('tac.clearSelections') || '清空选择', uploadCellFile: t('tac.uploadCellFile') || '上传待规划小区文件', downloadCellTemplate: t('tac.downloadCellTemplate') || '下载待规划小区模板' }}
                       />
                       </div>
                     </div>

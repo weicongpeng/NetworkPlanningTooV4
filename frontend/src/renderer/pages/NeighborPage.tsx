@@ -1837,7 +1837,8 @@ export function NeighborPage() {
                         uploading={cellFileUploading}
                         disabled={wizardStep !== 'cells_selected' || isRunning}
                         showFullParamColumns
-                        columnLabels={{ siteId: i18n.sourceSiteId, cellId: i18n.sourceCellId, cellName: i18n.sourceCellName, cellFreq: i18n.cellFreq, cellPci: i18n.cellPci, operator: t('common.operator') || '运营商', district: t('common.district') || '区县', vendor: t('common.vendor') || '厂家', cellLng: i18n.cellLng, cellLat: i18n.cellLat, selectAll: i18n.selectAll, clearSelections: i18n.clearSelections, uploadCellFile: i18n.uploadCellFile, downloadCellTemplate: i18n.downloadCellTemplate }}
+                        enableColumnSearch
+                        columnLabels={{ search: t('common.search') || '搜索', siteId: i18n.sourceSiteId, cellId: i18n.sourceCellId, cellName: i18n.sourceCellName, cellFreq: i18n.cellFreq, cellPci: i18n.cellPci, operator: t('common.operator') || '运营商', district: t('common.district') || '区县', vendor: t('common.vendor') || '厂家', cellLng: i18n.cellLng, cellLat: i18n.cellLat, selectAll: i18n.selectAll, clearSelections: i18n.clearSelections, uploadCellFile: i18n.uploadCellFile, downloadCellTemplate: i18n.downloadCellTemplate }}
                       />
                       </div>
                     </div>

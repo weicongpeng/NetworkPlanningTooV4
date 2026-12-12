@@ -138,9 +138,9 @@ async def export_neighbor_check_result(
         from app.services.export_service import export_neighbor_check_result as do_export
 
         if index_service.is_ready(task_id):
-            return await run_in_threadpool(
-                do_export, task_id, None, format, check_type
-            )
+            # do_export 是 async 函数：不能用 run_in_threadpool 包装，
+            # 否则返回未 await 的 coroutine，FastAPI 编码时抛 500。
+            return await do_export(task_id, None, format, check_type)
         result = await run_in_threadpool(task_manager.get_task_result, task_id)
         if not result:
             raise HTTPException(status_code=404, detail="任务不存在")

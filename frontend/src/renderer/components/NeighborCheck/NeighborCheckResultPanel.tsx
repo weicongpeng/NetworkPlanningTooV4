@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { AlertCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { LoadingSpinner } from '../LoadingSpinner'
@@ -138,15 +139,6 @@ export function NeighborCheckResultPanel(props: NeighborCheckResultPanelProps) {
             />
           </div>
 
-          <div className="mb-3 p-2 rounded-md flex items-start gap-2 shrink-0 bg-amber-500/10 border border-amber-500/20">
-            <AlertCircle size={14} className="text-amber-600 flex-shrink-0 mt-0.5" />
-            <p className="text-[11px] text-amber-700">
-              {result.hasNeighborData === false
-                ? (t('neighborCheck.noNeighborDataNotice') || '尚未导入网管邻区关系数据：无邻区按 0 配置核查，过远/单向/漏配无现网对照。请在【数据管理】导入邻区关系包。')
-                : (t('neighborCheck.basedNotice') || '过远/单向/计数基于网管邻区关系数据；漏配基于邻区规划算法应配参考集（规划口径，非网管真值）。')}
-            </p>
-          </div>
-
           {(result.notes || []).length > 0 && (
             <div className="mb-3 p-2 rounded-md bg-muted/60 shrink-0">
               {(result.notes || []).map((note, i) => (
@@ -208,30 +200,55 @@ function SkippedStatCard({ label, total, checkedCount, skipped }: {
   skipped: SkippedCellInfo[]
 }) {
   const [open, setOpen] = useState(false)
+  const [position, setPosition] = useState({ top: 0, left: 0 })
   const ref = useRef<HTMLDivElement>(null)
+  const popoverRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!open) return
     const closeOnOutside = (event: MouseEvent) => {
-      if (!ref.current?.contains(event.target as Node)) setOpen(false)
+      const target = event.target as Node
+      if (!ref.current?.contains(target) && !popoverRef.current?.contains(target)) setOpen(false)
     }
+    const closeOnScroll = () => setOpen(false)
     document.addEventListener('mousedown', closeOnOutside)
-    return () => document.removeEventListener('mousedown', closeOnOutside)
+    window.addEventListener('resize', closeOnScroll)
+    window.addEventListener('scroll', closeOnScroll, true)
+    return () => {
+      document.removeEventListener('mousedown', closeOnOutside)
+      window.removeEventListener('resize', closeOnScroll)
+      window.removeEventListener('scroll', closeOnScroll, true)
+    }
   }, [open])
+
+  const toggle = () => {
+    if (!open && ref.current) {
+      const rect = ref.current.getBoundingClientRect()
+      setPosition({
+        top: rect.bottom + 6,
+        left: Math.max(8, Math.min(rect.left, window.innerWidth - 336)),
+      })
+    }
+    setOpen(prev => !prev)
+  }
 
   return (
     <div className="relative" ref={ref}>
       <button
         type="button"
-        onClick={() => setOpen(prev => !prev)}
+        onClick={toggle}
         className="w-full px-2.5 py-1.5 rounded-md bg-muted/50 text-left hover:bg-muted"
         title={label}
       >
         <p className="text-[10px] text-muted-foreground">{label}</p>
         <p className="text-sm font-semibold">{total}</p>
       </button>
-      {open && total > 0 && (
-        <div className="absolute left-0 top-full z-30 mt-1 w-80 max-w-[calc(100vw-3rem)] shadow-lg">
+      {open && total > 0 && createPortal(
+        <div
+          ref={popoverRef}
+          className="fixed z-[3000] w-80 max-w-[calc(100vw-1rem)] rounded-lg bg-card border border-border p-1 shadow-xl"
+          style={{ top: position.top, left: position.left }}
+        >
           <SkippedCellsNotice
             group="neighborCheck"
             skipped={skipped}
@@ -239,7 +256,8 @@ function SkippedStatCard({ label, total, checkedCount, skipped }: {
             skippedCount={total}
             compact
           />
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )

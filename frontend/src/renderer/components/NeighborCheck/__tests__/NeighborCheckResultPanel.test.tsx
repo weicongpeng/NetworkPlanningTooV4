@@ -6,6 +6,12 @@ const dict: Record<string, string> = {
   'neighborCheck.types.external_mismatch': '外部数据不一致',
   'neighborCheck.column.aSectorName': '源小区名称',
   'neighborCheck.column.bSectorName': '目标小区名称',
+  'neighborCheck.column.pair.aSectorName': '源小区名称',
+  'neighborCheck.column.pair.bSectorName': '目标小区名称',
+  'neighborCheck.column.pair.aVendor': '厂家-源',
+  'neighborCheck.column.pair.bVendor': '厂家-目标',
+  'neighborCheck.column.cell.aSectorName': '小区名称',
+  'neighborCheck.column.cell.aVendor': '厂家',
   'neighborCheck.column.distanceM': '源小区与目标小区距离(米)',
   'neighborCheck.column.field': '不一致字段',
   'neighborCheck.column.externalValue': '外部值',
@@ -22,7 +28,8 @@ const dict: Record<string, string> = {
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, optionsOrFallback?: string | Record<string, unknown>) => {
-      const raw = dict[key] ?? (typeof optionsOrFallback === 'string' ? optionsOrFallback : key)
+      const raw = dict[key] ?? (typeof optionsOrFallback === 'string' ? optionsOrFallback : undefined)
+      if (raw === undefined) return undefined
       if (!optionsOrFallback || typeof optionsOrFallback === 'string') return raw
       return raw.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => String(optionsOrFallback[name] ?? ''))
     },
@@ -34,9 +41,9 @@ import { NeighborCheckResultPanel } from '../NeighborCheckResultPanel'
 const PAIR_ROW = {
   networkType: 'LTE', relationType: 'LTE-LTE',
   aSiteId: 'S1', aSiteName: '站点1', aSectorId: '1', aSectorName: '小区1',
-  aPci: 10, aFrequency: 100, aCoverageType: '室外',
+  aVendor: '华为', aPci: 10, aFrequency: 100, aCoverageType: '室外',
   bSiteId: 'S3', bSiteName: '站点3', bSectorId: '1', bSectorName: '小区3',
-  bPci: 30, bFrequency: 100, bCoverageType: '室外',
+  bVendor: '中兴', bPci: 30, bFrequency: 100, bCoverageType: '室外',
   distanceM: 5100, reason: '过远',
 }
 
@@ -63,7 +70,7 @@ const RESULT = {
   results: { too_far: [PAIR_ROW], external_mismatch: [EXTERNAL_ROW] },
 }
 
-const renderPanel = (activeCategory: 'too_far' | 'external_mismatch') => {
+const renderPanel = (activeCategory: 'too_far' | 'external_mismatch' | 'none') => {
   const onExportAll = vi.fn()
   const onExportCsv = vi.fn()
   const view = render(
@@ -96,8 +103,17 @@ describe('NeighborCheckResultPanel', () => {
     expect(screen.getByRole('columnheader', { name: '源小区名称' })).toBeTruthy()
     expect(screen.getByRole('columnheader', { name: '目标小区名称' })).toBeTruthy()
     expect(screen.getByRole('columnheader', { name: '源小区与目标小区距离(米)' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '厂家-源' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '厂家-目标' })).toBeTruthy()
+    expect(screen.getByText('华为')).toBeTruthy()
     // 类别名只在页签出现一次，下方结果表不再重复标签
     expect(screen.getAllByText('过远邻区')).toHaveLength(1)
+  })
+
+  it('非邻区对类别列名不带「源」前缀', () => {
+    renderPanel('none')
+    expect(screen.getByRole('columnheader', { name: '小区名称' })).toBeTruthy()
+    expect(screen.queryByRole('columnheader', { name: '源小区名称' })).toBeNull()
   })
 
   it('跳过小区卡片点击后展示明细气泡', () => {

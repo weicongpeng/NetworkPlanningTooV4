@@ -56,6 +56,7 @@ def cell_columns(cell: Dict, prefix: str) -> Dict[str, Any]:
         f"{prefix}SiteName": cell["siteName"],
         f"{prefix}SectorId": cell["sectorId"],
         f"{prefix}SectorName": cell["sectorName"],
+        f"{prefix}Vendor": cell.get("vendor", ""),
         f"{prefix}Pci": cell["pci"],
         f"{prefix}Frequency": cell["frequency"],
         f"{prefix}CoverageType": "室分" if cell.get("isIndoor") else "室外",

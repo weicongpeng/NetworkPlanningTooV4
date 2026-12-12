@@ -120,7 +120,7 @@ class NeighborCheckService:
         self._progress(80)
         if params.enable_external:
             rows[CheckType.EXTERNAL_MISMATCH], ext_notes = self._check_external(
-                selected, by_key, external_rows, wb_names, index, has_ext)
+                selected, by_key, external_rows, wb_names, index, has_ext, params.network_type)
             notes.extend(ext_notes)
         if not has_nbr:
             notes.append("本组尚未导入该制式的网管邻区关系数据：无邻区按 0 配置核查，"
@@ -197,6 +197,7 @@ class NeighborCheckService:
                     "frequency": coerce_float(
                         sector.get("earfcn") or sector.get("frequency") or sector.get("ssb_frequency")
                     ),
+                    "vendor": str(sector.get("first_group") or sector.get("firstGroup") or "").strip(),
                     "azimuth": coerce_azimuth(sector.get("azimuth")),
                     "isIndoor": self._is_indoor(sector),
                     "raw": sector,
@@ -472,7 +473,8 @@ class NeighborCheckService:
             site["sectors"].append(cell["raw"])
         return list(by_site.values())
 
-    def _check_external(self, selected, by_key, external_rows, wb_names, index, has_ext):
+    def _check_external(self, selected, by_key, external_rows, wb_names, index, has_ext,
+                        network_type: str):
         """外部数据不一致：外部行主键命中勾选小区且归一化后字段不等（引擎同口径）"""
         selected_keys = {c["key"] for c in selected}
         rows: List[Dict] = []
@@ -483,6 +485,11 @@ class NeighborCheckService:
             row._wb_name = wb_names.get(row.workbook_id, "")
             rule_name, net, field_rules = external_checker._resolve_rule(row)
             if not field_rules:
+                continue
+            # 外部表按来源制式归口：5G包里的「5G到4G外部数据」不应出现在 LTE 核查结果
+            if network_type == "LTE" and rule_name.startswith("5G"):
+                continue
+            if network_type == "NR" and rule_name.startswith("4G"):
                 continue
             key = external_checker._external_key(row)
             cell_key_str = (index.resolve_cell_key("NR", (key[1][0], key[1][2], key[1][3]))

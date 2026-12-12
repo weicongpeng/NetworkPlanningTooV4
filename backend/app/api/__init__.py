@@ -426,6 +426,14 @@ async def lifespan(app: FastAPI):
                         logger.info(f"✅ 存量任务「已应用」标记回填完成: {applied} 条")
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(f"⚠️ 存量任务「已应用」标记回填失败: {exc}")
+                # 存量工参的「区县」（第二分组）旧版未落库，启动时按原 Excel 幂等回填
+                try:
+                    from app.services.data_service import data_service
+                    refreshed = data_service.backfill_sector_second_groups()
+                    if refreshed:
+                        logger.info(f"✅ 存量小区区县回填完成: {refreshed} 条")
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(f"⚠️ 存量小区区县回填失败: {exc}")
                 # 等启动流量稳定后再为旧任务补摘要/明细索引（一次只解析一份大结果）
                 try:
                     import time as _time

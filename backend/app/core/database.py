@@ -278,6 +278,21 @@ def init_db():
         if sec_cols and "second_group" not in sec_cols:
             conn.exec_driver_sql("ALTER TABLE sectors ADD COLUMN second_group VARCHAR(100)")
 
+        # 迁移：邻区核查结果表新增搜索列（覆盖之前无法过滤的覆盖类型/外部规则等）
+        trr_cols = [row[1] for row in conn.exec_driver_sql(
+            "PRAGMA table_info(task_result_rows)").fetchall()]
+        if trr_cols:
+            for col_name, col_type in (
+                ("a_coverage_type", "VARCHAR(40)"), ("b_coverage_type", "VARCHAR(40)"),
+                ("neighbor_count", "VARCHAR(40)"), ("rule", "VARCHAR(100)"),
+                ("cell_key", "VARCHAR(100)"), ("field", "VARCHAR(100)"),
+                ("external_value", "VARCHAR(100)"), ("workparams_value", "VARCHAR(100)"),
+                ("source_file", "VARCHAR(255)"), ("reason", "VARCHAR(500)"),
+            ):
+                if col_name not in trr_cols:
+                    conn.exec_driver_sql(
+                        f"ALTER TABLE task_result_rows ADD COLUMN {col_name} {col_type}")
+
         # 迁移：网优助手指标表添加口径 ID 列（关联指标注册表，比率按分子分母聚合）
         sm_cols = [row[1] for row in conn.exec_driver_sql(
             "PRAGMA table_info(station_metric_rows)").fetchall()]

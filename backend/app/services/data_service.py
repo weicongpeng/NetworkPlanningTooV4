@@ -3205,6 +3205,101 @@ class DataService:
         except (ValueError, OverflowError):
             return s
 
+    def backfill_sector_second_groups(self) -> int:
+        """存量工参回填区县（第二分组）：按 workbook + 小区ID + 小区名匹配原 Excel。
+
+        旧版解析没有持久化第二分组，重新导入大工参代价高；启动时一次性按
+        data/<id>/original.xlsx 回填，幂等且只更新空值。
+        """
+        from sqlalchemy import or_
+
+        db = SessionLocal()
+        try:
+            workbook_ids = [
+                row[0] for row in db.query(Workbook.id).filter(
+                    Workbook.file_type == "full_params"
+                ).all()
+            ]
+            if not workbook_ids:
+                return 0
+            pending = db.query(Sector).filter(
+                Sector.workbook_id.in_(workbook_ids),
+                or_(Sector.second_group.is_(None), Sector.second_group == ""),
+            ).all()
+            if not pending:
+                return 0
+
+            mapping: Dict[Tuple[str, str, str], str] = {}
+            for workbook_id in workbook_ids:
+                path = settings.DATA_DIR / workbook_id / "original.xlsx"
+                if not path.is_file():
+                    continue
+                try:
+                    workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
+                    for sheet in workbook.worksheets:
+                        if "Project Parameters" not in sheet.title:
+                            continue
+                        rows = sheet.iter_rows(values_only=True)
+                        header = next(rows, None)
+                        if header is None:
+                            continue
+                        next(rows, None)  # 非必填/必填说明行
+                        next(rows, None)  # 英文别名行
+
+                        def find_col(*keywords: str) -> Optional[int]:
+                            for index, value in enumerate(header):
+                                text = str(value or "")
+                                if all(word in text for word in keywords):
+                                    return index
+                            return None
+
+                        cell_col = find_col("小区标识")
+                        if cell_col is None:
+                            cell_col = find_col("cellLocalId")
+                        name_col = find_col("小区名称")
+                        if name_col is None:
+                            name_col = find_col("userLabel")
+                        if name_col is None:
+                            name_col = find_col("CELL NAME")
+                        second_col = find_col("第二分组")
+                        if cell_col is None or name_col is None or second_col is None:
+                            continue
+                        for row in rows:
+                            cell_raw = row[cell_col] if cell_col < len(row) else None
+                            name_raw = row[name_col] if name_col < len(row) else None
+                            second_raw = row[second_col] if second_col < len(row) else None
+                            cell_id = self._norm_id_component(cell_raw)
+                            cell_name = str(name_raw or "").strip()
+                            second = str(second_raw or "").strip()
+                            if cell_id and second:
+                                mapping[(workbook_id, cell_id, cell_name)] = second
+                    workbook.close()
+                except Exception as exc:  # noqa: BLE001
+                    safe_print(f"[DataService] 回填区县失败（{workbook_id[:8]}）: {exc}")
+                    continue
+
+            updated = 0
+            for sector in pending:
+                key = (
+                    sector.workbook_id,
+                    self._norm_id_component(sector.sector_id),
+                    str(sector.name or "").strip(),
+                )
+                second = mapping.get(key)
+                if second:
+                    sector.second_group = second
+                    updated += 1
+            if updated:
+                db.commit()
+            safe_print(f"[DataService] 存量小区区县回填完成: {updated} 条")
+            return updated
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            safe_print(f"[DataService] 存量小区区县回填失败: {exc}")
+            return 0
+        finally:
+            db.close()
+
     @classmethod
     def _cell_dedup_key(cls, network_type: Any, site_id: Any, cell_id: Any,
                         mcc: Any = "", mnc: Any = "") -> str:

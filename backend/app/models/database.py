@@ -380,6 +380,17 @@ class TaskResultRow(Base):
     target_pci = Column(String(40), nullable=True)
     target_freq = Column(String(40), nullable=True)
     distance = Column(String(40), nullable=True)
+    # 邻区核查（结果表搜索列）
+    a_coverage_type = Column(String(40), nullable=True)
+    b_coverage_type = Column(String(40), nullable=True)
+    neighbor_count = Column(String(40), nullable=True)
+    rule = Column(String(100), nullable=True)
+    cell_key = Column(String(100), nullable=True)
+    field = Column(String(100), nullable=True)
+    external_value = Column(String(100), nullable=True)
+    workparams_value = Column(String(100), nullable=True)
+    source_file = Column(String(255), nullable=True)
+    reason = Column(String(500), nullable=True)
     # TAC 核查/规划（小区行）
     first_group = Column(String(100), nullable=True)
     site_id = Column(String(64), nullable=True)
