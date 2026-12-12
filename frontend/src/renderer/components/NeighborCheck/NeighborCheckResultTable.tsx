@@ -67,8 +67,8 @@ const CELL_COLUMNS: ResultColumn[] = [
 const EXTERNAL_COLUMNS: ResultColumn[] = [
   { key: 'networkType', label: '制式', defaultWidth: 70 },
   { key: 'rule', label: '外部表规则', defaultWidth: 130 },
-  { key: 'aSiteId', label: '基站ID', defaultWidth: 110 },
-  { key: 'aSiteName', label: '基站名称', defaultWidth: 150 },
+  { key: 'aSiteId', label: '源基站ID', defaultWidth: 160 },
+  { key: 'aSiteName', label: '源基站名称', defaultWidth: 150 },
   { key: 'aVendor', label: '厂家-源', defaultWidth: 100 },
   { key: 'cellKey', label: '外部小区主键', defaultWidth: 140 },
   { key: 'bSectorName', label: '目标小区名称', defaultWidth: 170 },

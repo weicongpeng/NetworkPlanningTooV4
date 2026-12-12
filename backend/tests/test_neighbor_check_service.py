@@ -169,6 +169,29 @@ def test_external_scope_and_mismatch(env):
     assert rows[0]["bSectorName"] == "小区1"
 
 
+def test_nr_external_includes_nr_to_lte_with_source_site_id(env):
+    """NR核查包含5G到4G外部表；源基站ID按外部表源PLMN+源gNB展示。"""
+    db = env["db"]["session"]()
+    db.add(Workbook(id="wb-5g", user_id=1, city=CITY, operator=OPERATOR,
+                    name="5G-5G_5G-4G邻区-RANCM.zip", file_type="station_neighbors",
+                    status="ready", created_at="2026-12-12T00:00:00"))
+    db.commit()
+    db.close()
+    _ext(env, "1", "1", workbook_id="wb-5g",
+         relation_sheet="ExternalEutranCellFDD", source_enb_id=None,
+         source_gnb_id="7905883", source_mcc="460", source_mnc="01",
+         plmn="460-11", pci="99", tac="100",
+         ul_freq="100", dl_freq="100", ul_bw="10", dl_bw="10")
+    nr_site = _site(114.01, 23.0, [("1", "NR小区1", 1, {})], "7905883",
+                    network="NR", mcc="460", mnc="11")
+    res = _service().run(env["sites"] + [nr_site], ["7905883_1"],
+                         _params(network_type="NR"), CITY, OPERATOR)
+    rows = res["results"]["external_mismatch"]
+    assert any(row["rule"] == "5G到4G外部数据" for row in rows)
+    row = next(row for row in rows if row["rule"] == "5G到4G外部数据")
+    assert row["aSiteId"] == "NR:460_01_7905883"
+
+
 def test_external_duplicate_uses_latest_import(env):
     """同一外部小区多次导入时只按最新配置核查，旧批次错误值不再误报。"""
     _ext(env, "1", "1", pci="99", tac="100", dl_freq="100")   # 过期行

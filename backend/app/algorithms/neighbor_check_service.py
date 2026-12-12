@@ -556,11 +556,16 @@ class NeighborCheckService:
             if skipped:
                 skipped_cells += 1
             for mismatch in mismatches:
-                rows.append(build_external_row(
+                item = build_external_row(
                     CheckType.EXTERNAL_MISMATCH, source, target, rule=rule_name,
                     cell_key=external_checker._key_str(key), field=mismatch["field"],
                     external=mismatch["external"], workparams=mismatch["workparams"],
-                    source_file=row._wb_name))
+                    source_file=row._wb_name)
+                if network_type == "NR" and row.source_gnb_id:
+                    mcc = str(row.source_mcc or "")
+                    mnc = str(row.source_mnc or "")
+                    item["aSiteId"] = f"NR:{mcc}_{mnc}_{row.source_gnb_id}"
+                rows.append(item)
         if not has_ext:
             notes.append("尚未导入外部小区数据（随邻区关系包导入），外部核查未执行")
         if skipped_cells:

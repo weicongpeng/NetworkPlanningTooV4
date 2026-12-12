@@ -1506,8 +1506,8 @@
       "external": {
         "networkType": "Type",
         "rule": "External Rule",
-        "aSiteId": "Site ID",
-        "aSiteName": "Site Name",
+        "aSiteId": "Source Site ID",
+        "aSiteName": "Source Site Name",
         "aVendor": "Vendor - Source",
         "cellKey": "External Cell Key",
         "bSectorName": "Target Cell Name",

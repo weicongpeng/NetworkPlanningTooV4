@@ -133,6 +133,8 @@ describe('NeighborCheckResultPanel', () => {
     expect(screen.getByRole('columnheader', { name: '厂家-源' })).toBeTruthy()
     expect(screen.getByRole('columnheader', { name: '厂家-目标' })).toBeTruthy()
     expect(screen.getByRole('columnheader', { name: '目标小区名称' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '源基站ID' })).toBeTruthy()
+    expect(screen.queryByRole('columnheader', { name: '基站ID', exact: true })).toBeNull()
     expect(screen.queryByRole('columnheader', { name: '小区ID' })).toBeNull()
     expect(screen.queryByRole('columnheader', { name: '小区名称' })).toBeNull()
   })
