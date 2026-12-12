@@ -216,6 +216,23 @@ def _row_mapping(task_id: str, task_type: str, seq: int, row: Dict[str, Any]) ->
     return _tac_mapping(task_id, seq, row)
 
 
+def _task_network_type(db, task_id: str) -> Optional[str]:
+    raw = db.query(TaskResult.summary_json).filter(TaskResult.task_id == task_id).scalar()
+    if not raw:
+        return None
+    try:
+        return (json.loads(raw) or {}).get("networkType")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _external_type_condition(task_type: str, category: Optional[str], network_type: Optional[str]):
+    """旧结果里 5G包「5G到4G外部数据」归 NR 来源，LTE 任务查询时排除。"""
+    if task_type == "neighbor_check" and category == "external_mismatch" and network_type == "LTE":
+        return or_(TaskResultRow.rule.is_(None), ~TaskResultRow.rule.like("5G%"))
+    return None
+
+
 def _mark_ready(db, task_id: str, ready: bool) -> None:
     db.query(TaskResult).filter(TaskResult.task_id == task_id).update(
         {TaskResult.rows_ready: 1 if ready else 0}, synchronize_session=False
@@ -410,6 +427,18 @@ def get_task_meta(task_id: str) -> Optional[Dict[str, Any]]:
         row_count = db.query(func.count(TaskResultRow.id)).filter(
             TaskResultRow.task_id == task_id
         ).scalar() or 0
+        if (row.task_type == "neighbor_check" and isinstance(summary, dict)
+                and summary.get("networkType") == "LTE"):
+            excluded = db.query(func.count(TaskResultRow.id)).filter(
+                TaskResultRow.task_id == task_id,
+                TaskResultRow.category == "external_mismatch",
+                TaskResultRow.rule.like("5G%"),
+            ).scalar() or 0
+            if excluded:
+                row_count -= excluded
+                counts = summary.get("summary")
+                if isinstance(counts, dict) and counts.get("external_mismatch") is not None:
+                    counts["external_mismatch"] = max(0, counts["external_mismatch"] - excluded)
         return {
             "taskId": row.task_id,
             "taskType": row.task_type,
@@ -604,6 +633,11 @@ def query_rows(
         query = db.query(TaskResultRow).filter(TaskResultRow.task_id == task_id)
         if category:
             query = query.filter(TaskResultRow.category == category)
+        external_cond = _external_type_condition(
+            task_type, category, _task_network_type(db, task_id)
+        )
+        if external_cond is not None:
+            query = query.filter(external_cond)
         conditions = _filter_conditions(task_type, filters or {})
         if conditions:
             query = query.filter(*conditions)
@@ -632,6 +666,11 @@ def iter_category_rows(task_id: str, category: Optional[str] = None,
         query = db.query(TaskResultRow).filter(TaskResultRow.task_id == task_id)
         if category:
             query = query.filter(TaskResultRow.category == category)
+        external_cond = _external_type_condition(
+            "neighbor_check", category, _task_network_type(db, task_id)
+        )
+        if external_cond is not None:
+            query = query.filter(external_cond)
         query = query.order_by(TaskResultRow.seq)
         offset = 0
         while True:

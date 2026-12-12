@@ -315,22 +315,31 @@ def test_drop_inline_results_skips_tasks_without_sidecar(index_db, tmp_path, mon
 
 def test_neighbor_check_external_rule_search(index_db):
     """外部表规则此前不在索引列里，搜索框输入后无结果。"""
-    row = {
+    row_4g = {
         "checkType": "external_mismatch", "networkType": "LTE",
-        "rule": "5G到4G外部数据", "aSiteId": "S1", "aSectorName": "A",
+        "rule": "4G到4G外部数据", "aSiteId": "S1", "aSectorName": "A",
         "field": "下行中心载频", "externalValue": "1867.5",
     }
-    result = {"summary": {"external_mismatch": 1},
-              "results": {"external_mismatch": [row]}}
+    row_5g = {**row_4g, "rule": "5G到4G外部数据", "aSectorName": "B"}
+    result = {"networkType": "LTE", "summary": {"external_mismatch": 2},
+              "results": {"external_mismatch": [row_4g, row_5g]}}
     _add_task(index_db, "t-rule", "neighbor_check", result,
-              {"totalCells": 1, "cellCount": 1, "summary": result["summary"]})
+              {"totalCells": 1, "cellCount": 1, "networkType": "LTE",
+               "summary": result["summary"]})
     index_service.index_task_result("t-rule", "neighbor_check", result)
 
     page = index_service.query_rows("t-rule", "neighbor_check",
                                     category="external_mismatch",
-                                    filters={"rule": "5G到4G"})
+                                    filters={"rule": "4G到4G"})
     assert page["total"] == 1
     page = index_service.query_rows("t-rule", "neighbor_check",
                                     category="external_mismatch",
-                                    filters={"rule": "4G到4G"})
+                                    filters={"rule": "5G到4G"})
     assert page["total"] == 0
+
+    # LTE 任务默认也不返回 5G 来源的外部数据，摘要计数同步扣减
+    page = index_service.query_rows("t-rule", "neighbor_check",
+                                    category="external_mismatch")
+    assert page["total"] == 1
+    meta = index_service.get_task_meta("t-rule")
+    assert meta["summary"]["summary"]["external_mismatch"] == 1
