@@ -543,12 +543,35 @@ def _dataset_granularity(workbook_id: str) -> Optional[str]:
         return (json.loads(wb.metadata_json or "{}")).get("granularity")
 
 
-def _prune_old_datasets(workbook_id: str, file_type: str) -> None:
-    """导入后自动清理同类旧数据集：同组 + 同粒度 + 同制式，只保留最新 N 份。
+def _prune_old_neighbor_datasets(workbook_id: str) -> None:
+    """邻区包只保留同组最新一份：旧包软退役后由后台分批清理。"""
+    with SessionLocal() as db:
+        cur = db.query(Workbook).filter(Workbook.id == workbook_id).first()
+        if cur is None:
+            return
+        q = db.query(Workbook.id).filter(
+            Workbook.file_type == NEIGHBOR_TYPE,
+            Workbook.deleted_at.is_(None),
+            Workbook.id != workbook_id,
+        )
+        if cur.city is not None:
+            q = q.filter(Workbook.city == cur.city)
+        if cur.operator is not None:
+            q = q.filter(Workbook.operator == cur.operator)
+        olds = [row[0] for row in q.order_by(Workbook.created_at.desc()).all()]
+    for old_id in olds:
+        try:
+            if _retire_dataset(old_id):
+                logger.info("自动退役旧邻区数据集: %s", old_id)
+        except Exception:  # noqa: BLE001
+            logger.warning("自动退役旧邻区数据集失败: %s", old_id, exc_info=True)
 
-    仅对基站指标生效（膨胀主因，且粒度/制式能可靠区分）；参数与告警没有稳定
-    的区分维度，自动删除风险太高，仍由用户手动删。
-    """
+
+def _prune_old_datasets(workbook_id: str, file_type: str) -> None:
+    """导入后自动清理旧数据集：邻区只留最新；指标按粒度/制式留 N 份。"""
+    if file_type == NEIGHBOR_TYPE:
+        _prune_old_neighbor_datasets(workbook_id)
+        return
     if file_type != METRIC_TYPE:
         return
     keep = int(getattr(settings, "NPT_DATASET_KEEP_LATEST", 2) or 0)
@@ -945,6 +968,35 @@ _EXTERNAL_COLMAP = {
 }
 
 
+def _external_row_key(cmap: Dict[str, str], raw: Dict[str, Any],
+                      network: str, sheet_name: str) -> Optional[tuple]:
+    """外部小区业务主键：同一源基站对同一目标外部小区/PLMN 只算一条。"""
+    def g(key: str) -> Optional[str]:
+        col = cmap.get(key)
+        return _clean(raw.get(col)) if col else None
+
+    cell_id = cell_key.norm_id(g("cell"))
+    enb_id = cell_key.norm_id(g("enb"))
+    gnb_id = cell_key.norm_id(g("gnb"))
+    if not cell_id or (network == "LTE" and not enb_id) or (network == "NR" and not gnb_id):
+        return None
+    plmn = g("plmn")
+    mcc, mnc = g("mcc"), g("mnc")
+    if plmn and not mcc:
+        mcc, mnc = cell_key.parse_plmn(plmn)
+    source_id = g("source_id")
+    source_object = g("source_object")
+    source_enb = source_gnb = None
+    if source_id:
+        source_gnb = cell_key.norm_id(source_id)
+    if source_object:
+        _, _, id_part = source_object.partition("_")
+        if id_part:
+            source_enb = cell_key.norm_id(id_part)
+    return (source_enb, source_gnb, mcc, mnc, plmn,
+            enb_id, gnb_id, cell_id, network, sheet_name)
+
+
 def _ingest_rancm_external(sheet: "rancm_reader.RancmSheet", wb_id: str, user_id: int,
                            created: str, city: Optional[str], operator: Optional[str]) -> Dict[str, Any]:
     """RANCM 外部小区 sheet → station_external_rows（本期只存储，核查下一期）。"""
@@ -954,10 +1006,22 @@ def _ingest_rancm_external(sheet: "rancm_reader.RancmSheet", wb_id: str, user_id
                 "skippedRows": len(sheet.df), "relation_sheet": sheet.sheet_name}
     df = sheet.df
     records = df.to_dict("records")
+    # 先找每个业务键最后出现的位置；再按顺序只写最后一条，避免同批重复配置入库。
+    latest_index: Dict[tuple, int] = {}
+    for index, raw in enumerate(records):
+        key = _external_row_key(cmap, raw, cmap["network"], sheet.sheet_name)
+        if key is not None:
+            latest_index[key] = index
     rows: List[Dict[str, Any]] = []
     skipped = 0
+    deduped = 0
     count = 0
-    for r in records:
+    for index, r in enumerate(records):
+        key = _external_row_key(cmap, r, cmap["network"], sheet.sheet_name)
+        if key is not None and latest_index.get(key) != index:
+            deduped += 1
+            continue
+
         def g(key):
             col = cmap.get(key)
             return _clean(r.get(col)) if col else None
@@ -1012,7 +1076,8 @@ def _ingest_rancm_external(sheet: "rancm_reader.RancmSheet", wb_id: str, user_id
     if rows:
         _bulk_insert(StationExternalRow, rows)
     return {"fields": list(df.columns), "rowCount": count,
-            "skippedRows": skipped, "relation_sheet": sheet.sheet_name}
+            "skippedRows": skipped, "dedupedRows": deduped,
+            "relation_sheet": sheet.sheet_name}
 
 
 def _ingest_rancm(sheets: List["rancm_reader.RancmSheet"], wb_type: str, wb_id: str,
@@ -1288,6 +1353,34 @@ def list_datasets(user=None) -> List[Dict[str, Any]]:
         return [_wb_summary(wb) for wb in q.order_by(Workbook.created_at.desc()).all()]
 
 
+def cleanup_workbook_rows(workbook_id: str) -> None:
+    """按 workbook 分批清空子表行；行清完再物理删已软删的 workbook。"""
+    for model in (StationParamRow, StationMetricRow, StationAlarmRow,
+                  StationNeighborRow, StationExternalRow):
+        while True:
+            db = SessionLocal()
+            try:
+                ids = db.execute(
+                    select(model.id).where(model.workbook_id == workbook_id)
+                    .limit(_ROW_CLEANUP_BATCH)
+                ).scalars().all()
+                if not ids:
+                    break
+                db.execute(delete(model).where(model.id.in_(ids)))
+                db.commit()
+            finally:
+                db.close()  # 每批归还连接，避免清理线程长期占满连接池
+            # 让出 GIL 并给其它请求留出数据库写窗口
+            time.sleep(0.3)
+    with SessionLocal() as db:
+        wb = db.query(Workbook).filter(
+            Workbook.id == workbook_id,
+            Workbook.deleted_at.isnot(None)).first()
+        if wb is not None:
+            db.delete(wb)
+            db.commit()
+
+
 def _ensure_row_cleanup_worker() -> None:
     global _ROW_CLEANUP_STARTED
     with _ROW_CLEANUP_GUARD:
@@ -1299,31 +1392,7 @@ def _ensure_row_cleanup_worker() -> None:
         while True:
             workbook_id = _ROW_CLEANUP_QUEUE.get()
             try:
-                for model in (StationParamRow, StationMetricRow, StationAlarmRow,
-                              StationNeighborRow, StationExternalRow):
-                    while True:
-                        db = SessionLocal()
-                        try:
-                            ids = db.execute(
-                                select(model.id).where(model.workbook_id == workbook_id)
-                                .limit(_ROW_CLEANUP_BATCH)
-                            ).scalars().all()
-                            if not ids:
-                                break
-                            db.execute(delete(model).where(model.id.in_(ids)))
-                            db.commit()
-                        finally:
-                            db.close()  # 每批归还连接，避免清理线程长期占满连接池
-                        # 让出 GIL 并给其它请求留出数据库写窗口
-                        time.sleep(0.3)
-                # 行清完后物理删软删的 workbook（外键此时已无引用）
-                with SessionLocal() as db:
-                    wb = db.query(Workbook).filter(
-                        Workbook.id == workbook_id,
-                        Workbook.deleted_at.isnot(None)).first()
-                    if wb is not None:
-                        db.delete(wb)
-                        db.commit()
+                cleanup_workbook_rows(workbook_id)
                 logger.info("dataset row cleanup done: %s", workbook_id)
             except Exception:  # noqa: BLE001
                 logger.exception("dataset row cleanup failed: %s", workbook_id)
@@ -1336,6 +1405,43 @@ def _ensure_row_cleanup_worker() -> None:
 def _schedule_row_cleanup(workbook_id: str) -> None:
     _ensure_row_cleanup_worker()
     _ROW_CLEANUP_QUEUE.put(workbook_id)
+
+
+def _retire_dataset(workbook_id: str) -> bool:
+    """软退役数据集：列表立即消失，行由后台分批清理，不在请求线程删大表。"""
+    from datetime import datetime as _dt
+
+    with SessionLocal() as db:
+        wb = db.query(Workbook).filter(
+            Workbook.id == workbook_id, Workbook.deleted_at.is_(None)).first()
+        if wb is None:
+            return False
+        city, operator, original_path = wb.city, wb.operator, wb.original_path
+        wb.deleted_at = _dt.now().isoformat()
+        db.commit()
+
+    try:
+        from . import dataset_rows
+        dataset_rows.remove(workbook_id)
+    except Exception:  # noqa: BLE001
+        logger.warning("retired dataset rows db remove failed: %s", workbook_id, exc_info=True)
+    if original_path:
+        p = Path(original_path)
+        if p.exists():
+            try:
+                p.unlink()
+            except OSError:
+                logger.warning("retired dataset file remove failed: %s", original_path)
+
+    from app.services.data_service import data_service
+    data_service.index.pop(workbook_id, None)
+    data_service._save_index()
+    data_service._bump_revision(workbook_id, deleted=True, group=(city, operator))
+
+    _schedule_row_cleanup(workbook_id)
+    from . import catalog
+    catalog.invalidate_cache()
+    return True
 
 
 def delete_dataset(workbook_id: str, user=None, *, notify_sync: bool = True) -> bool:
@@ -1411,7 +1517,10 @@ def backfill_external_source_rows() -> int:
     """存量外部小区行回填源基站：重新读取邻区包 External sheet，不重灌整包。"""
     db = SessionLocal()
     try:
-        pending = db.query(StationExternalRow).filter(
+        pending = db.query(StationExternalRow).join(
+            Workbook, Workbook.id == StationExternalRow.workbook_id
+        ).filter(
+            Workbook.deleted_at.is_(None),
             StationExternalRow.source_enb_id.is_(None),
             StationExternalRow.source_gnb_id.is_(None),
         ).all()

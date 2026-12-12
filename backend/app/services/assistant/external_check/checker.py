@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.models.database import StationExternalRow, Workbook
 from app.services.data_group import group_sql_filter
 
+from ..active_datasets import active_workbook_ids
 from ..identity import cell_key, workparams_index
 from . import rules
 
@@ -172,20 +173,24 @@ def run_check(user=None, workbook_id: Optional[str] = None,
            skipped_fields}, by_rule{...}, details[...], notes[...]}
     """
     with _session_factory()() as db:
-        q = db.query(StationExternalRow)
+        active_ids = active_workbook_ids(db, "station_neighbors", user)
+        q = db.query(StationExternalRow).filter(
+            StationExternalRow.workbook_id.in_(active_ids))
         f = group_sql_filter(StationExternalRow.city, StationExternalRow.operator, user)
         if f is not None:
             q = q.filter(f)
         if workbook_id:
+            if workbook_id not in active_ids:
+                return {"available": False, "message": "外部小区数据集已失效或不存在"}
             q = q.filter(StationExternalRow.workbook_id == workbook_id)
-        rows = q.all()
+        rows = q.order_by(StationExternalRow.id.desc()).all()
         if not rows:
             return {"available": False,
                     "message": "尚未导入外部小区数据（随邻区关系包导入）"}
         # workbook 名（区分 ExternalEutranCellFDD 的 4G/5G 来源）
         wb_ids = {r.workbook_id for r in rows}
         wb_names = {w.id: w.name for w in db.query(Workbook).filter(
-            Workbook.id.in_(wb_ids)).all()}
+            Workbook.id.in_(wb_ids), Workbook.deleted_at.is_(None)).all()}
         city = getattr(user, "city", None)
         operator = getattr(user, "operator", None)
 

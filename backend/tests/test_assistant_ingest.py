@@ -248,3 +248,38 @@ def test_prune_keeps_latest_metric_dataset(assistant_db, monkeypatch):
     finally:
         db.close()
     assert [wb.id for wb in alive] == [latest["id"]]
+
+
+def test_rancm_external_batch_keeps_latest_duplicate(assistant_db):
+    """同批 External 表同一业务主键重复时只写最后一条。"""
+    import pandas as pd
+
+    from app.models.database import StationExternalRow
+    from app.services.assistant import ingest_service
+    from app.services.assistant.rancm_reader import RancmSheet
+
+    df = pd.DataFrame([
+        {"源基站标识": "7906512", "源公共陆地移动网络标识号": "460-11",
+         "eNodeB标识": "7906632", "PLMN": "460-01", "小区标识": "1",
+         "物理小区ID": "9", "跟踪区域码": "33808", "上行中心载频": "909",
+         "下行中心载频": "954", "上行系统带宽": "10", "下行系统带宽": "10"},
+        {"源基站标识": "7906512", "源公共陆地移动网络标识号": "460-11",
+         "eNodeB标识": "7906632", "PLMN": "460-01", "小区标识": "1",
+         "物理小区ID": "10", "跟踪区域码": "33808", "上行中心载频": "909",
+         "下行中心载频": "954", "上行系统带宽": "10", "下行系统带宽": "10"},
+    ])
+    sheet = RancmSheet("x.xlsx", "ExternalEutranCellFDD", "external",
+                       list(df.columns), [], df)
+    meta = ingest_service._ingest_rancm_external(
+        sheet, "wb-ext", 1, "2026-12-12T00:00:00", "河源", "电信")
+
+    assert meta["dedupedRows"] == 1
+    assert meta["rowCount"] == 1
+    db = assistant_db["session"]()
+    try:
+        rows = db.query(StationExternalRow).filter(
+            StationExternalRow.workbook_id == "wb-ext").all()
+        assert len(rows) == 1
+        assert rows[0].pci == "10"
+    finally:
+        db.close()

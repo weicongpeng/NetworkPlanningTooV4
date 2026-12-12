@@ -43,6 +43,7 @@ from app.algorithms.neighbor_check_types import (
     build_pair_row,
 )
 from app.models.database import StationExternalRow, StationNeighborRow, Workbook
+from app.services.assistant.active_datasets import active_workbook_ids
 from app.services.assistant.external_check import checker as external_checker
 from app.services.assistant.identity import cell_key, workparams_index
 from app.services.data_group import group_sql_filter
@@ -249,8 +250,10 @@ class NeighborCheckService:
             StationNeighborRow.relation_type, StationNeighborRow.workbook_id,
         )
         with _session_factory()() as db:
+            active_ids = active_workbook_ids(db, "station_neighbors", group)
+
             def _base(model):
-                q = db.query(model)
+                q = db.query(model).filter(model.workbook_id.in_(active_ids))
                 f = group_sql_filter(model.city, model.operator, group)
                 return q.filter(f) if f is not None else q
 
@@ -318,7 +321,7 @@ class NeighborCheckService:
 
             wb_ids = {r.workbook_id for r in neighbor_rows} | {r.workbook_id for r in external_rows}
             wb_names = {w.id: w.name for w in db.query(Workbook).filter(
-                Workbook.id.in_(wb_ids)).all()} if wb_ids else {}
+                Workbook.id.in_(wb_ids), Workbook.deleted_at.is_(None)).all()} if wb_ids else {}
             db.expunge_all()
         return neighbor_rows, external_rows, wb_names, has_nbr, has_ext
 
@@ -426,7 +429,9 @@ class NeighborCheckService:
         rows: List[Dict] = []
         group = workparams_index._GroupUser(self._city, self._operator)
         with _session_factory()() as db:
-            base = db.query(StationNeighborRow.id)
+            active_ids = active_workbook_ids(db, "station_neighbors", group)
+            base = db.query(StationNeighborRow.id).filter(
+                StationNeighborRow.workbook_id.in_(active_ids))
             f = group_sql_filter(StationNeighborRow.city, StationNeighborRow.operator, group)
             if f is not None:
                 base = base.filter(f)

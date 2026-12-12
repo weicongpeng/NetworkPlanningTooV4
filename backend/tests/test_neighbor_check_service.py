@@ -102,6 +102,21 @@ def test_too_far_boundary(env):
     assert res["results"]["too_far"] == []
 
 
+def test_retired_neighbor_workbook_not_checked(env):
+    """已软退役 workbook 的行在后台清理前也不能进入核查。"""
+    _nbr(env, ("1", "1"), ("3", "1"))
+    db = env["db"]["session"]()
+    try:
+        wb = db.query(Workbook).filter(Workbook.id == "wb-nbr").first()
+        wb.deleted_at = "2026-12-12T00:00:00"
+        db.commit()
+    finally:
+        db.close()
+    res = _service().run(env["sites"], ["1_1"], _params(max_neighbor_distance_km=0.206),
+                         CITY, OPERATOR)
+    assert res["results"]["too_far"] == []
+
+
 def test_one_way_and_reverse(env):
     _nbr(env, ("1", "1"), ("2", "1"))
     res = _service().run(env["sites"], ["1_1", "2_1"], _params(), CITY, OPERATOR)

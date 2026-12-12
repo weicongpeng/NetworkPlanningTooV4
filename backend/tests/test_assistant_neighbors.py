@@ -96,6 +96,44 @@ def test_ingest_neighbor_rows_from_single_file_zip(neighbors_env):
         db.close()
 
 
+def test_neighbor_reimport_retires_old_dataset_and_cleans_in_background(
+        neighbors_env, monkeypatch):
+    """同组重导邻区包：旧包立即失效但不同步删行，后台清理后再物理删。"""
+    from app.models.database import StationNeighborRow, Workbook
+    from app.services.assistant import ingest_service
+
+    scheduled = []
+    monkeypatch.setattr(ingest_service, "_schedule_row_cleanup", scheduled.append)
+    source = neighbors_env["tmp"] / "neighbors.csv"
+    source.write_text(CSV, encoding="utf-8-sig")
+    first = ingest_service.ingest_file(
+        str(source), "neighbors.csv", 1, "河源", "移动", "station_neighbors")
+    source.write_text(CSV, encoding="utf-8-sig")
+    second = ingest_service.ingest_file(
+        str(source), "neighbors.csv", 1, "河源", "移动", "station_neighbors")
+
+    db = neighbors_env["session"]()
+    try:
+        old = db.query(Workbook).filter(Workbook.id == first["id"]).first()
+        assert old is not None and old.deleted_at
+        assert db.query(StationNeighborRow).filter(
+            StationNeighborRow.workbook_id == first["id"]).count() == 2
+        assert db.query(StationNeighborRow).filter(
+            StationNeighborRow.workbook_id == second["id"]).count() == 2
+    finally:
+        db.close()
+    assert scheduled == [first["id"]]
+
+    ingest_service.cleanup_workbook_rows(first["id"])
+    db = neighbors_env["session"]()
+    try:
+        assert db.query(StationNeighborRow).filter(
+            StationNeighborRow.workbook_id == first["id"]).count() == 0
+        assert db.query(Workbook).filter(Workbook.id == first["id"]).first() is None
+    finally:
+        db.close()
+
+
 def test_missing_required_columns_is_explicit(neighbors_env):
     from app.services.assistant import ingest_service
 
@@ -133,6 +171,26 @@ def test_zip_with_multiple_files_imports_all(neighbors_env):
             "GO_N5_河源连平_陂头李坑RRU1", "CELL_A", "SRC_2"}
     finally:
         db.close()
+
+
+def test_neighbor_query_ignores_retired_workbook(neighbors_env, monkeypatch):
+    """后台清理前，诊断查询也不能读已退役 workbook 的邻区行。"""
+    from app.services.assistant import ingest_service, neighbor_query
+
+    monkeypatch.setattr(ingest_service, "_schedule_row_cleanup", lambda _wid: None)
+    source = neighbors_env["tmp"] / "neighbors.csv"
+    source.write_text(CSV, encoding="utf-8-sig")
+    ingest_service.ingest_file(
+        str(source), "neighbors.csv", 1, "河源", "移动", "station_neighbors")
+    source.write_text(
+        CSV.replace("GO_N5_河源连平_陂头李坑RRU2", "DST_NEW"), encoding="utf-8-sig")
+    ingest_service.ingest_file(
+        str(source), "neighbors.csv", 1, "河源", "移动", "station_neighbors")
+
+    result = neighbor_query.query_cell_neighbors(
+        "GO_N5_河源连平_陂头李坑RRU1", FakeUser())
+    assert result["available"] is True
+    assert {row["target_cell_name"] for row in result["neighbors"]} == {"DST_NEW"}
 
 
 def test_station_params_zip_imports_multiple_files(neighbors_env):

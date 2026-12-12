@@ -68,6 +68,27 @@ def test_no_data_returns_unavailable(env):
     assert res["available"] is False
 
 
+def test_retired_workbook_is_excluded(env):
+    from app.services.assistant.external_check import checker
+
+    _ext(env, relation_sheet="ExternalEutranCellFDD", network_type="LTE",
+         enb_id="541341", cell_id="16", plmn="460-11",
+         ul_freq="829.2", dl_freq="874.2", ul_bw="10", dl_bw="10",
+         pci="94", tac="33809")
+    assert checker.run_check(FakeUser())["available"] is True
+
+    db = env["session"]()
+    try:
+        wb = db.query(Workbook).filter(Workbook.id == "wb-nbr").first()
+        wb.deleted_at = "2026-12-12T00:00:00"
+        db.commit()
+    finally:
+        db.close()
+    assert checker.run_check(FakeUser())["available"] is False
+    result = checker.run_check(FakeUser(), workbook_id="wb-nbr")
+    assert result["available"] is False
+
+
 def test_consistent_with_format_differences(env):
     """格式差异不误报：频点 909.0/909、带宽枚举/数值、PLMN 460-11/46011、MNC 01/1。"""
     from app.services.assistant.external_check import checker

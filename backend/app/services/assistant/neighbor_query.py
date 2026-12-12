@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 from app.models.database import Sector, Site, StationNeighborRow, Workbook
 from app.services.data_group import group_sql_filter
 
+from .active_datasets import active_workbook_ids
 from .identity import cell_key
 
 _MAX_ROWS = 100
@@ -46,7 +47,9 @@ def query_cell_neighbors(cell_name: str, user=None,
     """某小区的网管邻区关系（源=该小区）。无邻区数据返回 available=False。"""
     with _session_factory()() as db:
         f = group_sql_filter(StationNeighborRow.city, StationNeighborRow.operator, user)
-        base = db.query(StationNeighborRow)
+        base = db.query(StationNeighborRow).filter(
+            StationNeighborRow.workbook_id.in_(
+                active_workbook_ids(db, "station_neighbors", user)))
         if f is not None:
             base = base.filter(f)
         if base.first() is None:
