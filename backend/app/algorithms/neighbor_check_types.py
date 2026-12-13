@@ -66,8 +66,14 @@ def cell_columns(cell: Dict, prefix: str) -> Dict[str, Any]:
 
 
 def _cell_key(cell: Dict, network: Optional[str] = None) -> str:
-    """邻区核查展示主键：基站标识 + 小区标识，不带制式/PLMN。"""
-    return f"{cell['siteId']}_{cell['sectorId']}"
+    """4G只显示基站+小区；5G沿用外部核查口径显示制式+PLMN+基站+小区。"""
+    net = network or cell.get("networkType") or ""
+    site_cell = f"{cell['siteId']}_{cell['sectorId']}"
+    if net == "LTE":
+        return site_cell
+    mcc = str(cell.get("mcc") or "").strip()
+    mnc = str(cell.get("mnc") or "").strip()
+    return f"{net}:{mcc}_{mnc}_{site_cell}"
 
 
 def build_cell_row(check_type: CheckType, cell: Dict, *, neighbor_count: int,

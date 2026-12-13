@@ -357,11 +357,17 @@ class NeighborCheckService:
         return pairs
 
     @staticmethod
-    def _row_cell_key(row, side: str) -> str:
-        """邻区行展示主键：基站标识 + 小区标识，不带制式/PLMN。"""
-        site_id = getattr(row, f"{side}_gnb_id", None) or getattr(row, f"{side}_enb_id", None)
-        cell_id = getattr(row, f"{side}_cell_id", None) or ""
-        return f"{site_id or ''}_{cell_id}"
+    def _row_cell_key(row, side: str, check_network: str) -> str:
+        """4G只显示基站+小区；5G显示制式+PLMN+基站+小区。"""
+        gnb = getattr(row, f"{side}_gnb_id", None)
+        enb = getattr(row, f"{side}_enb_id", None)
+        site_cell = f"{gnb or enb or ''}_{getattr(row, f'{side}_cell_id', None) or ''}"
+        if check_network == "LTE":
+            return site_cell
+        net = "NR" if gnb else "LTE"
+        mcc = str(getattr(row, f"{side}_mcc", None) or "").strip()
+        mnc = str(getattr(row, f"{side}_mnc", None) or "").strip()
+        return f"{net}:{mcc}_{mnc}_{site_cell}"
 
     @staticmethod
     def _side_key(row, side: str) -> Optional[Tuple[str, tuple]]:
@@ -430,8 +436,8 @@ class NeighborCheckService:
             rows.append(build_pair_row(
                 CheckType.TOO_FAR, source, target, distance_m=meters(dist_km),
                 relation_type=row.relation_type or "",
-                source_key=self._row_cell_key(row, "source"),
-                target_key=self._row_cell_key(row, "target"),
+                source_key=self._row_cell_key(row, "source", source["networkType"]),
+                target_key=self._row_cell_key(row, "target", source["networkType"]),
                 reason=f"已配邻区距离 {meters(dist_km)} 米，超过门限 {meters(params.max_neighbor_distance_km)} 米"))
         return rows
 
@@ -467,8 +473,8 @@ class NeighborCheckService:
                 rows.append(build_pair_row(
                     CheckType.ONE_WAY, source, target, distance_m=meters(dist_km),
                     relation_type=row.relation_type or "",
-                    source_key=self._row_cell_key(row, "source"),
-                    target_key=self._row_cell_key(row, "target"),
+                    source_key=self._row_cell_key(row, "source", source["networkType"]),
+                    target_key=self._row_cell_key(row, "target", source["networkType"]),
                     reason=f"{source['sectorName']} → {target['sectorName']} 已配，反向未配置"))
         return rows
 
