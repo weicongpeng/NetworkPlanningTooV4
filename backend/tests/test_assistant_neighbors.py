@@ -373,16 +373,12 @@ def test_neighbor_prefix_validation():
     """邻区包文件前缀是制式契约：同制式可多文件，混合/非法前缀必须拦截。"""
     from app.services.assistant.ingest_service import _validate_neighbor_family
 
-    assert _validate_neighbor_family(
-        ["4G邻区关系1.xlsx", "4G邻区关系2.xlsx"], "pack.zip") == "LTE"
-    assert _validate_neighbor_family(
-        ["5G邻区关系1.xlsx", "5G邻区关系2.xlsx"], "pack.zip") == "NR"
-    assert _validate_neighbor_family(["raw.xlsx"], "5G邻区关系1.zip") == "NR"
+    # 只看外层上传文件名，zip 内成员名不参与校验
+    assert _validate_neighbor_family(["4G邻区关系1.zip"], "4G邻区关系1.zip") == "LTE"
+    assert _validate_neighbor_family(["5G邻区关系2.zip"], "5G邻区关系2.zip") == "NR"
+    assert _validate_neighbor_family(["raw.zip"], "5G邻区关系1.zip") == "NR"
     with pytest.raises(ValueError, match="须以"):
-        _validate_neighbor_family(["neighbors.xlsx"], "neighbors.zip")
-    with pytest.raises(ValueError, match="只能包含一种制式"):
-        _validate_neighbor_family(
-            ["4G邻区关系1.xlsx", "5G邻区关系1.xlsx"], "pack.zip")
+        _validate_neighbor_family(["neighbors.zip"], "neighbors.zip")
 
 
 def test_neighbor_prune_keeps_latest_per_family(neighbors_env, monkeypatch):

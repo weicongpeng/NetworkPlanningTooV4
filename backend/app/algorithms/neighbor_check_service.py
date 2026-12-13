@@ -291,12 +291,14 @@ class NeighborCheckService:
                 ext_cond = or_(*conds)
             external_rows: List[Any] = []
             if ext_cond is not None:
-                # 同一源/目标/PLMN 可能有多次导入的重复配置；只取最新一行，
-                # 否则旧批次的错误值会被当成独立问题重复上报（NR/LTE 三类表同口径）。
+                # External唯一键=源PLMN+源基站+目标PLMN+目标基站+目标小区；
+                # 同一唯一键多次导入只取最新一行（NR/LTE 三类表同口径）。
                 latest_ids = (
                     _base(StationExternalRow).filter(ext_cond)
                     .with_entities(func.max(StationExternalRow.id).label("latest_id"))
                     .group_by(
+                        StationExternalRow.source_mcc,
+                        StationExternalRow.source_mnc,
                         StationExternalRow.source_enb_id,
                         StationExternalRow.source_gnb_id,
                         StationExternalRow.mcc,
@@ -541,9 +543,12 @@ class NeighborCheckService:
                             if net == "NR" else index.resolve_cell_key("LTE", key[1]))
             if not cell_key_str:
                 continue
-            # 同一源基站对同一外部小区只报一次，不按源小区重复展开
-            dedup_key = (source["key"], key,
-                         tuple(str(getattr(row, fr[0], None)) for fr in field_rules))
+            # 按 External 完整唯一键去重：源PLMN+源基站+目标PLMN+目标基站+目标小区
+            dedup_key = (
+                row.source_mcc, row.source_mnc, row.source_enb_id, row.source_gnb_id,
+                row.mcc, row.mnc, row.enb_id, row.gnb_id, row.cell_id,
+                row.relation_sheet, row.network_type,
+            )
             if dedup_key in seen:
                 continue
             seen.add(dedup_key)

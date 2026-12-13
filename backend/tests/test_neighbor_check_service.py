@@ -211,22 +211,27 @@ def test_nr_to_nr_external_key_uses_target_plmn(env):
                   longitude=114.2, latitude=23.0))
     db.commit()
     db.close()
-    _ext(env, "1", "1", workbook_id="wb-5g-nr", relation_sheet="ExternalNRCellCU",
-         network_type="NR", source_enb_id=None, enb_id=None,
-         source_gnb_id="7905883", source_mcc="460", source_mnc="01",
-         gnb_id="7906632", cell_id="1", mcc="460", mnc="01", plmn="460-01",
-         pci="999", tac="7905304", ssb_freq="2144.55")
-    source_site = _site(114.0, 23.0, [("1", "NR源小区1", 1, {})], "7905883",
-                        network="NR", mcc="460", mnc="01")
+    for source_gnb, source_mnc in (("7905883", "01"), ("7905884", "11")):
+        _ext(env, "1", "1", workbook_id="wb-5g-nr", relation_sheet="ExternalNRCellCU",
+             network_type="NR", source_enb_id=None, enb_id=None,
+             source_gnb_id=source_gnb, source_mcc="460", source_mnc=source_mnc,
+             gnb_id="7906632", cell_id="1", mcc="460", mnc="01", plmn="460-01",
+             pci="999", tac="7905304", ssb_freq="2144.55")
+    source_a = _site(114.0, 23.0, [("1", "NR源小区1", 1, {})], "7905883",
+                     network="NR", mcc="460", mnc="01")
+    source_b = _site(114.0, 23.0, [("1", "NR源小区2", 1, {})], "7905884",
+                     network="NR", mcc="460", mnc="11")
     target_site_data = _site(114.2, 23.0, [("1", "NR目标小区1", 808, {})], "7906632",
                              network="NR", mcc="460", mnc="01")
-    res = _service().run(env["sites"] + [source_site, target_site_data], ["7905883_1"],
+    res = _service().run(env["sites"] + [source_a, source_b, target_site_data],
+                         ["7905883_1", "7905884_1"],
                          _params(network_type="NR"), CITY, OPERATOR)
     rows = [row for row in res["results"]["external_mismatch"]
             if row["rule"] == "5G到5G外部数据"]
-    assert rows
-    assert rows[0]["aSiteId"] == "NR:460_01_7905883"
-    assert rows[0]["cellKey"] == "NR:460_01_7906632_1"
+    assert len(rows) == 2
+    assert {row["aSiteId"] for row in rows} == {
+        "NR:460_01_7905883", "NR:460_11_7905884"}
+    assert {row["cellKey"] for row in rows} == {"NR:460_01_7906632_1"}
 
 
 def test_external_duplicate_uses_latest_import(env):

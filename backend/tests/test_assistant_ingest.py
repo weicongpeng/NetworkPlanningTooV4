@@ -267,6 +267,10 @@ def test_rancm_external_batch_keeps_latest_duplicate(assistant_db):
          "eNodeB标识": "7906632", "PLMN": "460-01", "小区标识": "1",
          "物理小区ID": "10", "跟踪区域码": "33808", "上行中心载频": "909",
          "下行中心载频": "954", "上行系统带宽": "10", "下行系统带宽": "10"},
+        {"源基站标识": "7906512", "源公共陆地移动网络标识号": "460-01",
+         "eNodeB标识": "7906632", "PLMN": "460-01", "小区标识": "1",
+         "物理小区ID": "11", "跟踪区域码": "33808", "上行中心载频": "909",
+         "下行中心载频": "954", "上行系统带宽": "10", "下行系统带宽": "10"},
     ])
     sheet = RancmSheet("x.xlsx", "ExternalEutranCellFDD", "external",
                        list(df.columns), [], df)
@@ -274,12 +278,14 @@ def test_rancm_external_batch_keeps_latest_duplicate(assistant_db):
         sheet, "wb-ext", 1, "2026-12-12T00:00:00", "河源", "电信")
 
     assert meta["dedupedRows"] == 1
-    assert meta["rowCount"] == 1
+    assert meta["rowCount"] == 2  # 源PLMN不同属于不同唯一键
     db = assistant_db["session"]()
     try:
         rows = db.query(StationExternalRow).filter(
-            StationExternalRow.workbook_id == "wb-ext").all()
-        assert len(rows) == 1
-        assert rows[0].pci == "10"
+            StationExternalRow.workbook_id == "wb-ext").order_by(
+            StationExternalRow.id).all()
+        assert len(rows) == 2
+        assert {row.pci for row in rows} == {"10", "11"}
+        assert {row.source_mnc for row in rows} == {"01", "11"}
     finally:
         db.close()

@@ -366,7 +366,7 @@ def _legacy_neighbor_family(name: str) -> Optional[str]:
 
 
 def _validate_neighbor_family(sources: List[str], original_name: str) -> str:
-    """RANCM 邻区包必须全部属于同一种制式，且文件名符合约定前缀。"""
+    """按外层上传文件名判定制式；传入列表保留以兼容单文件 raw 文件名回退。"""
     names = [Path(source).name for source in sources]
     # 分块上传的单文件在磁盘上叫 raw.xlsx/raw.zip，真实名称在 original_name
     if len(names) == 1 and Path(names[0]).stem.lower() == "raw":
@@ -515,8 +515,8 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
         wb_type, rancm_sheets, skipped = _prepare_rancm(path, data_type)
         prepared = []
         if wb_type == NEIGHBOR_TYPE:
-            neighbor_family = _validate_neighbor_family(
-                [sheet.source for sheet in rancm_sheets], original_name)
+            # 前缀契约只约束用户上传的外层文件名；zip 内成员名不参与判定
+            neighbor_family = _validate_neighbor_family([original_name], original_name)
     else:
         wb_type, prepared, skipped = _prepare_tables(path, data_type)
         if wb_type == NEIGHBOR_TYPE:
@@ -1038,7 +1038,7 @@ _EXTERNAL_COLMAP = {
 
 def _external_row_key(cmap: Dict[str, str], raw: Dict[str, Any],
                       network: str, sheet_name: str) -> Optional[tuple]:
-    """外部小区业务主键：同一源基站对同一目标外部小区/PLMN 只算一条。"""
+    """外部小区完整业务键：源PLMN+源基站+目标PLMN+目标基站+目标小区。"""
     def g(key: str) -> Optional[str]:
         col = cmap.get(key)
         return _clean(raw.get(col)) if col else None
@@ -1054,15 +1054,20 @@ def _external_row_key(cmap: Dict[str, str], raw: Dict[str, Any],
         mcc, mnc = cell_key.parse_plmn(plmn)
     source_id = g("source_id")
     source_object = g("source_object")
-    source_enb = source_gnb = None
+    source_enb = source_gnb = source_mcc = source_mnc = None
+    source_plmn = g("source_plmn")
+    if source_plmn:
+        source_mcc, source_mnc = cell_key.parse_plmn(source_plmn)
     if source_id:
         source_gnb = cell_key.norm_id(source_id)
     if source_object:
-        _, _, id_part = source_object.partition("_")
+        plmn_part, _, id_part = source_object.partition("_")
         if id_part:
+            if "-" in plmn_part:
+                source_mcc, source_mnc = cell_key.parse_plmn(plmn_part)
             source_enb = cell_key.norm_id(id_part)
-    return (source_enb, source_gnb, mcc, mnc, plmn,
-            enb_id, gnb_id, cell_id, network, sheet_name)
+    return (source_mcc, source_mnc, source_enb, source_gnb,
+            mcc, mnc, plmn, enb_id, gnb_id, cell_id, network, sheet_name)
 
 
 def _ingest_rancm_external(sheet: "rancm_reader.RancmSheet", wb_id: str, user_id: int,
