@@ -410,8 +410,9 @@ export function DataPage() {
     if (!files.length) return
     const label = t(STATION_DATASET_LABEL_KEY[dataType])
     const fileNames = files.map(f => f.name).join(', ')
+    const batchKey = `upload:${dataType}:${fileNames}`
     addLog('upload', t('data.stationUploadStart', { label, name: fileNames }),
-      'running', undefined, `upload:${dataType}:${fileNames}`)
+      'running', undefined, batchKey)
     setStationBusy(dataType)
     setUploadStatus(prev => ({ ...prev, [dataType]: 'idle' }))
     setStationProgress(prev => ({ ...prev, [dataType]: 0 }))
@@ -447,6 +448,8 @@ export function DataPage() {
     setStationBusy('')
     setStationProgress(prev => ({ ...prev, [dataType]: -1 }))
     setUploadStatus(prev => ({ ...prev, [dataType]: allSuccess ? 'success' : 'error' }))
+    addLog('upload', t('data.stationUploadStart', { label, name: fileNames }),
+      allSuccess ? 'success' : 'error', undefined, batchKey)
     if (allSuccess) {
       setTimeout(() => setUploadStatus(prev => ({ ...prev, [dataType]: 'idle' })), 3000)
     } else {

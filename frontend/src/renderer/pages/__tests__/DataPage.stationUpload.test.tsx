@@ -120,6 +120,9 @@ describe('DataPage 基站参数/指标/历史告警多选导入', () => {
     ])
     await waitFor(() => expect(h.deleteCache).toHaveBeenCalledWith('data_list_cache'))
     expect(h.triggerDataRefresh).toHaveBeenCalled()
+    const batch = (window as any).__nptLogByUser.tester.entries.find(
+      (entry: any) => entry.opKey === 'upload:station_params:a.xlsx, b.xlsx')
+    expect(batch?.status).toBe('success')
   })
 
   it('历史告警入口多选时，每个文件都按 station_alarms 上传', async () => {
