@@ -2655,6 +2655,10 @@ class DataService:
             rows = db.query(Site, Sector).join(Sector, Sector.site_id_fk == Site.id).filter(
                 Site.workbook_id == workbook_id
             ).all()
+            def _norm_mnc_key(value):
+                text = str(value or "").strip()
+                return str(int(text)) if text.isdigit() else text
+
             for site, sector in rows:
                 sid = str(sector.sector_id)
                 cell_id = sid.rsplit("_", 1)[-1] if "_" in sid else sid
@@ -2663,8 +2667,8 @@ class DataService:
                 mnc = str(sector.mnc or "").strip()
                 # 与工参入库唯一键保持一致（见 _parse_full_params_dataframe）：
                 # NR = MCC_MNC_基站ID_小区ID（共享小区同基站/同小区、不同 MNC 的两条 PLMN
-                # 记录均保留且可区分）；LTE = 基站ID_小区ID。同一唯一键只加载一条。
-                uniq = (f"{mcc}_{mnc}_{site.site_id}_{cell_id}" if nt == "NR"
+                # 记录均保留且可区分）；LTE = 基站ID_小区ID。MNC 01/1 归一后再去重。
+                uniq = (f"{mcc}_{_norm_mnc_key(mnc)}_{site.site_id}_{cell_id}" if nt == "NR"
                         else f"{site.site_id}_{cell_id}")
                 if uniq in seen_keys:
                     continue

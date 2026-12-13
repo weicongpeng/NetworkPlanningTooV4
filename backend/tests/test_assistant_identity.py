@@ -101,3 +101,31 @@ def test_neighbor_lte_sdr():
 
 def test_unknown_sheet_returns_none():
     assert neighbor_key_resolver.resolve_neighbor_keys("HideEnum", {}) is None
+
+
+def test_resolve_nr_keeps_plmn_operator(assistant_db):
+    """NR共享小区按PLMN分支解析，联通460-01不能落到电信460-11工参。"""
+    from app.models.database import Sector, Site
+    from app.services.assistant.identity import workparams_index
+
+    db = assistant_db["session"]()
+    site = Site(workbook_id="wb-plmn", user_id=1, city="韶关", operator="电信",
+                site_id="7905883", name="共享小区基站", longitude=114.0, latitude=23.0,
+                network_type="NR")
+    db.add(site)
+    db.commit()
+    db.add_all([
+        Sector(workbook_id="wb-plmn", user_id=1, city="韶关", operator="电信",
+               site_id_fk=site.id, sector_id="7905883_1", name="电信小区1",
+               mcc="460", mnc="11", pci=101, longitude=114.0, latitude=23.0),
+        Sector(workbook_id="wb-plmn", user_id=1, city="韶关", operator="电信",
+               site_id_fk=site.id, sector_id="7905883_1", name="联通小区1",
+               mcc="460", mnc="01", pci=201, longitude=114.0, latitude=23.0),
+    ])
+    db.commit()
+    db.close()
+
+    index = workparams_index.WorkparamsIndex("韶关", "电信")
+    assert index.resolve_nr("460", "11", "7905883", "1")["cell_name"] == "电信小区1"
+    assert index.resolve_nr("460", "01", "7905883", "1")["cell_name"] == "联通小区1"
+    assert index.resolve_nr("460", "1", "7905883", "1")["cell_name"] == "联通小区1"

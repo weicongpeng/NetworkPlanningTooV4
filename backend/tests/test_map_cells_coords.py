@@ -58,6 +58,19 @@ def seeded_cells():
                           city=TEST_CITY, operator=TEST_OPERATOR, sector_id=cell_id,
                           name=name, longitude=lon, latitude=lat, azimuth=60.0, pci=10,
                           frequency=1850, first_group="华为", second_group="市区"))
+        nr_site = Site(workbook_id=TEST_WB_ID, user_id=user.id, city=TEST_CITY,
+                       operator=TEST_OPERATOR, site_id="9002", name="NR共享小区基站",
+                       longitude=114.2, latitude=22.2, network_type="NR")
+        db.add(nr_site)
+        db.flush()
+        for mnc, name, plmn_operator in (
+            ("11", "电信NR共享小区1", "电信"),
+            ("01", "联通NR共享小区1", "联通"),
+        ):
+            db.add(Sector(site_id_fk=nr_site.id, workbook_id=TEST_WB_ID, user_id=user.id,
+                          city=TEST_CITY, operator=plmn_operator, sector_id="1",
+                          name=name, longitude=114.2, latitude=22.2, azimuth=60.0,
+                          pci=100, mcc="460", mnc=mnc))
         db.commit()
         yield user.id
     finally:
@@ -108,6 +121,31 @@ def test_map_cells_uses_cell_own_coords(seeded_cells):
         assert first["secondGroup"] == "市区"
         assert first["firstGroup"] == "华为"
         assert first["frequency"] == 1850
+    finally:
+        map_module._map_data_cache.clear()
+        map_module._map_data_cache_time.clear()
+
+
+def test_map_cells_keeps_nr_plmn_operators(seeded_cells):
+    """NR共享小区不同PLMN必须分别返回，不能把联通折叠成电信。"""
+    from fastapi.testclient import TestClient
+    from app.api import create_app
+    import app.api.v1.endpoints.map as map_module
+
+    client = TestClient(create_app())
+    map_module._map_data_cache.clear()
+    map_module._map_data_cache_time.clear()
+    try:
+        resp = client.post("/api/v1/auth/login",
+                           json={"username": TEST_USERNAME, "password": "Test@12345"})
+        assert resp.status_code == 200, resp.text
+        token = resp.json()["data"]["access_token"]
+        resp = client.get("/api/v1/map/cells",
+                          headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 200, resp.text
+        shared = [c for c in resp.json()["data"]["nr"] if c["siteId"] == "9002"]
+        assert {(c["operator"], c["mnc"]) for c in shared} == {
+            ("电信", "11"), ("联通", "01")}
     finally:
         map_module._map_data_cache.clear()
         map_module._map_data_cache_time.clear()

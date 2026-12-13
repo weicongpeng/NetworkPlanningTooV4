@@ -104,13 +104,13 @@ def test_neighbor_reimport_retires_old_dataset_and_cleans_in_background(
 
     scheduled = []
     monkeypatch.setattr(ingest_service, "_schedule_row_cleanup", scheduled.append)
-    source = neighbors_env["tmp"] / "neighbors.csv"
+    source = neighbors_env["tmp"] / "4G邻区关系.csv"
     source.write_text(CSV, encoding="utf-8-sig")
     first = ingest_service.ingest_file(
-        str(source), "neighbors.csv", 1, "河源", "移动", "station_neighbors")
+        str(source), "4G邻区关系.csv", 1, "河源", "移动", "station_neighbors")
     source.write_text(CSV, encoding="utf-8-sig")
     second = ingest_service.ingest_file(
-        str(source), "neighbors.csv", 1, "河源", "移动", "station_neighbors")
+        str(source), "4G邻区关系.csv", 1, "河源", "移动", "station_neighbors")
 
     db = neighbors_env["session"]()
     try:
@@ -178,14 +178,14 @@ def test_neighbor_query_ignores_retired_workbook(neighbors_env, monkeypatch):
     from app.services.assistant import ingest_service, neighbor_query
 
     monkeypatch.setattr(ingest_service, "_schedule_row_cleanup", lambda _wid: None)
-    source = neighbors_env["tmp"] / "neighbors.csv"
+    source = neighbors_env["tmp"] / "4G邻区关系.csv"
     source.write_text(CSV, encoding="utf-8-sig")
     ingest_service.ingest_file(
-        str(source), "neighbors.csv", 1, "河源", "移动", "station_neighbors")
+        str(source), "4G邻区关系.csv", 1, "河源", "移动", "station_neighbors")
     source.write_text(
         CSV.replace("GO_N5_河源连平_陂头李坑RRU2", "DST_NEW"), encoding="utf-8-sig")
     ingest_service.ingest_file(
-        str(source), "neighbors.csv", 1, "河源", "移动", "station_neighbors")
+        str(source), "4G邻区关系.csv", 1, "河源", "移动", "station_neighbors")
 
     result = neighbor_query.query_cell_neighbors(
         "GO_N5_河源连平_陂头李坑RRU1", FakeUser())
@@ -367,6 +367,62 @@ def test_params_zip_all_unrecognized_returns_empty_success(neighbors_env):
         assert db.query(Workbook).filter(Workbook.name == "all-bad.zip").count() == 0
     finally:
         db.close()
+
+
+def test_neighbor_prefix_validation():
+    """邻区包文件前缀是制式契约：同制式可多文件，混合/非法前缀必须拦截。"""
+    from app.services.assistant.ingest_service import _validate_neighbor_family
+
+    assert _validate_neighbor_family(
+        ["4G邻区关系1.xlsx", "4G邻区关系2.xlsx"], "pack.zip") == "LTE"
+    assert _validate_neighbor_family(
+        ["5G邻区关系1.xlsx", "5G邻区关系2.xlsx"], "pack.zip") == "NR"
+    assert _validate_neighbor_family(["raw.xlsx"], "5G邻区关系1.zip") == "NR"
+    with pytest.raises(ValueError, match="须以"):
+        _validate_neighbor_family(["neighbors.xlsx"], "neighbors.zip")
+    with pytest.raises(ValueError, match="只能包含一种制式"):
+        _validate_neighbor_family(
+            ["4G邻区关系1.xlsx", "5G邻区关系1.xlsx"], "pack.zip")
+
+
+def test_neighbor_prune_keeps_latest_per_family(neighbors_env, monkeypatch):
+    """同组4G/5G各保留最新一份；导入新4G不得退役5G。"""
+    import json
+
+    from app.models.database import Workbook
+    from app.services.assistant import ingest_service
+
+    scheduled = []
+    monkeypatch.setattr(ingest_service, "_schedule_row_cleanup", scheduled.append)
+    db = neighbors_env["session"]()
+    try:
+        specs = (
+            ("old-4g", "LTE", "2026-12-10T00:00:00"),
+            ("new-4g", "LTE", "2026-12-12T00:00:00"),
+            ("old-5g", "NR", "2026-12-10T00:00:00"),
+            ("new-5g", "NR", "2026-12-12T00:00:00"),
+        )
+        for wid, family, created in specs:
+            db.add(Workbook(id=wid, user_id=1, city="河源", operator="移动",
+                            name=f"{wid}.zip", file_type="station_neighbors",
+                            status="ready", created_at=created,
+                            metadata_json=json.dumps({"neighborFamily": family})))
+        db.commit()
+    finally:
+        db.close()
+
+    ingest_service._prune_old_neighbor_datasets("new-4g")
+    db = neighbors_env["session"]()
+    try:
+        state = {wid: db.query(Workbook).filter(Workbook.id == wid).first().deleted_at
+                 for wid, _, _ in specs}
+        assert state["old-4g"] is not None
+        assert state["new-4g"] is None
+        assert state["old-5g"] is None
+        assert state["new-5g"] is None
+    finally:
+        db.close()
+    assert scheduled == ["old-4g"]
 
 
 def test_other_types_still_fail_on_unrecognized_table(neighbors_env):

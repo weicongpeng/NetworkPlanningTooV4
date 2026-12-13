@@ -16,6 +16,12 @@ from app.services.data_group import group_sql_filter
 from .cell_key import norm_id
 
 
+def _norm_mnc(value: Any) -> str:
+    """MNC 索引键归一化：01 与 1 视为同一个 PLMN 分支。"""
+    text = str(value or "").strip()
+    return str(int(text)) if text.isdigit() else text
+
+
 def _session_factory():
     """运行时取当前 SessionLocal（测试会 monkeypatch 引擎到 tmp 库）。"""
     from app.core import database as _db
@@ -67,7 +73,7 @@ class WorkparamsIndex:
                     self._cell_key_of[("LTE", lte_k)] = cell_key_str
                 elif site.network_type == "NR":
                     mcc = str(sec.mcc or site.mcc or "").strip()
-                    mnc = str(sec.mnc or site.mnc or "").strip()
+                    mnc = _norm_mnc(sec.mnc or site.mnc)
                     self._nr[(mcc, mnc, norm_id(site.site_id), norm_id(cell_id))] = info
                     phys_k = (mcc, norm_id(site.site_id), norm_id(cell_id))
                     self._nr_phys.setdefault(phys_k, info)
@@ -80,18 +86,15 @@ class WorkparamsIndex:
 
     def resolve_nr(self, mcc: Any, mnc: Any, gnb_id: Any,
                    cell_id: Any) -> Optional[Dict[str, Any]]:
-        mcc_s, mnc_s = str(mcc or "").strip(), str(mnc or "").strip()
+        mcc_s, mnc_s = str(mcc or "").strip(), _norm_mnc(mnc)
         gnb_s, cell_s = norm_id(gnb_id), norm_id(cell_id)
         info = self._nr.get((mcc_s, mnc_s, gnb_s, cell_s))
         if info is not None:
             return info
-        # MNC 前导零归一（01↔1）再试精确键
-        if mnc_s.isdigit():
-            info = self._nr.get((mcc_s, str(int(mnc_s)), gnb_s, cell_s))
-            if info is not None:
-                return info
-        # 共享小区物理定位（忽略 MNC）：参数/邻区主键对齐到物理小区
-        return self._nr_phys.get((mcc_s, gnb_s, cell_s))
+        # MNC 缺失时才允许按物理小区回退；有明确 PLMN 时禁止跨运营商串数据
+        if not mnc_s:
+            return self._nr_phys.get((mcc_s, gnb_s, cell_s))
+        return None
 
     def resolve_name(self, cell_name: str) -> Optional[Dict[str, Any]]:
         return self._by_name.get(cell_name)
