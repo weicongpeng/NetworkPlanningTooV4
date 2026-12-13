@@ -204,6 +204,7 @@ class Sector(Base):
     # 数据所属组（地市+运营商）归属快照；NULL=存量数据，仅管理员可见
     city = Column(String(100), nullable=True, index=True)
     operator = Column(String(50), nullable=True)
+    operator_name = Column(String(50), nullable=True)  # 全量工参「运营商」列，仅用于展示
     sector_id = Column(String(100), nullable=False)
     name = Column(String(255), nullable=True)
     longitude = Column(Float, nullable=True)

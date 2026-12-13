@@ -14,6 +14,7 @@ const CHECKBOX_WIDTH = 40
 
 export interface CellSector {
   id: string
+  cellId?: string
   siteId?: string
   name?: string
   frequency?: number
@@ -46,7 +47,8 @@ const COLUMNS: ColumnDef[] = [
   { key: 'siteId', fallbackLabel: '基站ID', mono: true, min: 80, max: 220,
     accessor: s => s.siteId ?? '', display: s => s.siteId || 'N/A' },
   { key: 'cellId', fallbackLabel: '小区ID', mono: true, min: 80, max: 220,
-    accessor: s => s.id, display: s => s.id.split('_').pop() || s.id },
+    accessor: s => s.cellId ?? s.id.split('_').pop() ?? '',
+    display: s => s.cellId ?? s.id.split('_').pop() ?? s.id },
   { key: 'operator', fallbackLabel: '运营商', fullParam: true, min: 70, max: 220,
     accessor: s => s.operator ?? '', display: s => s.operator || '-' },
   { key: 'district', fallbackLabel: '区县', fullParam: true, min: 70, max: 220,

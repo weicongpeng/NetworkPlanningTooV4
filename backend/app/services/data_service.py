@@ -5969,7 +5969,8 @@ class DataService:
                             "workbook_id": data_id,
                             "user_id": user_id,
                             "city": city,
-                            "operator": sec.get("operator") or operator,
+                            "operator": operator,
+                            "operator_name": sec.get("operator_name") or sec.get("operator") or operator,
                             "sector_id": str(sec.get("id", "")),
                             "name": sec.get("name", ""),
                             "longitude": sec.get("longitude", 0.0),
@@ -6927,6 +6928,8 @@ class DataService:
                                    ("operator", "_operator")):
                     value = rec.get(key)
                     sector[field] = str(value).strip() if value is not None else None
+                # 全量工参「运营商」原值单独保留；sector.operator 仍是数据组归属
+                sector["operator_name"] = sector.get("operator")
 
                 # TAC
                 tac_v = rec.get('_tac')

@@ -24,12 +24,6 @@ _map_data_cache_ttl: int = 1800  # 缓存30分钟（数据变更时主动失效�
 _map_data_cache_lock: asyncio.Lock = asyncio.Lock()  # 防止并发重建缓存
 
 
-def _norm_plmn_part(value: Any) -> str:
-    """MCC/MNC 去重键归一化：01 与 1 视为同一个 PLMN 分支。"""
-    text = str(value or "").strip()
-    return str(int(text)) if text.isdigit() else text
-
-
 def _map_cache_key(user) -> str:
     """地图数据缓存键：一律按（地市+运营商）组分键，管理员不设全局键；
     组信息缺失用户用专属空键（看不到任何站点）；user=None 系统调用用全局键。"""
@@ -170,15 +164,12 @@ def _load_map_data_from_files(data_service, user=None) -> Dict[str, Any]:
             .all()
         )
 
-        # 构建扇区索引: {site_id_fk: [sector_dict, ...]}
-        # 同一 (站点, 小区) 只保留最新一行：历史覆盖上传曾追加写入，重复行会让
-        # 前端去重时取到旧值（地图上 PCI 与应用结果不一致）。
+        # 构建扇区索引: 同一物理小区 (站点, 小区) 只保留一行，不按 PLMN/MNC 拆分
         sectors_by_key: Dict[tuple, Dict] = {}
         for s in sectors_raw:
             if s.site_id_fk is None:
                 continue
-            sector_plmn = (_norm_plmn_part(s.mcc), _norm_plmn_part(s.mnc))
-            sectors_by_key[(s.site_id_fk, s.sector_id, *sector_plmn)] = {
+            sectors_by_key[(s.site_id_fk, s.sector_id)] = {
                 "id": s.sector_id,
                 "siteId": s.sector_id.split("_")[0] if "_" in s.sector_id else "",
                 "name": s.name or "",
@@ -198,10 +189,11 @@ def _load_map_data_from_files(data_service, user=None) -> Dict[str, Any]:
                 "first_group": s.first_group,
                 "second_group": s.second_group,
                 "operator": s.operator,
+                "operator_name": s.operator_name,
             }
         sectors_by_site: Dict[int, List[Dict]] = {}
-        for key, sec_dict in sectors_by_key.items():
-            sectors_by_site.setdefault(key[0], []).append(sec_dict)
+        for (site_pk, _sector_id), sec_dict in sectors_by_key.items():
+            sectors_by_site.setdefault(site_pk, []).append(sec_dict)
 
         # 构建站点列表 + 边界计算
         all_sites = []
@@ -305,13 +297,8 @@ async def get_cell_list(limit: int = 50000, current_user=Depends(get_current_use
 
             for sector in sectors:
                 cell_id = sector.get("id") or sector.get("cellId") or sector.get("sectorId") or ""
-                plmn_key = (
-                    f"{_norm_plmn_part(sector.get('mcc'))}_{_norm_plmn_part(sector.get('mnc'))}"
-                )
-                unique_key = f"{site_id}_{cell_id}_{plmn_key}" if plmn_key.strip("_") else f"{site_id}_{cell_id}"
-
-                # 去重：同一站点下相同ID、相同PLMN的扇区只保留一个；
-                # NR共享小区不同PLMN（联通460-01/电信460-11）必须分别返回各自运营商
+                # 5G 小区选择只列物理小区，不按 PLMN/MNC 拆分；id 保持 基站ID_小区ID
+                unique_key = f"{site_id}_{cell_id}"
                 if unique_key in dedup_set:
                     continue
                 dedup_set.add(unique_key)
@@ -339,6 +326,7 @@ async def get_cell_list(limit: int = 50000, current_user=Depends(get_current_use
 
                 cell_item = {
                     "id": unique_key,
+                    "cellId": cell_id,
                     "name": sector_name,
                     "siteId": site_id,
                     "networkType": network_type,
@@ -346,7 +334,7 @@ async def get_cell_list(limit: int = 50000, current_user=Depends(get_current_use
                     "pci": sector.get("pci"),
                     "mcc": sector.get("mcc"),
                     "mnc": sector.get("mnc"),
-                    "operator": sector.get("operator"),
+                    "operator": sector.get("operator_name") or sector.get("operator"),
                     "secondGroup": sector.get("second_group"),
                     "firstGroup": sector.get("first_group"),
                     "longitude": longitude,

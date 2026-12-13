@@ -277,6 +277,8 @@ def init_db():
         sec_cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sectors)").fetchall()]
         if sec_cols and "second_group" not in sec_cols:
             conn.exec_driver_sql("ALTER TABLE sectors ADD COLUMN second_group VARCHAR(100)")
+        if sec_cols and "operator_name" not in sec_cols:
+            conn.exec_driver_sql("ALTER TABLE sectors ADD COLUMN operator_name VARCHAR(50)")
 
         # 迁移：外部小区表新增源基站列（外部邻区是「源基站 → 目标外部小区」定义）
         ext_cols = [row[1] for row in conn.exec_driver_sql(
