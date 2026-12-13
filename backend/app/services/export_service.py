@@ -495,6 +495,8 @@ _NEIGHBOR_CHECK_PAIR_COLUMNS = [
     ("checkTypeName", "核查类型"),
     ("networkType", "网络类型"),
     ("relationType", "关系类型"),
+    ("aCellKey", "源小区主键"),
+    ("bCellKey", "目标小区主键"),
     ("aSiteId", "源基站ID"),
     ("aSiteName", "源基站名称"),
     ("aSectorId", "源小区ID"),
@@ -523,6 +525,7 @@ _NEIGHBOR_CHECK_PAIR_COLUMNS = [
 _NEIGHBOR_CHECK_CELL_COLUMNS = [
     ("checkTypeName", "核查类型"),
     ("networkType", "网络类型"),
+    ("aCellKey", "源小区主键"),
     ("aSiteId", "基站ID"),
     ("aSiteName", "基站名称"),
     ("aSectorId", "小区ID"),

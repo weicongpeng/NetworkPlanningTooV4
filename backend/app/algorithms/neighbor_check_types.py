@@ -65,6 +65,14 @@ def cell_columns(cell: Dict, prefix: str) -> Dict[str, Any]:
     }
 
 
+def _cell_key(cell: Dict, network: Optional[str] = None) -> str:
+    """核查结果主键：PLMN + 基站标识 + 小区标识（与外部不一致口径一致）。"""
+    net = network or cell.get("networkType") or ""
+    mcc = str(cell.get("mcc") or "").strip()
+    mnc = str(cell.get("mnc") or "").strip()
+    return f"{net}:{mcc}_{mnc}_{cell['siteId']}_{cell['sectorId']}"
+
+
 def build_cell_row(check_type: CheckType, cell: Dict, *, neighbor_count: int,
                    reason: str) -> Dict[str, Any]:
     """小区粒度行（无邻区/过少/过多）"""
@@ -72,6 +80,7 @@ def build_cell_row(check_type: CheckType, cell: Dict, *, neighbor_count: int,
         "checkType": check_type.value,
         "checkTypeName": CHECK_TYPE_NAMES[check_type],
         "networkType": cell["networkType"],
+        "aCellKey": _cell_key(cell),
         "neighborCount": neighbor_count,
         "reason": reason,
     }
@@ -81,13 +90,17 @@ def build_cell_row(check_type: CheckType, cell: Dict, *, neighbor_count: int,
 
 def build_pair_row(check_type: CheckType, source: Dict, target: Dict, *,
                    distance_m: Optional[float], reason: str,
-                   relation_type: str = "") -> Dict[str, Any]:
+                   relation_type: str = "",
+                   source_key: Optional[str] = None,
+                   target_key: Optional[str] = None) -> Dict[str, Any]:
     """邻区对粒度行（过远/单向/漏配）"""
     row: Dict[str, Any] = {
         "checkType": check_type.value,
         "checkTypeName": CHECK_TYPE_NAMES[check_type],
         "networkType": source["networkType"],
         "relationType": relation_type,
+        "aCellKey": source_key or _cell_key(source),
+        "bCellKey": target_key or _cell_key(target),
         "distanceM": distance_m,
         "reason": reason,
     }

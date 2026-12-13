@@ -30,6 +30,8 @@ export type CheckTypeKey = (typeof CHECK_TYPES)[number]['key']
 const PAIR_COLUMNS: ResultColumn[] = [
   { key: 'networkType', label: '制式', defaultWidth: 70 },
   { key: 'relationType', label: '关系类型', defaultWidth: 90 },
+  { key: 'aCellKey', label: '源小区主键', defaultWidth: 190 },
+  { key: 'bCellKey', label: '目标小区主键', defaultWidth: 190 },
   { key: 'aSiteId', label: '源基站ID', defaultWidth: 110 },
   { key: 'aSiteName', label: '源基站名称', defaultWidth: 150 },
   { key: 'aSectorId', label: '源小区ID', defaultWidth: 90 },
@@ -52,6 +54,7 @@ const PAIR_COLUMNS: ResultColumn[] = [
 /** 小区粒度（无邻区/过少/过多） */
 const CELL_COLUMNS: ResultColumn[] = [
   { key: 'networkType', label: '制式', defaultWidth: 70 },
+  { key: 'aCellKey', label: '源小区主键', defaultWidth: 190 },
   { key: 'aSiteId', label: '基站ID', defaultWidth: 110 },
   { key: 'aSiteName', label: '基站名称', defaultWidth: 150 },
   { key: 'aSectorId', label: '小区ID', defaultWidth: 90 },

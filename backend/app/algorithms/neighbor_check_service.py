@@ -200,6 +200,8 @@ class NeighborCheckService:
                     "sectorId": str(sector_id),
                     "sectorName": "" if sector_name is None else str(sector_name),
                     "networkType": network_type,
+                    "mcc": str(sector.get("mcc") or site.get("mcc") or "").strip(),
+                    "mnc": str(sector.get("mnc") or site.get("mnc") or "").strip(),
                     "key": f"{site_id}_{sector_id}",
                     "longitude": longitude,
                     "latitude": latitude,
@@ -244,9 +246,11 @@ class NeighborCheckService:
         enbs, gnbs = self._selected_site_ids(selected)
         nbr_cols = (
             StationNeighborRow.source_enb_id, StationNeighborRow.source_gnb_id,
-            StationNeighborRow.source_mcc, StationNeighborRow.source_cell_id,
+            StationNeighborRow.source_mcc, StationNeighborRow.source_mnc,
+            StationNeighborRow.source_cell_id,
             StationNeighborRow.target_enb_id, StationNeighborRow.target_gnb_id,
-            StationNeighborRow.target_mcc, StationNeighborRow.target_cell_id,
+            StationNeighborRow.target_mcc, StationNeighborRow.target_mnc,
+            StationNeighborRow.target_cell_id,
             StationNeighborRow.relation_type, StationNeighborRow.workbook_id,
         )
         with _session_factory()() as db:
@@ -353,6 +357,17 @@ class NeighborCheckService:
         return pairs
 
     @staticmethod
+    def _row_cell_key(row, side: str) -> str:
+        """邻区行侧主键：源=gNB、目标=gNB/eNB，均带完整PLMN与小区。"""
+        gnb = getattr(row, f"{side}_gnb_id", None)
+        enb = getattr(row, f"{side}_enb_id", None)
+        net, site_id = ("NR", gnb) if gnb else ("LTE", enb)
+        mcc = str(getattr(row, f"{side}_mcc", None) or "").strip()
+        mnc = str(getattr(row, f"{side}_mnc", None) or "").strip()
+        cell_id = getattr(row, f"{side}_cell_id", None) or ""
+        return f"{net}:{mcc}_{mnc}_{site_id or ''}_{cell_id}"
+
+    @staticmethod
     def _side_key(row, side: str) -> Optional[Tuple[str, tuple]]:
         """邻区行源/目标主键（NR 用忽略 MNC 的物理键，共享小区去重）"""
         gnb = getattr(row, f"{side}_gnb_id", None)
@@ -419,6 +434,8 @@ class NeighborCheckService:
             rows.append(build_pair_row(
                 CheckType.TOO_FAR, source, target, distance_m=meters(dist_km),
                 relation_type=row.relation_type or "",
+                source_key=self._row_cell_key(row, "source"),
+                target_key=self._row_cell_key(row, "target"),
                 reason=f"已配邻区距离 {meters(dist_km)} 米，超过门限 {meters(params.max_neighbor_distance_km)} 米"))
         return rows
 
@@ -454,6 +471,8 @@ class NeighborCheckService:
                 rows.append(build_pair_row(
                     CheckType.ONE_WAY, source, target, distance_m=meters(dist_km),
                     relation_type=row.relation_type or "",
+                    source_key=self._row_cell_key(row, "source"),
+                    target_key=self._row_cell_key(row, "target"),
                     reason=f"{source['sectorName']} → {target['sectorName']} 已配，反向未配置"))
         return rows
 

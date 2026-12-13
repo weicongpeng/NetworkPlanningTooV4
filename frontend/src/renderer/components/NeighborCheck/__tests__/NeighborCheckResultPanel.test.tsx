@@ -40,6 +40,7 @@ import { NeighborCheckResultPanel } from '../NeighborCheckResultPanel'
 
 const PAIR_ROW = {
   networkType: 'LTE', relationType: 'LTE-LTE',
+  aCellKey: 'LTE:460_11_S1_1', bCellKey: 'LTE:460_11_S3_1',
   aSiteId: 'S1', aSiteName: '站点1', aSectorId: '1', aSectorName: '小区1',
   aVendor: '华为', aPci: 10, aFrequency: 100, aCoverageType: '室外',
   bSiteId: 'S3', bSiteName: '站点3', bSectorId: '1', bSectorName: '小区3',
@@ -101,6 +102,10 @@ const renderPanel = (activeCategory: 'too_far' | 'external_mismatch' | 'none') =
 describe('NeighborCheckResultPanel', () => {
   it('邻区对表格展示源/目标列与距离', () => {
     renderPanel('too_far')
+    expect(screen.getByRole('columnheader', { name: '源小区主键' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '目标小区主键' })).toBeTruthy()
+    expect(screen.getByText('LTE:460_11_S1_1')).toBeTruthy()
+    expect(screen.getByText('LTE:460_11_S3_1')).toBeTruthy()
     expect(screen.getByRole('columnheader', { name: '源小区名称' })).toBeTruthy()
     expect(screen.getByRole('columnheader', { name: '目标小区名称' })).toBeTruthy()
     expect(screen.getByRole('columnheader', { name: '源小区与目标小区距离(米)' })).toBeTruthy()

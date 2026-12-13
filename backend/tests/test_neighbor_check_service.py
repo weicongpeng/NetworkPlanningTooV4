@@ -84,6 +84,24 @@ def _ext(env, enb, cell, city=CITY, operator=OPERATOR, **kw):
     db.close()
 
 
+def _add_site(env, site_id, sector_id, lon, lat, network, mcc, mnc, pci):
+    db = env["db"]["session"]()
+    site = Site(workbook_id="wb-full", user_id=1, city=CITY, operator=OPERATOR,
+                site_id=site_id, name=f"站点{site_id}", longitude=lon, latitude=lat,
+                network_type=network)
+    db.add(site)
+    db.commit()
+    db.add(Sector(workbook_id="wb-full", user_id=1, city=CITY, operator=OPERATOR,
+                  site_id_fk=site.id, sector_id=sector_id, name=f"小区{site_id}-{sector_id}",
+                  longitude=lon, latitude=lat, pci=pci, frequency=100,
+                  mcc=mcc, mnc=mnc, azimuth=0, cell_cover_type=1))
+    db.commit()
+    db.close()
+    return _site(lon, lat, [(sector_id, f"小区{site_id}-{sector_id}", pci,
+                             {"first_group": "华为"})], site_id,
+                 network=network, mcc=mcc, mnc=mnc)
+
+
 def test_too_far_boundary(env):
     """门限恰好不报、超过才报；源侧限勾选。"""
     _nbr(env, ("1", "1"), ("2", "1"))   # ≈205m
@@ -100,6 +118,43 @@ def test_too_far_boundary(env):
     res = _service().run(env["sites"], ["1_1"], _params(max_neighbor_distance_km=6.0),
                          CITY, OPERATOR)
     assert res["results"]["too_far"] == []
+
+
+def test_nr_pair_keys_use_external_style(env):
+    """5G到5G/5G到4G邻区对主键按External口径：PLMN+基站+小区。"""
+    src = _add_site(env, "7905883", "1", 114.0, 23.0, "NR", "460", "01", 4)
+    nr_tgt = _add_site(env, "7906632", "1", 114.05, 23.0, "NR", "460", "11", 5)
+    lte_tgt = _add_site(env, "103605", "132", 114.05, 23.0, "LTE", "460", "11", 20)
+    _nbr(env, ("7905883", "1"), ("7906632", "1"), relation_type="NR-NR",
+         relation_sheet="NRCellRelation", source_enb_id=None, target_enb_id=None,
+         source_gnb_id="7905883", target_gnb_id="7906632",
+         source_mcc="460", source_mnc="01", target_mcc="460", target_mnc="11")
+    _nbr(env, ("7905883", "1"), ("103605", "132"), relation_type="NR-LTE",
+         relation_sheet="ExternalEutranCellFDD", source_enb_id=None,
+         source_gnb_id="7905883",
+         source_mcc="460", source_mnc="01", target_mcc="460", target_mnc="11")
+    sites = env["sites"] + [src, nr_tgt, lte_tgt]
+    res = _service().run(sites, ["7905883_1"], _params(
+        network_type="NR", max_neighbor_distance_km=0.1, enable_one_way=True),
+        CITY, OPERATOR)
+    too_far = {(r["bCellKey"]): r for r in res["results"]["too_far"]}
+    assert too_far["NR:460_11_7906632_1"]["aCellKey"] == "NR:460_01_7905883_1"
+    assert too_far["LTE:460_11_103605_132"]["aCellKey"] == "NR:460_01_7905883_1"
+    one_way = {(r["bCellKey"]): r for r in res["results"]["one_way"]}
+    assert one_way["NR:460_11_7906632_1"]["aCellKey"] == "NR:460_01_7905883_1"
+    assert one_way["LTE:460_11_103605_132"]["aCellKey"] == "NR:460_01_7905883_1"
+
+
+def test_nr_cell_level_key_uses_external_style(env):
+    """5G邻区过多/过少/无邻区的源主键按PLMN+gNB+小区输出。"""
+    src = _add_site(env, "7905883", "1", 114.0, 23.0, "NR", "460", "01", 4)
+    for check, params in (
+        ("none", _params(network_type="NR", enable_none=True, enable_too_few=False)),
+        ("too_few", _params(network_type="NR", enable_none=False, enable_too_few=True)),
+    ):
+        res = _service().run(env["sites"] + [src], ["7905883_1"], params, CITY, OPERATOR)
+        assert len(res["results"][check]) == 1
+        assert res["results"][check][0]["aCellKey"] == "NR:460_01_7905883_1"
 
 
 def test_retired_neighbor_workbook_not_checked(env):
