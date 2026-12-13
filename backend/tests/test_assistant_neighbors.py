@@ -104,13 +104,13 @@ def test_neighbor_reimport_retires_old_dataset_and_cleans_in_background(
 
     scheduled = []
     monkeypatch.setattr(ingest_service, "_schedule_row_cleanup", scheduled.append)
-    source = neighbors_env["tmp"] / "4G邻区关系.csv"
+    source = neighbors_env["tmp"] / "4G邻区关系ITBBU.csv"
     source.write_text(CSV, encoding="utf-8-sig")
     first = ingest_service.ingest_file(
-        str(source), "4G邻区关系.csv", 1, "河源", "移动", "station_neighbors")
+        str(source), "4G邻区关系ITBBU.csv", 1, "河源", "移动", "station_neighbors")
     source.write_text(CSV, encoding="utf-8-sig")
     second = ingest_service.ingest_file(
-        str(source), "4G邻区关系.csv", 1, "河源", "移动", "station_neighbors")
+        str(source), "4G邻区关系ITBBU.csv", 1, "河源", "移动", "station_neighbors")
 
     db = neighbors_env["session"]()
     try:
@@ -178,14 +178,14 @@ def test_neighbor_query_ignores_retired_workbook(neighbors_env, monkeypatch):
     from app.services.assistant import ingest_service, neighbor_query
 
     monkeypatch.setattr(ingest_service, "_schedule_row_cleanup", lambda _wid: None)
-    source = neighbors_env["tmp"] / "4G邻区关系.csv"
+    source = neighbors_env["tmp"] / "4G邻区关系ITBBU.csv"
     source.write_text(CSV, encoding="utf-8-sig")
     ingest_service.ingest_file(
-        str(source), "4G邻区关系.csv", 1, "河源", "移动", "station_neighbors")
+        str(source), "4G邻区关系ITBBU.csv", 1, "河源", "移动", "station_neighbors")
     source.write_text(
         CSV.replace("GO_N5_河源连平_陂头李坑RRU2", "DST_NEW"), encoding="utf-8-sig")
     ingest_service.ingest_file(
-        str(source), "4G邻区关系.csv", 1, "河源", "移动", "station_neighbors")
+        str(source), "4G邻区关系ITBBU.csv", 1, "河源", "移动", "station_neighbors")
 
     result = neighbor_query.query_cell_neighbors(
         "GO_N5_河源连平_陂头李坑RRU1", FakeUser())
@@ -370,19 +370,25 @@ def test_params_zip_all_unrecognized_returns_empty_success(neighbors_env):
 
 
 def test_neighbor_prefix_validation():
-    """邻区包文件前缀是制式契约：同制式可多文件，混合/非法前缀必须拦截。"""
+    """只认三种固定前缀，按外层上传文件名判定。"""
     from app.services.assistant.ingest_service import _validate_neighbor_family
 
-    # 只看外层上传文件名，zip 内成员名不参与校验
-    assert _validate_neighbor_family(["4G邻区关系1.zip"], "4G邻区关系1.zip") == "LTE"
-    assert _validate_neighbor_family(["5G邻区关系2.zip"], "5G邻区关系2.zip") == "NR"
-    assert _validate_neighbor_family(["raw.zip"], "5G邻区关系1.zip") == "NR"
+    assert _validate_neighbor_family(
+        ["4G邻区关系ITBBU.zip"], "4G邻区关系ITBBU.zip") == ("LTE", "4G邻区关系ITBBU")
+    assert _validate_neighbor_family(
+        ["4G邻区关系SDR.zip"], "4G邻区关系SDR.zip") == ("LTE", "4G邻区关系SDR")
+    assert _validate_neighbor_family(
+        ["5G邻区关系.zip"], "5G邻区关系.zip") == ("NR", "5G邻区关系")
+    assert _validate_neighbor_family(
+        ["raw.zip"], "5G邻区关系-RANCM.zip") == ("NR", "5G邻区关系")
+    with pytest.raises(ValueError, match="须以"):
+        _validate_neighbor_family(["4G邻区关系1.zip"], "4G邻区关系1.zip")
     with pytest.raises(ValueError, match="须以"):
         _validate_neighbor_family(["neighbors.zip"], "neighbors.zip")
 
 
-def test_neighbor_prune_keeps_latest_per_family(neighbors_env, monkeypatch):
-    """同组4G/5G各保留最新一份；导入新4G不得退役5G。"""
+def test_neighbor_prune_keeps_latest_per_prefix(neighbors_env, monkeypatch):
+    """同组按三种前缀各保留最新一份，不同前缀互不退役。"""
     import json
 
     from app.models.database import Workbook
@@ -393,32 +399,37 @@ def test_neighbor_prune_keeps_latest_per_family(neighbors_env, monkeypatch):
     db = neighbors_env["session"]()
     try:
         specs = (
-            ("old-4g", "LTE", "2026-12-10T00:00:00"),
-            ("new-4g", "LTE", "2026-12-12T00:00:00"),
-            ("old-5g", "NR", "2026-12-10T00:00:00"),
-            ("new-5g", "NR", "2026-12-12T00:00:00"),
+            ("old-itbbu", "LTE", "4G邻区关系ITBBU", "2026-12-10T00:00:00"),
+            ("new-itbbu", "LTE", "4G邻区关系ITBBU", "2026-12-12T00:00:00"),
+            ("old-sdr", "LTE", "4G邻区关系SDR", "2026-12-10T00:00:00"),
+            ("new-sdr", "LTE", "4G邻区关系SDR", "2026-12-12T00:00:00"),
+            ("old-5g", "NR", "5G邻区关系", "2026-12-10T00:00:00"),
+            ("new-5g", "NR", "5G邻区关系", "2026-12-12T00:00:00"),
         )
-        for wid, family, created in specs:
+        for wid, family, prefix, created in specs:
             db.add(Workbook(id=wid, user_id=1, city="河源", operator="移动",
-                            name=f"{wid}.zip", file_type="station_neighbors",
+                            name=f"{prefix}-{wid}.zip", file_type="station_neighbors",
                             status="ready", created_at=created,
-                            metadata_json=json.dumps({"neighborFamily": family})))
+                            metadata_json=json.dumps({"neighborFamily": family,
+                                                      "neighborPrefix": prefix})))
         db.commit()
     finally:
         db.close()
 
-    ingest_service._prune_old_neighbor_datasets("new-4g")
+    ingest_service._prune_old_neighbor_datasets("new-itbbu")
     db = neighbors_env["session"]()
     try:
         state = {wid: db.query(Workbook).filter(Workbook.id == wid).first().deleted_at
-                 for wid, _, _ in specs}
-        assert state["old-4g"] is not None
-        assert state["new-4g"] is None
+                 for wid, _, _, _ in specs}
+        assert state["old-itbbu"] is not None
+        assert state["new-itbbu"] is None
+        assert state["old-sdr"] is None
+        assert state["new-sdr"] is None
         assert state["old-5g"] is None
         assert state["new-5g"] is None
     finally:
         db.close()
-    assert scheduled == ["old-4g"]
+    assert scheduled == ["old-itbbu"]
 
 
 def test_other_types_still_fail_on_unrecognized_table(neighbors_env):

@@ -55,8 +55,12 @@ NEIGHBOR_TYPE = "station_neighbors"
 DATASET_TYPES = (PARAM_TYPE, METRIC_TYPE, ALARM_TYPE, NEIGHBOR_TYPE)
 _BATCH = 5000
 _TABLE_SUFFIXES = (".xlsx", ".xls", ".xlsm", ".csv", ".txt")
-# 邻区包按制式分别保留：文件名前缀是导入契约，一个包内可有多份同制式文件
-_NEIGHBOR_FAMILY_PREFIXES = (("4G邻区关系", "LTE"), ("5G邻区关系", "NR"))
+# 邻区包只认三种固定前缀；同组按前缀各保留最新一份
+_NEIGHBOR_FAMILY_PREFIXES = (
+    ("4G邻区关系ITBBU", "LTE"),
+    ("4G邻区关系SDR", "LTE"),
+    ("5G邻区关系", "NR"),
+)
 
 # 维度列识别关键词（小写包含匹配）
 _CELL_NAME_KEYS = ["小区名", "小区名称", "sector name", "cell name", "小区中文名", "小区"]
@@ -346,8 +350,16 @@ def _is_rancm_package(path: Path, data_type: Optional[str]) -> bool:
     return False
 
 
+def _neighbor_prefix_from_filename(name: str) -> Optional[str]:
+    """按三个固定前缀判定邻区包分组（4G-ITBBU / 4G-SDR / 5G）。"""
+    stem = Path(name or "").stem
+    for prefix, _family in _NEIGHBOR_FAMILY_PREFIXES:
+        if stem.startswith(prefix):
+            return prefix
+    return None
+
+
 def _neighbor_family_from_filename(name: str) -> Optional[str]:
-    """从文件名判定制式：4G邻区关系1.xlsx → LTE，5G邻区关系2.xlsx → NR。"""
     stem = Path(name or "").stem
     for prefix, family in _NEIGHBOR_FAMILY_PREFIXES:
         if stem.startswith(prefix):
@@ -355,18 +367,31 @@ def _neighbor_family_from_filename(name: str) -> Optional[str]:
     return None
 
 
-def _legacy_neighbor_family(name: str) -> Optional[str]:
-    """存量数据集没有制式元数据时，按历史命名兜底判断（5G 优先）。"""
+def _legacy_neighbor_prefix(name: str) -> Optional[str]:
+    """存量数据集没有前缀元数据时兜底：5G邻区关系可沿用，4G旧名独立分组。"""
+    prefix = _neighbor_prefix_from_filename(name)
+    if prefix:
+        return prefix
     text = str(name or "")
     if text.startswith("5G") or "5G邻区" in text:
-        return "NR"
+        return "legacy:5G邻区关系"
     if text.startswith("4G") or "4G邻区" in text:
-        return "LTE"
+        return "legacy:4G邻区关系"
     return None
 
 
-def _validate_neighbor_family(sources: List[str], original_name: str) -> str:
-    """按外层上传文件名判定制式；传入列表保留以兼容单文件 raw 文件名回退。"""
+def _legacy_neighbor_family(name: str) -> Optional[str]:
+    prefix = _legacy_neighbor_prefix(name)
+    if prefix is None:
+        return None
+    for known, family in _NEIGHBOR_FAMILY_PREFIXES:
+        if prefix == known:
+            return family
+    return "LTE" if "4G" in prefix else "NR"
+
+
+def _validate_neighbor_family(sources: List[str], original_name: str) -> Tuple[str, str]:
+    """按外层上传文件名判定（制式, 固定前缀）；传入列表保留 raw 文件名回退。"""
     names = [Path(source).name for source in sources]
     # 分块上传的单文件在磁盘上叫 raw.xlsx/raw.zip，真实名称在 original_name
     if len(names) == 1 and Path(names[0]).stem.lower() == "raw":
@@ -376,13 +401,15 @@ def _validate_neighbor_family(sources: List[str], original_name: str) -> str:
         family = _neighbor_family_from_filename(name)
         if family is None:
             raise ValueError(
-                f"邻区文件 {name} 命名不符合要求：须以“4G邻区关系”或“5G邻区关系”开头"
+                "邻区文件命名不符合要求：须以“4G邻区关系ITBBU”“4G邻区关系SDR”或"
+                "“5G邻区关系”开头"
             )
         families.append(family)
     unique = set(families)
     if len(unique) > 1:
         raise ValueError("同一次邻区导入只能包含一种制式，不得混合4G邻区关系与5G邻区关系文件")
-    return families[0]
+    prefix = _neighbor_prefix_from_filename(names[0]) or "default"
+    return families[0], prefix
 
 
 def _prepare_rancm(path: Path, data_type: str
@@ -511,16 +538,19 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
     is_rancm = _is_rancm_package(path, data_type)
     rancm_sheets: List[rancm_reader.RancmSheet] = []
     neighbor_family: Optional[str] = None
+    neighbor_prefix: Optional[str] = None
     if is_rancm:
         wb_type, rancm_sheets, skipped = _prepare_rancm(path, data_type)
         prepared = []
         if wb_type == NEIGHBOR_TYPE:
             # 前缀契约只约束用户上传的外层文件名；zip 内成员名不参与判定
-            neighbor_family = _validate_neighbor_family([original_name], original_name)
+            neighbor_family, neighbor_prefix = _validate_neighbor_family(
+                [original_name], original_name)
     else:
         wb_type, prepared, skipped = _prepare_tables(path, data_type)
         if wb_type == NEIGHBOR_TYPE:
             neighbor_family = _neighbor_family_from_filename(original_name)
+            neighbor_prefix = _neighbor_prefix_from_filename(original_name)
     if not prepared and not rancm_sheets:
         # 基站参数整包都识别不了：不留空数据集、不报错，由前端按成功处理
         path.unlink(missing_ok=True)
@@ -558,6 +588,7 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
 
     if wb_type == NEIGHBOR_TYPE and neighbor_family:
         meta["neighborFamily"] = neighbor_family
+        meta["neighborPrefix"] = neighbor_prefix or "default"
 
     with SessionLocal() as db:
         obj = db.query(Workbook).filter_by(id=wb_id).first()
@@ -585,17 +616,19 @@ def _network_set(workbook_id: str) -> frozenset:
     return frozenset(r[0] for r in rows if r[0])
 
 
-def _dataset_neighbor_family(workbook_id: str) -> Optional[str]:
-    """读取邻区数据集制式；存量数据按名称兜底。"""
+def _dataset_neighbor_meta(workbook_id: str) -> Tuple[Optional[str], Optional[str]]:
+    """读取邻区数据集 (制式, 固定前缀)；存量数据按名称兜底。"""
     with SessionLocal() as db:
         wb = db.query(Workbook).filter(Workbook.id == workbook_id).first()
         if wb is None:
-            return None
+            return None, None
         try:
-            family = (json.loads(wb.metadata_json or "{}")).get("neighborFamily")
+            meta = json.loads(wb.metadata_json or "{}")
         except Exception:  # noqa: BLE001
-            family = None
-        return family or _legacy_neighbor_family(wb.name)
+            meta = {}
+        family = meta.get("neighborFamily") or _legacy_neighbor_family(wb.name)
+        prefix = meta.get("neighborPrefix") or _legacy_neighbor_prefix(wb.name)
+        return family, prefix
 
 
 def _dataset_granularity(workbook_id: str) -> Optional[str]:
@@ -607,9 +640,9 @@ def _dataset_granularity(workbook_id: str) -> Optional[str]:
 
 
 def _prune_old_neighbor_datasets(workbook_id: str) -> None:
-    """邻区包按制式分别保留最新一份：只退役同组同制式的旧包。"""
-    family = _dataset_neighbor_family(workbook_id)
-    if family is None:
+    """邻区包按固定前缀分别保留最新一份：只退役同组同前缀的旧包。"""
+    family, prefix = _dataset_neighbor_meta(workbook_id)
+    if family is None or prefix is None:
         return
     with SessionLocal() as db:
         cur = db.query(Workbook).filter(Workbook.id == workbook_id).first()
@@ -626,17 +659,18 @@ def _prune_old_neighbor_datasets(workbook_id: str) -> None:
             q = q.filter(Workbook.operator == cur.operator)
         olds = [row[0] for row in q.order_by(Workbook.created_at.desc()).all()]
     for old_id in olds:
-        if _dataset_neighbor_family(old_id) != family:
+        old_family, old_prefix = _dataset_neighbor_meta(old_id)
+        if old_family != family or old_prefix != prefix:
             continue
         try:
             if _retire_dataset(old_id):
-                logger.info("自动退役旧邻区数据集: %s (%s)", old_id, family)
+                logger.info("自动退役旧邻区数据集: %s (%s/%s)", old_id, family, prefix)
         except Exception:  # noqa: BLE001
             logger.warning("自动退役旧邻区数据集失败: %s", old_id, exc_info=True)
 
 
 def _prune_old_datasets(workbook_id: str, file_type: str) -> None:
-    """导入后自动清理旧数据集：邻区按制式各留最新；指标按粒度/制式留 N 份。"""
+    """导入后自动清理旧数据集：邻区按固定前缀各留最新；指标按粒度/制式留 N 份。"""
     if file_type == NEIGHBOR_TYPE:
         _prune_old_neighbor_datasets(workbook_id)
         return
