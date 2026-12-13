@@ -66,11 +66,8 @@ def cell_columns(cell: Dict, prefix: str) -> Dict[str, Any]:
 
 
 def _cell_key(cell: Dict, network: Optional[str] = None) -> str:
-    """核查结果主键：PLMN + 基站标识 + 小区标识（与外部不一致口径一致）。"""
-    net = network or cell.get("networkType") or ""
-    mcc = str(cell.get("mcc") or "").strip()
-    mnc = str(cell.get("mnc") or "").strip()
-    return f"{net}:{mcc}_{mnc}_{cell['siteId']}_{cell['sectorId']}"
+    """邻区核查展示主键：基站标识 + 小区标识，不带制式/PLMN。"""
+    return f"{cell['siteId']}_{cell['sectorId']}"
 
 
 def build_cell_row(check_type: CheckType, cell: Dict, *, neighbor_count: int,

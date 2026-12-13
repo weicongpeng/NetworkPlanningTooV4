@@ -138,11 +138,11 @@ def test_nr_pair_keys_use_external_style(env):
         network_type="NR", max_neighbor_distance_km=0.1, enable_one_way=True),
         CITY, OPERATOR)
     too_far = {(r["bCellKey"]): r for r in res["results"]["too_far"]}
-    assert too_far["NR:460_11_7906632_1"]["aCellKey"] == "NR:460_01_7905883_1"
-    assert too_far["LTE:460_11_103605_132"]["aCellKey"] == "NR:460_01_7905883_1"
+    assert too_far["7906632_1"]["aCellKey"] == "7905883_1"
+    assert too_far["103605_132"]["aCellKey"] == "7905883_1"
     one_way = {(r["bCellKey"]): r for r in res["results"]["one_way"]}
-    assert one_way["NR:460_11_7906632_1"]["aCellKey"] == "NR:460_01_7905883_1"
-    assert one_way["LTE:460_11_103605_132"]["aCellKey"] == "NR:460_01_7905883_1"
+    assert one_way["7906632_1"]["aCellKey"] == "7905883_1"
+    assert one_way["103605_132"]["aCellKey"] == "7905883_1"
 
 
 def test_nr_cell_level_key_uses_external_style(env):
@@ -154,7 +154,7 @@ def test_nr_cell_level_key_uses_external_style(env):
     ):
         res = _service().run(env["sites"] + [src], ["7905883_1"], params, CITY, OPERATOR)
         assert len(res["results"][check]) == 1
-        assert res["results"][check][0]["aCellKey"] == "NR:460_01_7905883_1"
+        assert res["results"][check][0]["aCellKey"] == "7905883_1"
 
 
 def test_retired_neighbor_workbook_not_checked(env):

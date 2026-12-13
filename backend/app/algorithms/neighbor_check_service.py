@@ -358,14 +358,10 @@ class NeighborCheckService:
 
     @staticmethod
     def _row_cell_key(row, side: str) -> str:
-        """邻区行侧主键：源=gNB、目标=gNB/eNB，均带完整PLMN与小区。"""
-        gnb = getattr(row, f"{side}_gnb_id", None)
-        enb = getattr(row, f"{side}_enb_id", None)
-        net, site_id = ("NR", gnb) if gnb else ("LTE", enb)
-        mcc = str(getattr(row, f"{side}_mcc", None) or "").strip()
-        mnc = str(getattr(row, f"{side}_mnc", None) or "").strip()
+        """邻区行展示主键：基站标识 + 小区标识，不带制式/PLMN。"""
+        site_id = getattr(row, f"{side}_gnb_id", None) or getattr(row, f"{side}_enb_id", None)
         cell_id = getattr(row, f"{side}_cell_id", None) or ""
-        return f"{net}:{mcc}_{mnc}_{site_id or ''}_{cell_id}"
+        return f"{site_id or ''}_{cell_id}"
 
     @staticmethod
     def _side_key(row, side: str) -> Optional[Tuple[str, tuple]]:
