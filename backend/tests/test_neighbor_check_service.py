@@ -190,6 +190,43 @@ def test_nr_external_includes_nr_to_lte_with_source_site_id(env):
     assert any(row["rule"] == "5G到4G外部数据" for row in rows)
     row = next(row for row in rows if row["rule"] == "5G到4G外部数据")
     assert row["aSiteId"] == "NR:460_01_7905883"
+    assert row["cellKey"] == "LTE:460_11_1_1"
+
+
+def test_nr_to_nr_external_key_uses_target_plmn(env):
+    """5G到5G外部主键按External目标PLMN+目标gNB+小区展示。"""
+    db = env["db"]["session"]()
+    db.add(Workbook(id="wb-5g-nr", user_id=1, city=CITY, operator=OPERATOR,
+                    name="5G邻区关系1.xlsx", file_type="station_neighbors",
+                    status="ready", created_at="2026-12-12T00:00:00"))
+    target_site = Site(workbook_id="wb-full", user_id=1, city=CITY, operator=OPERATOR,
+                       site_id="7906632", name="NR目标站", longitude=114.2, latitude=23.0,
+                       network_type="NR")
+    db.add(target_site)
+    db.commit()
+    db.add(Sector(workbook_id="wb-full", user_id=1, city=CITY, operator=OPERATOR,
+                  site_id_fk=target_site.id, sector_id="7906632_1", name="NR目标小区1",
+                  mcc="460", mnc="01", pci=808, tac=7905304,
+                  frequency=2144.55, ssb_frequency=2144.55,
+                  longitude=114.2, latitude=23.0))
+    db.commit()
+    db.close()
+    _ext(env, "1", "1", workbook_id="wb-5g-nr", relation_sheet="ExternalNRCellCU",
+         network_type="NR", source_enb_id=None, enb_id=None,
+         source_gnb_id="7905883", source_mcc="460", source_mnc="01",
+         gnb_id="7906632", cell_id="1", mcc="460", mnc="01", plmn="460-01",
+         pci="999", tac="7905304", ssb_freq="2144.55")
+    source_site = _site(114.0, 23.0, [("1", "NR源小区1", 1, {})], "7905883",
+                        network="NR", mcc="460", mnc="01")
+    target_site_data = _site(114.2, 23.0, [("1", "NR目标小区1", 808, {})], "7906632",
+                             network="NR", mcc="460", mnc="01")
+    res = _service().run(env["sites"] + [source_site, target_site_data], ["7905883_1"],
+                         _params(network_type="NR"), CITY, OPERATOR)
+    rows = [row for row in res["results"]["external_mismatch"]
+            if row["rule"] == "5G到5G外部数据"]
+    assert rows
+    assert rows[0]["aSiteId"] == "NR:460_01_7905883"
+    assert rows[0]["cellKey"] == "NR:460_01_7906632_1"
 
 
 def test_external_duplicate_uses_latest_import(env):

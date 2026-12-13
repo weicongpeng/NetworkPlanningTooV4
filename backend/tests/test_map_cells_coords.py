@@ -63,14 +63,15 @@ def seeded_cells():
                        longitude=114.2, latitude=22.2, network_type="NR")
         db.add(nr_site)
         db.flush()
-        for mnc, name, plmn_operator in (
-            ("11", "电信NR共享小区1", "电信"),
-            ("01", "联通NR共享小区1", "联通"),
+        # 两条工参行的运营商来自全量工参「运营商」列；MNC 相同也必须分别保留
+        for sector_id, name, plmn_operator in (
+            ("1", "电信NR共享小区1", "电信"),
+            ("2", "联通NR共享小区1", "联通"),
         ):
             db.add(Sector(site_id_fk=nr_site.id, workbook_id=TEST_WB_ID, user_id=user.id,
-                          city=TEST_CITY, operator=plmn_operator, sector_id="1",
+                          city=TEST_CITY, operator=plmn_operator, sector_id=sector_id,
                           name=name, longitude=114.2, latitude=22.2, azimuth=60.0,
-                          pci=100, mcc="460", mnc=mnc))
+                          pci=100, mcc="460", mnc="1"))
         db.commit()
         yield user.id
     finally:
@@ -127,7 +128,7 @@ def test_map_cells_uses_cell_own_coords(seeded_cells):
 
 
 def test_map_cells_keeps_nr_plmn_operators(seeded_cells):
-    """NR共享小区不同PLMN必须分别返回，不能把联通折叠成电信。"""
+    """运营商按全量工参「运营商」列返回，不得由MNC推导或折叠。"""
     from fastapi.testclient import TestClient
     from app.api import create_app
     import app.api.v1.endpoints.map as map_module
@@ -145,7 +146,7 @@ def test_map_cells_keeps_nr_plmn_operators(seeded_cells):
         assert resp.status_code == 200, resp.text
         shared = [c for c in resp.json()["data"]["nr"] if c["siteId"] == "9002"]
         assert {(c["operator"], c["mnc"]) for c in shared} == {
-            ("电信", "11"), ("联通", "01")}
+            ("电信", "1"), ("联通", "1")}
     finally:
         map_module._map_data_cache.clear()
         map_module._map_data_cache_time.clear()

@@ -561,10 +561,17 @@ class NeighborCheckService:
                     cell_key=external_checker._key_str(key), field=mismatch["field"],
                     external=mismatch["external"], workparams=mismatch["workparams"],
                     source_file=row._wb_name)
-                if network_type == "NR" and row.source_gnb_id:
-                    mcc = str(row.source_mcc or "")
-                    mnc = str(row.source_mnc or "")
-                    item["aSiteId"] = f"NR:{mcc}_{mnc}_{row.source_gnb_id}"
+                if network_type == "NR":
+                    if row.source_gnb_id:
+                        src_mcc = str(row.source_mcc or "")
+                        src_mnc = str(row.source_mnc or "")
+                        item["aSiteId"] = f"NR:{src_mcc}_{src_mnc}_{row.source_gnb_id}"
+                    # 外部小区主键按 External 表的目标 PLMN + 目标基站 + 小区展示
+                    target_id = row.gnb_id if net == "NR" else row.enb_id
+                    if target_id:
+                        item["cellKey"] = (
+                            f"{net}:{row.mcc or ''}_{row.mnc or ''}_{target_id}_{row.cell_id}"
+                        )
                 rows.append(item)
         if not has_ext:
             notes.append("尚未导入外部小区数据（随邻区关系包导入），外部核查未执行")
