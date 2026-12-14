@@ -69,13 +69,12 @@ def evaluate(collected: Dict[str, Any], rules: List[Dict[str, Any]]) -> List[Dic
                 "window": f"{window.get('start') or '起'} ~ {window.get('end') or '今'}",
                 "source": definition.get("source") or "",
             })
-        if missing:
-            status = "insufficient"
-        elif not evidence:
+        if not evidence:
             status = "insufficient"
         elif card.get("logic") == "all":
-            status = "hit" if all(hits) else "ok"
+            status = "insufficient" if missing else "hit" if all(hits) else "ok"
         else:
+            # any 口径：只要有一个条件取到值就按已取到的条件判定，不因个别指标缺列降级
             status = "hit" if any(hits) else "ok"
         findings.append({
             "id": f"F{len(findings) + 1}",

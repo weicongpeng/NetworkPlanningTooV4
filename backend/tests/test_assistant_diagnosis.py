@@ -78,6 +78,7 @@ def test_report_has_all_fixed_slots_and_numbers_match_tools(diag_db):
                  "findings", "narrative"):
         assert slot in report
     assert report["identity"]["cell_name"] == CELL
+    assert report["identity"]["cell_id"] == "s1"
     assert report["identity"]["network_type"] == "LTE"
     # 规划核查槽位：目标小区存在，PCI 无邻区时无冲突；TAC 无邻区投票显式 insufficient
     planning = report["planning"]
@@ -220,10 +221,33 @@ def test_narrative_falls_back_when_llm_keeps_fabricating(diag_db, monkeypatch):
 
 
 # ---- 规划参数核查结果纳入结论与建议 ----
-def _seed_planning_conflict(diag_db):
+def _patch_tac_layer(monkeypatch, layer_tac):
+    """把诊断 TAC 图层判定固定为指定结果，隔离本机是否导入 TAB 图层。"""
+    from app.services.assistant.diagnosis import planning
+
+    class FakeTACService:
+        def __init__(self, data_dir):
+            pass
+
+        def load_tac_layers(self, network_type, city=None, operator=None):
+            return {"1": (None, "TAC1")}
+
+        def match_cell_to_tac(self, cell, zones, network_type=None):
+            return layer_tac
+
+        def check_tac_singularity(self, **kwargs):
+            return [{"sectorId": kwargs["cells"][0]["sectorId"],
+                     "siteId": kwargs["cells"][0]["siteId"],
+                     "dominantTac": 2, "validNeighborCount": 1, "异TAC占比": 60.0}]
+
+    monkeypatch.setattr(planning, "TACPlanningService", FakeTACService)
+
+
+def _seed_planning_conflict(diag_db, monkeypatch):
     """目标 A1（diag_db 已有，PCI=100/TAC=1）补一个同频同 PCI 邻区，制造复用距离冲突与 TAC 插花。"""
     from app.services.assistant.diagnosis import planning
 
+    _patch_tac_layer(monkeypatch, None)
     db = diag_db["session"]()
     db.add(Site(workbook_id="w1", user_id=1, city=CITY, operator=OPERATOR,
                 site_id="S2", name="邻站", longitude=114.0, latitude=23.004,
@@ -237,11 +261,11 @@ def _seed_planning_conflict(diag_db):
     return planning.check_planning("A1", "LTE", FakeUser())
 
 
-def test_template_conclusion_includes_planning_checks(diag_db):
+def test_template_conclusion_includes_planning_checks(diag_db, monkeypatch):
     """未启用大模型时，结论与建议确定性纳入规划核查结果。"""
     from app.services.assistant.diagnosis import narrative
 
-    planning_report = _seed_planning_conflict(diag_db)
+    planning_report = _seed_planning_conflict(diag_db, monkeypatch)
     report = _build(diag_db)
     report["planning"] = planning_report
     assert planning_report["pci"]["status"] == "hit"      # 复用距离冲突
@@ -260,7 +284,7 @@ def test_llm_conclusion_may_cite_planning_numbers(diag_db, monkeypatch):
     from app.services.assistant import llm_client
     from app.services.assistant.diagnosis import narrative
 
-    planning_report = _seed_planning_conflict(diag_db)
+    planning_report = _seed_planning_conflict(diag_db, monkeypatch)
     report = _build(diag_db)
     report["planning"] = planning_report
     conflict = planning_report["pci"]["conflicts"][0]
@@ -424,3 +448,260 @@ def test_balanced_dual_carriers_still_get_direction(diag_db):
     advice = carrier_balance.build_carrier_advice(
         CELL, "LTE", FakeUser(), "2026-11-23", "2026-11-24")
     assert advice and "A2" in advice and "基本均衡" in advice and "整体容量" in advice, advice
+
+
+def test_params_groups_match_rancm_columns(diag_db):
+    """关键参数按场景归类展示，旧 rows/anomalies 不变、未匹配参数不丢。"""
+    from app.models.database import StationParamRow
+    from app.services.assistant.diagnosis import report_schema
+
+    params = {
+        "小区发射功率": "43",
+        "A3事件偏移(CovIFHo.UeEUtranMeasurementLTE.a3Offset)": "3",
+        "基于覆盖的同频切换测量配置": "1",
+        "判决迟滞范围(CovIFHo.UeEUtranMeasurementLTE.hysteresis)": "2",
+        "NR测量邻区RSRP绝对门限(5GSADirMig1.NrRatMeasCfgLTE.rSRPNRTrd)": "-105",
+        "重定向测量配置": "1",
+    }
+    db = diag_db["session"]()
+    db.add(StationParamRow(
+        workbook_id="w1", user_id=1, cell_name=CELL, site_id="S1", network_type="LTE",
+        city=CITY, operator=OPERATOR, params_json=json.dumps(params, ensure_ascii=False),
+        created_at="2026-12-01T00:00:00"))
+    db.commit()
+    db.close()
+
+    report = _build(diag_db, start="2026-11-23", end="2026-11-24")
+    groups = {g["key"]: g for g in report["params"]["groups"]}
+    assert set(groups) == {"lte_to_nr", "lte_freq_event"}
+    assert {r["name"] for r in groups["lte_to_nr"]["rows"]} == {
+        "NR测量邻区RSRP绝对门限(5GSADirMig1.NrRatMeasCfgLTE.rSRPNRTrd)",
+        "重定向测量配置",
+    }
+    assert {r["name"] for r in groups["lte_freq_event"]["rows"]} == {
+        "A3事件偏移(CovIFHo.UeEUtranMeasurementLTE.a3Offset)",
+        "基于覆盖的同频切换测量配置",
+        "判决迟滞范围(CovIFHo.UeEUtranMeasurementLTE.hysteresis)",
+    }
+    assert len(report["params"]["rows"]) == len(params)
+    assert report["params"]["anomalies"] == []
+    text = report_schema.to_markdown(report)
+    assert "4G到5G重定向/重选门限" in text and "4G同频/异频事件和切换门限" in text
+    assert "已配邻区关系列表" in text
+
+
+def test_nr_param_groups_are_network_scoped():
+    from app.services.assistant.diagnosis import report_schema
+
+    names = ["EPS回落优选小区RSRP门限", "B2事件服务小区判决的RSRP绝对门限",
+             "A1事件判决的RSRP绝对门限", "频率偏移"]
+    rows = [{"name": n, "value": -100, "anomaly": None} for n in names]
+    groups = {g["key"]: g for g in report_schema._param_groups(rows, "NR")}
+    assert set(groups) == {"nr_to_lte", "nr_freq_event"}
+    assert {r["name"] for r in groups["nr_to_lte"]["rows"]} == set(names[:2])
+    assert {r["name"] for r in groups["nr_freq_event"]["rows"]} == set(names[2:])
+    assert report_schema._param_groups(rows, None)  # 制式未知时仍给全部类别，不丢可见性
+
+
+def test_planning_attaches_nms_neighbors_only():
+    from app.services.assistant.diagnosis import report_schema
+
+    nms = {"found": True, "source": "nms", "count": 2, "external_count": 1,
+           "rows": [{"cell_name": "N1", "target_key": "100_1",
+                     "relation_type": "邻接", "is_external": False}]}
+    collected = {"planning": {"found": True, "pci": {"status": "ok", "conflicts": []},
+                              "tac": {"status": "ok"}}, "neighbors": nms}
+    slot = report_schema._planning(collected, nms)
+    assert slot["neighbor_relations"]["found"] is True
+    assert slot["neighbor_relations"]["rows"] == nms["rows"]
+    assert slot["neighbor_relations"]["count"] == 2
+    assert slot["pci"]["status"] == "ok" and slot["tac"]["status"] == "ok"
+
+    geo = {"found": True, "source": "geo", "rows": [{"cell_name": "N2"}]}
+    slot = report_schema._planning({"planning": {"found": False}, "neighbors": geo}, geo)
+    assert slot["neighbor_relations"]["found"] is False
+    assert slot["neighbor_relations"]["rows"] == []
+    assert "未导入网管邻区关系数据" in slot["neighbor_relations"]["message"]
+
+
+def test_nr_neighbor_report_keeps_all_relation_sheets():
+    """诊断报告保留全部邻区对，不能把 5G→4G 截掉。"""
+    from app.services.assistant.diagnosis import report_schema
+
+    def _row(index, sheet, relation_type):
+        return {
+            "relation_sheet": sheet, "relation_type": relation_type,
+            "source_site_id": "740001", "source_cell_id": "11", "source_cell_name": "NR源",
+            "target_cell_name": f"目标{index}", "target_gnb_id": "740002",
+            "target_cell_id": str(index),
+            "source_vendor": "中兴", "target_vendor": "中兴",
+        }
+
+    neighbors = {"source": "nms", "available": True, "found": True, "count": 40,
+                 "neighbors": [_row(i, "NRCellRelation", "NR-NR") for i in range(30)]
+                 + [_row(i, "EutranCellRelation", "NR-LTE") for i in range(10)]}
+    slot = report_schema._neighbors({"neighbors": neighbors})
+    kinds = {row["relation_type"] for row in slot["rows"]}
+    assert len(slot["rows"]) == 40
+    assert kinds == {"NR-NR", "NR-LTE"}
+    assert slot["rows"][0]["relation_type"] == "NR-NR"
+    assert slot["rows"][-1]["relation_type"] == "NR-LTE"
+    assert slot["rows"][0]["source_vendor"] == "中兴"
+    assert slot["rows"][0]["target_vendor"] == "中兴"
+
+
+def _pci_cell(name, pci, *, network="NR", site="S1", distance_km=0.0, target=False):
+    return {
+        "sectorId": f"id-{name}", "sectorName": name, "siteId": site, "siteName": site,
+        "networkType": network, "longitude": 114.0, "latitude": 23.0,
+        "azimuth": 0.0, "pci": pci, "frequency": 1800.0, "tac": 1,
+        "isIndoor": False, "distance_km": distance_km, "is_target": target,
+    }
+
+
+def test_pci_mod_checks_use_100m_same_site_gate():
+    from app.algorithms.pci_check_types import PCICheckParams
+    from app.services.assistant.diagnosis import planning
+
+    target = _pci_cell("T", 100, target=True)
+    cells = [
+        target,
+        _pci_cell("NR-mod3", 103, distance_km=0.08),
+        _pci_cell("NR-mod30", 130, distance_km=0.09),
+        _pci_cell("NR-far", 106, distance_km=0.15),
+    ]
+    result = planning._check_pci(target, cells, PCICheckParams(network_type="NR"))
+    types = [row["check_type"] for row in result["conflicts"]]
+    assert "mod3_same_site" in types and "mod30_same_site" in types
+    assert all(row["cell_name"] != "NR-far" for row in result["conflicts"])
+
+    lte_target = _pci_cell("LTE", 100, network="LTE", target=True)
+    lte_result = planning._check_pci(
+        lte_target, [lte_target, _pci_cell("LTE-near", 130, network="LTE", distance_km=0.05)],
+        PCICheckParams(network_type="LTE"))
+    assert any(row["check_type"] == "mod3_same_site" for row in lte_result["conflicts"])
+    assert all(row["check_type"] != "mod30_same_site" for row in lte_result["conflicts"])
+
+
+def test_pci_neighbor_conflict_and_confusion_from_nms(monkeypatch):
+    from app.services.assistant.diagnosis import pci_neighbors
+
+    neighbors = {
+        "source": "nms", "available": True, "found": True,
+        "neighbors": [
+            {"source_cell_name": "A1", "source_frequency": "1800", "source_pci": "100",
+             "target_cell_name": "N1", "target_frequency": "1800", "target_pci": "100",
+             "target_enb_id": "2", "target_cell_id": "1", "distance_km": 0.4},
+            {"source_cell_name": "A1", "source_frequency": "1800", "source_pci": "100",
+             "target_cell_name": "N2", "target_frequency": "1800", "target_pci": "200",
+             "target_enb_id": "2", "target_cell_id": "2", "distance_km": 0.5},
+            {"source_cell_name": "A1", "source_frequency": "1800", "source_pci": "100",
+             "target_cell_name": "N3", "target_frequency": "1800", "target_pci": "200",
+             "target_enb_id": "2", "target_cell_id": "3", "distance_km": 0.6},
+            {"source_cell_name": "A1", "source_frequency": "2100", "source_pci": "100",
+             "target_cell_name": "N4", "target_frequency": "1800", "target_pci": "100",
+             "target_enb_id": "2", "target_cell_id": "4", "distance_km": 0.7},
+        ],
+    }
+    block = pci_neighbors.check(neighbors)
+    kinds = [(row["check_type"], row["cell_name"]) for row in block["conflicts"]]
+    assert ("collision", "N1") in kinds
+    assert any(kind == "confusion" for kind, _ in kinds)
+    assert block["checked_neighbors"] == 3 and block["skipped_neighbors"] == 1
+    assert pci_neighbors.check({"source": "geo", "neighbors": neighbors["neighbors"]})["status"] == "insufficient"
+
+
+def test_nr_key_metrics_include_vonr_to_volte_rate():
+    """5G 诊断 KPI 必须包含 VONR 语音向 VOLTE 切换成功率。"""
+    from app.services.assistant.diagnosis.collector import key_metrics
+
+    metrics = key_metrics("NR", {"nr_ue_drop_rate", "nr_vonr_rate"})
+    assert "nr_vonr_rate" in metrics
+    assert key_metrics("LTE", {"nr_vonr_rate"}) == []
+
+
+def test_any_rule_uses_available_condition_when_some_metric_missing():
+    """any 口径不应因个别指标缺列把已有切换指标的规则打成数据不足。"""
+    from app.services.assistant.diagnosis import rule_engine
+
+    card = {
+        "rule_id": "nr_eps_fallback", "scene": "NR切换到LTE成功率低", "logic": "any",
+        "conditions": [
+            {"metric_id": "nr_to_lte_rate", "agg": "ratio", "op": "<", "threshold": 99.5},
+            {"metric_id": "nr_interfreq_rate", "agg": "ratio", "op": "<", "threshold": 98.0},
+        ],
+    }
+    collected = {"kpi": {"summary": {"rows": [{"nr_interfreq_rate": 99.81}]}}, "window": {}}
+    finding = rule_engine.evaluate(collected, [card])[0]
+    assert finding["status"] == "ok"
+    assert [e["metric_id"] for e in finding["evidence"]] == ["nr_interfreq_rate"]
+
+
+def test_tac_unmatched_layer_triggers_singularity_check(monkeypatch):
+    from app.services.assistant.diagnosis import planning
+
+    calls = []
+
+    class FakeTACService:
+        def __init__(self, data_dir):
+            calls.append("init")
+
+        def load_tac_layers(self, network_type, city=None, operator=None):
+            calls.append(("layers", network_type, city, operator))
+            return {"1": (None, "TAC1")}
+
+        def match_cell_to_tac(self, cell, zones, network_type=None):
+            calls.append("match")
+            return None
+
+        def check_tac_singularity(self, **kwargs):
+            calls.append("vote")
+            return []
+
+    monkeypatch.setattr(planning, "TACPlanningService", FakeTACService)
+    target = _pci_cell("T", 100, target=True)
+    target.update(longitude=114.0, latitude=23.0, tac=1)
+    other = _pci_cell("N1", 100, site="S2")
+    other.update(tac=2, distance_km=0.5)
+
+    result = planning._check_tac(target, [target, other], FakeUser(), "LTE")
+    assert result["layer_status"] == "unmatched"
+    assert result["layer_tac"] is None
+    assert result["status"] == "hit" and result["is_singularity"] is True
+    assert ("layers", "LTE", CITY, OPERATOR) in calls
+    assert "match" in calls and "vote" in calls
+
+
+def test_tac_inside_own_layer_skips_singularity_vote(monkeypatch):
+    """落入与工参 TAC 一致的图层时，周边多数 TAC 不同也不判插花。"""
+    from app.services.assistant.diagnosis import planning
+
+    calls = []
+
+    class FakeTACService:
+        def __init__(self, data_dir):
+            pass
+
+        def load_tac_layers(self, network_type, city=None, operator=None):
+            return {"1": (None, "TAC1")}
+
+        def match_cell_to_tac(self, cell, zones, network_type=None):
+            calls.append("match")
+            return 1
+
+        def check_tac_singularity(self, **kwargs):
+            calls.append("vote")
+            return []
+
+    monkeypatch.setattr(planning, "TACPlanningService", FakeTACService)
+    target = _pci_cell("T", 100, target=True)
+    target.update(longitude=114.0, latitude=23.0, tac=1)
+    other = _pci_cell("N1", 100, site="S2")
+    other.update(tac=2, distance_km=0.5)
+
+    result = planning._check_tac(target, [target, other], FakeUser(), "LTE")
+    assert result["layer_status"] == "matched" and result["layer_tac"] == 1
+    assert result["status"] == "ok" and result["is_singularity"] is False
+    assert result["dominant_tac"] == 2
+    assert "不做插花判定" in result["note"]
+    assert "vote" not in calls

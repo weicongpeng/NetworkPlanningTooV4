@@ -2722,6 +2722,14 @@ export interface PlanningConflict {
   same_site?: boolean
 }
 
+export interface PlanningNeighborAssoc {
+  status: 'ok' | 'hit' | 'insufficient'
+  checked_neighbors?: number
+  skipped_neighbors?: number
+  message?: string
+  note?: string
+}
+
 export interface AssistantPlanningPci {
   status: 'ok' | 'hit' | 'insufficient'
   target_pci?: number | null
@@ -2731,6 +2739,7 @@ export interface AssistantPlanningPci {
   nearest_same_pci_distance_m?: number | null
   nearest_same_pci_cell?: string | null
   checked_neighbors?: number
+  neighbor_assoc?: PlanningNeighborAssoc
   conflicts?: PlanningConflict[]
   note?: string
   message?: string
@@ -2740,6 +2749,8 @@ export interface AssistantPlanningTac {
   status: 'ok' | 'hit' | 'insufficient'
   mode: 'geometric'
   target_tac?: number | null
+  layer_tac?: number | string | null
+  layer_status?: 'unavailable' | 'matched' | 'unmatched'
   dominant_tac?: number | null
   is_singularity?: boolean
   search_radius_m?: number
@@ -2751,6 +2762,31 @@ export interface AssistantPlanningTac {
   message?: string
 }
 
+export interface PlanningNeighborRelations {
+  found?: boolean
+  source?: 'nms' | 'geo'
+  message?: string
+  note?: string
+  count?: number
+  external_count?: number
+  reverse_count?: number
+  is_nr_source?: boolean
+  nr_lte_count?: number
+  rows?: {
+    source_key?: string | null
+    source_site_id?: string | null
+    source_cell_name?: string | null
+    cell_name?: string
+    target_key?: string
+    relation_type?: string
+    source_vendor?: string | null
+    target_vendor?: string | null
+    is_external?: boolean
+    distance_km?: number
+    pci?: number | null
+  }[]
+}
+
 export interface AssistantPlanning {
   found?: boolean
   message?: string
@@ -2758,6 +2794,7 @@ export interface AssistantPlanning {
   nearby_count?: number
   pci: AssistantPlanningPci
   tac: AssistantPlanningTac
+  neighbor_relations?: PlanningNeighborRelations
 }
 
 /** 迷你地图扇区（后端 find_nearby_sectors_map 返回） */
@@ -2808,7 +2845,19 @@ export interface DiagnosisReport {
   network_type?: string
   window?: { start?: string | null; end?: string | null }
   identity?: { found?: boolean; message?: string; [key: string]: unknown }
-  params?: { found?: boolean; message?: string; rows?: { name: string; value: unknown; anomaly?: string | null }[]; anomalies?: unknown[] }
+  params?: {
+    found?: boolean
+    message?: string
+    rows?: { name: string; value: unknown; anomaly?: string | null }[]
+    anomalies?: unknown[]
+    groups?: {
+      key: string
+      label: string
+      total_count?: number
+      message?: string | null
+      rows?: { name: string; value: unknown; anomaly?: string | null }[]
+    }[]
+  }
   alarms?: {
     available?: boolean; message?: string; note?: string | null
     cell_alarms?: Record<string, unknown>[]; site_alarms?: Record<string, unknown>[]

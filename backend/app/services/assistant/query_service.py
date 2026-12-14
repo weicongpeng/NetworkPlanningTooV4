@@ -195,6 +195,7 @@ def get_cell_workparams(cell_name: str, user=None) -> Dict[str, Any]:
         site = db.query(Site).filter_by(id=sec.site_id_fk).first() if sec.site_id_fk else None
         return {
             "cell_name": sec.name, "found": True,
+            "cell_id": sec.sector_id,
             # 制式在 sites 表上，sectors 无该列
             "network_type": site.network_type if site else None,
             "longitude": sec.longitude, "latitude": sec.latitude,
@@ -375,8 +376,63 @@ def find_nearby_sites(site_name: str, radius_km: float = 1.0,
     }
 
 
-# 地图渲染的最大扇区数（超过按距离截断，保证前端流畅）
+# 地图渲染的最大扇区数（超过按距离分层抽样，保证大半径仍能看出范围）
 _MAX_MAP_SECTORS = 600
+
+
+def _map_site_key(sector: Dict[str, Any]) -> str:
+    """同一基站的扇区归为一组：优先站名，缺失时按坐标归并。"""
+    name = sector.get("site_name")
+    if name:
+        return f"name:{name}"
+    lon = round(float(sector.get("longitude") or 0), 5)
+    lat = round(float(sector.get("latitude") or 0), 5)
+    return f"coord:{lon}:{lat}"
+
+
+def _sample_map_sectors(sectors: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+    """按基站整站抽样：近处保留密度，远端均匀抽站，避免同站只剩单个扇区。"""
+    if len(sectors) <= limit:
+        return sectors
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for sector in sectors:
+        groups.setdefault(_map_site_key(sector), []).append(sector)
+    group_list = sorted(groups.values(),
+                        key=lambda group: min(s["distance_km"] for s in group))
+    target_groups = [g for g in group_list if any(s.get("is_target") for s in g)]
+    other_groups = [g for g in group_list if not any(s.get("is_target") for s in g)]
+
+    picked = list(target_groups)
+    used = sum(len(g) for g in picked)
+    near_budget = max(0, limit // 2 - used)
+    near_used, rest_start = 0, 0
+    for index, group in enumerate(other_groups):
+        if near_used >= near_budget:
+            rest_start = index
+            break
+        picked.append(group)
+        used += len(group)
+        near_used += len(group)
+    else:
+        rest_start = len(other_groups)
+
+    rest = other_groups[rest_start:]
+    budget = max(0, limit - used)
+    if rest and budget:
+        avg_group_size = max(1, sum(len(g) for g in rest) / len(rest))
+        max_groups = min(len(rest), max(1, int(budget // avg_group_size)))
+        step = max(1, len(rest) / max_groups)
+        for index in range(max_groups):
+            group = rest[min(int(index * step), len(rest) - 1)]
+            if group in picked:
+                continue
+            picked.append(group)
+            used += len(group)
+            if used >= limit:
+                break
+
+    return sorted((s for group in picked for s in group),
+                  key=lambda s: s["distance_km"])
 
 
 def find_nearby_sectors_map(cell_name: str, radius_km: float = 1.0,
@@ -464,7 +520,7 @@ def find_nearby_sectors_map(cell_name: str, radius_km: float = 1.0,
         "radius_km": radius_km,
         "count": len(sectors),
         "truncated": truncated,
-        "sectors": sectors[:_MAX_MAP_SECTORS],
+        "sectors": _sample_map_sectors(sectors, _MAX_MAP_SECTORS),
     }
 
 

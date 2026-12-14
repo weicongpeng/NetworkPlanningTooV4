@@ -4,9 +4,9 @@
 - PCI：门限/对打夹角/室分判定取自 ``pci_check_types.PCICheckParams``，
   几何与取值工具（距离、对打、方位角/坐标归一化）取自 ``pci_check_candidates``。
   诊断只聚焦单小区最关心的三类问题：同频同 PCI 复用距离过小、同站/对打模 3、NR 同站模 30；
-  邻区关联类（混淆/邻区模值）依赖网管邻区关系，数据集未导入时不做。
-- TAC：直接调用 ``TacPlanningService.check_tac_singularity`` 的纯几何实现
-  （BallTree 邻区 + 距离加权多数投票），不依赖 TAC .TAB 图层；无图层场景即按此几何口径降级。
+  邻区关联类复用真实现网邻区关系，只核查同频冲突/混淆。
+- TAC：复用 TAC 核查服务的图层点面匹配确认目标是否落入本组 TAC，
+  再调用 ``check_tac_singularity`` 做邻区距离加权投票；未落入图层也纳入插花核查。
 """
 import logging
 import math
@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.models.database import Sector, Site
-from app.services.data_group import group_sql_filter
+from app.services.data_group import group_sql_filter, user_group
 
 from app.algorithms.pci_check_candidates import (
     coerce_azimuth,
@@ -29,6 +29,7 @@ from app.algorithms.pci_check_types import PCICheckParams
 from app.services.tac_planning_service import TACPlanningService
 
 from .. import planning_config
+from . import pci_neighbors
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,7 @@ def _search_radius_km() -> float:
 _TAC_SEARCH_RADIUS_M = 1000.0
 _TAC_SINGULARITY_THRESHOLD = 0.5
 _FREQ_TOLERANCE_MHZ = 0.5  # 同频判定容差（频点保留小数）
+_MOD_SAME_SITE_DISTANCE_M = 100.0  # 同站同频同模判定的最大物理间距
 
 
 def _is_indoor(sector: Sector) -> bool:
@@ -164,7 +166,8 @@ def _conflict_row(cell: Dict[str, Any], check_type: str, reason: str) -> Dict[st
 
 
 def _check_pci(target: Dict[str, Any], cells: List[Dict[str, Any]],
-               params: PCICheckParams) -> Dict[str, Any]:
+               params: PCICheckParams,
+               neighbors: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """单小区 PCI 规划核查（同制式对照池）。"""
     if target.get("pci") is None:
         return {"status": "insufficient", "conflicts": [],
@@ -194,14 +197,16 @@ def _check_pci(target: Dict[str, Any], cells: List[Dict[str, Any]],
         if other["pci"] is None:
             continue
 
-        # 2) 模 3：同站同频模 3 相同 / 非同站对打（距离+方位互指）模 3 相同
+        # 2) 模 3：4G/5G 同查；同站需在 100m 内，非同站按对打（距离+方位互指）
         if other["pci"] % 3 == target["pci"] % 3:
-            if same_site:
-                row = _conflict_row(other, "mod3_same_site",
-                                    f"同站同频模 3 相同（均为 {target['pci'] % 3}）")
+            if same_site and other["distance_km"] * 1000 <= _MOD_SAME_SITE_DISTANCE_M:
+                row = _conflict_row(
+                    other, "mod3_same_site",
+                    f"同站同频模 3 相同（均为 {target['pci'] % 3}），"
+                    f"间距 {meters(other['distance_km']):.0f}m ≤ {_MOD_SAME_SITE_DISTANCE_M:.0f}m")
                 row["same_site"] = True
                 conflicts.append(row)
-            else:
+            elif not same_site:
                 gate = params.facing_gate_deg(
                     bool(target["isIndoor"] or other["isIndoor"]))
                 pair_gate = params.pair_distance_km(
@@ -214,14 +219,19 @@ def _check_pci(target: Dict[str, Any], cells: List[Dict[str, Any]],
                         f"间距 {meters(other['distance_km']):.0f}m")
                     conflicts.append(row)
 
-        # 3) 模 30：仅 NR，同站同频模 30 相同
+        # 3) 模 30：仅 NR，同站同频同模且间距 ≤ 100m
         if (target["networkType"] == "NR" and same_site
+                and other["distance_km"] * 1000 <= _MOD_SAME_SITE_DISTANCE_M
                 and other["pci"] % 30 == target["pci"] % 30):
             row = _conflict_row(
                 other, "mod30_same_site",
-                f"同站同频模 30 相同（均为 {target['pci'] % 30}）")
+                f"同站同频模 30 相同（均为 {target['pci'] % 30}），"
+                f"间距 {meters(other['distance_km']):.0f}m ≤ {_MOD_SAME_SITE_DISTANCE_M:.0f}m")
             row["same_site"] = True
             conflicts.append(row)
+
+    neighbor_assoc = pci_neighbors.check(neighbors or {})
+    conflicts.extend(neighbor_assoc.get("conflicts") or [])
 
     # 去重（同一对照小区可能命中多类，按 check_type+cell 保留，但同类型只留一条）
     deduped: List[Dict[str, Any]] = []
@@ -232,7 +242,8 @@ def _check_pci(target: Dict[str, Any], cells: List[Dict[str, Any]],
             continue
         seen.add(key)
         deduped.append(row)
-    order = {"reuse_distance": 0, "mod3_same_site": 1, "mod30_same_site": 2, "mod3_facing": 3}
+    order = {"reuse_distance": 0, "collision": 1, "confusion": 2,
+             "mod3_same_site": 3, "mod30_same_site": 4, "mod3_facing": 5}
     deduped.sort(key=lambda r: (order.get(r["check_type"], 9), r["distance_m"]))
 
     return {
@@ -246,8 +257,9 @@ def _check_pci(target: Dict[str, Any], cells: List[Dict[str, Any]],
         "nearest_same_pci_cell": (
             nearest_same_pci[1]["sectorName"] if nearest_same_pci else None),
         "checked_neighbors": len(others),
+        "neighbor_assoc": neighbor_assoc,
         "conflicts": deduped,
-        "note": "邻区关联类核查（混淆/邻区模值）需网管邻区关系，当前数据集未导入，暂不评估",
+        "note": "模3 4G/5G 同查、模30 仅 NR；同站同频同模按 100m 门限",
     }
 
 
@@ -265,27 +277,92 @@ def _to_tac_cell(cell: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _check_tac(target: Dict[str, Any], cells: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """TAC 插花核查（纯几何邻区多数投票，无 TAC 图层降级口径）。"""
+def _tac_key(value: Any) -> str:
+    """TAC 图层 ID 与本小区 TAC 的归一化比较键（去前导零）。"""
+    if value is None:
+        return ""
+    return str(value).strip().lstrip("0") or "0"
+
+
+def _check_tac(target: Dict[str, Any], cells: List[Dict[str, Any]],
+               user=None, network_type: Optional[str] = None) -> Dict[str, Any]:
+    """TAC 插花核查：只有不在归属 TAC 图层时才按邻区多数投票判定。"""
+    layer_tac, layer_status = None, "unavailable"
+    layer_note = "未取得有效数据组或制式，未加载 TAC 图层"
+    service = None
+    group, net = user_group(user), (network_type or "").upper()
+    if group and net in ("LTE", "NR"):
+        try:
+            service = TACPlanningService(settings.DATA_DIR)
+            zones = service.load_tac_layers(net, city=group[0], operator=group[1])
+            if zones:
+                layer_tac = service.match_cell_to_tac(target, zones, net)
+                layer_status = "unmatched" if layer_tac is None else "matched"
+                if layer_tac is None:
+                    layer_note = "目标小区未落入本组任一 TAC 图层，按插花核查"
+                elif _tac_key(layer_tac) == _tac_key(target.get("tac")):
+                    layer_note = f"目标小区落入归属 TAC 图层 {layer_tac}，不做插花判定"
+                else:
+                    layer_note = (f"目标小区落入图层 TAC {layer_tac}，"
+                                  f"与本小区 TAC {target.get('tac')} 不一致，按插花核查")
+            else:
+                layer_note = "未找到本组 TAC 图层，无法按归属图层口径判定"
+        except Exception as exc:
+            logger.warning("TAC 图层匹配失败：%s", exc)
+            layer_note = f"TAC 图层匹配失败，无法按归属图层口径判定：{exc}"
+
+    base = {
+        "mode": "geometric", "target_tac": target.get("tac"),
+        "layer_tac": layer_tac, "layer_status": layer_status,
+        "search_radius_m": _TAC_SEARCH_RADIUS_M,
+        "singularity_threshold": _TAC_SINGULARITY_THRESHOLD,
+        "conflicts": [],
+    }
     if target.get("tac") is None:
-        return {"status": "insufficient", "mode": "geometric", "conflicts": [],
-                "message": "目标小区缺少有效 TAC，无法核查插花"}
+        return {**base, "status": "insufficient",
+                "message": "目标小区缺少有效 TAC，无法核查插花", "note": layer_note}
+    if layer_status == "unavailable":
+        return {**base, "status": "insufficient",
+                "message": "TAC 图层不可用，无法按归属图层口径判定插花", "note": layer_note}
+
+    inside_own_layer = (layer_status == "matched"
+                        and _tac_key(layer_tac) == _tac_key(target["tac"]))
     pool = [c for c in cells if c.get("tac") is not None]
     tac_radius_km = _TAC_SEARCH_RADIUS_M / 1000.0
     # 分布与投票都以 TAC 搜索半径（1km）内的邻区为口径，保持与服务一致
     valid_neighbors = [c for c in pool
                        if not c["is_target"] and c["distance_km"] <= tac_radius_km]
-    if not valid_neighbors:
-        return {"status": "insufficient", "mode": "geometric", "conflicts": [],
-                "message": f"周边 {_TAC_SEARCH_RADIUS_M:.0f}m 内无同制式有效 TAC 邻区，无法投票判定"}
-
-    # 邻区 TAC 分布（自身报告也用，确保即使服务异常也有可读结论）
     distribution: Dict[int, int] = {}
     for c in valid_neighbors:
         distribution[c["tac"]] = distribution.get(c["tac"], 0) + 1
+    distribution_rows = [
+        {"tac": tac, "count": cnt}
+        for tac, cnt in sorted(distribution.items(), key=lambda kv: -kv[1])
+    ]
+    dominant_from_distribution = max(distribution.items(), key=lambda kv: kv[1])[0] if distribution else None
+
+    if inside_own_layer:
+        return {**base,
+                "status": "ok", "is_singularity": False,
+                "dominant_tac": dominant_from_distribution, "diff_tac_ratio": None,
+                "valid_neighbor_count": len(valid_neighbors),
+                "neighbor_tac_distribution": distribution_rows,
+                "note": layer_note}
+
+    if not valid_neighbors:
+        unmatched = layer_status == "unmatched"
+        return {**base,
+                "status": "hit" if unmatched else "insufficient",
+                "is_singularity": unmatched,
+                "dominant_tac": None, "diff_tac_ratio": None,
+                "valid_neighbor_count": 0, "neighbor_tac_distribution": [],
+                "message": None if unmatched else
+                f"周边 {_TAC_SEARCH_RADIUS_M:.0f}m 内无同制式有效 TAC 邻区，无法投票判定",
+                "note": layer_note}
 
     try:
-        service = TACPlanningService(settings.DATA_DIR)
+        if service is None:
+            service = TACPlanningService(settings.DATA_DIR)
         results = service.check_tac_singularity(
             cells=[_to_tac_cell(target)],
             neighbor_pool=[_to_tac_cell(c) for c in pool],
@@ -296,8 +373,10 @@ def _check_tac(target: Dict[str, Any], cells: List[Dict[str, Any]]) -> Dict[str,
         logger.warning("TAC 插花服务调用失败，降级本地多数判断：%s", exc)
         results = []
 
-    hit = next((r for r in results if str(r.get("sectorId")) == target["sectorId"]), None)
-    is_singularity = bool(hit)
+    hit = next((r for r in results
+                if str(r.get("siteId")) == str(target["siteId"])
+                and str(r.get("sectorId")) == str(target["sectorId"])), None)
+    is_singularity = bool(hit) or layer_status == "unmatched"
     dominant_tac = None
     diff_ratio: Optional[float] = None
     valid_count = len(valid_neighbors)
@@ -310,29 +389,23 @@ def _check_tac(target: Dict[str, Any], cells: List[Dict[str, Any]]) -> Dict[str,
             diff_ratio = round(float(ratio) / 100.0, 4)
         except (TypeError, ValueError):
             diff_ratio = None
-    elif distribution:
-        # 未命中插花：主流 TAC 即周边占比最高者
-        dominant_tac = max(distribution.items(), key=lambda kv: kv[1])[0]
+    else:
+        dominant_tac = dominant_from_distribution
 
     return {
+        **base,
         "status": "hit" if is_singularity else "ok",
-        "mode": "geometric",
-        "target_tac": target["tac"],
         "dominant_tac": dominant_tac,
         "is_singularity": is_singularity,
-        "search_radius_m": _TAC_SEARCH_RADIUS_M,
-        "singularity_threshold": _TAC_SINGULARITY_THRESHOLD,
         "diff_tac_ratio": diff_ratio,
         "valid_neighbor_count": valid_count,
-        "neighbor_tac_distribution": [
-            {"tac": tac, "count": cnt}
-            for tac, cnt in sorted(distribution.items(), key=lambda kv: -kv[1])
-        ],
-        "note": "无 TAC 图层，按邻区距离加权多数投票的几何口径判定，结果供现场复核",
+        "neighbor_tac_distribution": distribution_rows,
+        "note": f"{layer_note}；按邻区距离加权多数投票复核",
     }
 
 
-def check_planning(cell_name: str, network_type: Optional[str], user=None) -> Dict[str, Any]:
+def check_planning(cell_name: str, network_type: Optional[str], user=None,
+                   neighbors: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """诊断规划核查入口：返回 PCI / TAC 两个子块；任何异常都降级为 insufficient，不抛出。"""
     try:
         with SessionLocal() as db:
@@ -372,6 +445,6 @@ def check_planning(cell_name: str, network_type: Optional[str], user=None) -> Di
         "found": True,
         "search_radius_km": search_radius_km,
         "nearby_count": len([c for c in cells if not c["is_target"]]),
-        "pci": _check_pci(target, cells, params),
-        "tac": _check_tac(target, cells),
+        "pci": _check_pci(target, cells, params, neighbors),
+        "tac": _check_tac(target, cells, user, network_type),
     }

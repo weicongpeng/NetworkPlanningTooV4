@@ -1,7 +1,7 @@
 /**
  * 诊断报告基础工参内嵌小地图：目标小区 + 周边 4G/5G 扇区。
  * 数据来自 /assistant/map/nearby（WGS84），渲染前纠偏为 GCJ02 交高德底图。
- * 扇区几何沿用网页端口径：室外 70m/35°，室分半径 35m 圆。
+ * 扇区几何沿用网页端口径：固定 70m/35°，室分半径减半；半径档位只控制查询范围。
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -12,7 +12,10 @@ import { WebView } from 'react-native-webview';
 
 import { AMAP_KEY } from '../Map/MapView';
 import { DARK_COLORS, LIGHT_COLORS } from '../Profile/ProfileUi';
-import { assistantApi, type MapSector, type NearbyMapResponse } from '../../services/assistantApi';
+import {
+  assistantApi, DEFAULT_MINI_MAP_RADIUS_KM, MINI_MAP_RADIUS_OPTIONS,
+  type MapSector, type NearbyMapResponse,
+} from '../../services/assistantApi';
 import { useMapStore } from '../../store/mapStore';
 import { wgs84ToGcj02 } from '../../utils/coordinate';
 
@@ -139,12 +142,14 @@ window.onAMapLoaded=function(){
 </head><body><div id="map"></div></body></html>`;
 }
 
-export default function MiniMap({ cellName, onInteractionChange }: {
+export default function MiniMap({ cellName, onInteractionChange, radiusKm, onRadiusChange }: {
   cellName: string; onInteractionChange?: (active: boolean) => void;
+  radiusKm?: number; onRadiusChange?: (radius: number) => void;
 }) {
   const insets = useSafeAreaInsets();
   const darkMode = useMapStore((s) => s.darkMode);
   const colors = darkMode ? DARK_COLORS : LIGHT_COLORS;
+  const radius = radiusKm ?? DEFAULT_MINI_MAP_RADIUS_KM;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [response, setResponse] = useState<NearbyMapResponse | null>(null);
@@ -154,12 +159,12 @@ export default function MiniMap({ cellName, onInteractionChange }: {
     let alive = true;
     setLoading(true);
     setError('');
-    assistantApi.getNearbyMap(cellName)
+    assistantApi.getNearbyMap(cellName, radius)
       .then((res) => { if (alive) setResponse(res); })
       .catch(() => { if (alive) setError('地图数据加载失败'); })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [cellName]);
+  }, [cellName, radius]);
 
   const payload = useMemo(() => (response ? toPayload(response) : null), [response]);
   const html = useMemo(() => (payload ? buildHtml(payload, darkMode) : ''), [payload, darkMode]);
@@ -212,11 +217,28 @@ export default function MiniMap({ cellName, onInteractionChange }: {
           <Text style={[styles.title, { color: colors.textPrimary }]}>小区分布图</Text>
           <Text style={[styles.meta, { color: colors.textMuted }]}>
             {payload ? `${payload.sectors.length} 个扇区` : '—'}
-            {response?.truncated ? ' · 已按距离截断' : ''}
+            {response?.truncated ? ' · 已抽样显示' : ''}
           </Text>
           <TouchableOpacity onPress={openFullscreen} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
             <Text style={[styles.action, { color: colors.accent }]}>全屏</Text>
           </TouchableOpacity>
+        </View>
+        <View style={styles.radiusRow}>
+          <Text style={[styles.radiusLabel, { color: colors.textMuted }]}>半径</Text>
+          {MINI_MAP_RADIUS_OPTIONS.map((option) => (
+            <TouchableOpacity
+              key={option}
+              onPress={() => onRadiusChange?.(option)}
+              style={[styles.radiusBtn, {
+                borderColor: colors.cardBorder,
+                backgroundColor: option === radius ? colors.accent : 'transparent',
+              }]}
+            >
+              <Text style={[styles.radiusBtnText, {
+                color: option === radius ? '#fff' : colors.textSecondary,
+              }]}>{option}km</Text>
+            </TouchableOpacity>
+          ))}
         </View>
         <View
           style={styles.mapWrap}
@@ -267,6 +289,10 @@ const styles = StyleSheet.create({
   title: { flex: 1, fontSize: 13, fontWeight: '600' },
   meta: { fontSize: 11 },
   action: { fontSize: 13, fontWeight: '600', paddingLeft: 8 },
+  radiusRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingBottom: 6 },
+  radiusLabel: { fontSize: 11 },
+  radiusBtn: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 7, paddingVertical: 3 },
+  radiusBtnText: { fontSize: 11 },
   mapWrap: { height: 220, backgroundColor: '#E9EEF2' },
   map: { flex: 1, backgroundColor: 'transparent' },
   overlay: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },

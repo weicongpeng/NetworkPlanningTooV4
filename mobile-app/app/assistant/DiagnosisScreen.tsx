@@ -10,7 +10,9 @@ import { useNavigation, useRoute } from '@react-navigation/native';
 import AuthGuard from '../../src/components/Auth/AuthGuard';
 import DiagnosisReportView from '../../src/components/Assistant/DiagnosisReportView';
 import { DARK_COLORS, LIGHT_COLORS } from '../../src/components/Profile/ProfileUi';
-import { assistantApi, type DiagnosisReport } from '../../src/services/assistantApi';
+import {
+  assistantApi, DEFAULT_MINI_MAP_RADIUS_KM, type DiagnosisReport,
+} from '../../src/services/assistantApi';
 import { loadDiagnosisReport, saveDiagnosisReport } from '../../src/services/assistantReportCache';
 import { shareReportToApps } from '../../src/services/assistantShare';
 import { prepareShareLink } from '../../src/services/reportShareLink';
@@ -35,6 +37,7 @@ export default function DiagnosisScreen() {
   const [error, setError] = useState('');
   const [saveFailed, setSaveFailed] = useState(false);
   const [mapInteracting, setMapInteracting] = useState(false);
+  const [mapRadiusKm, setMapRadiusKm] = useState(DEFAULT_MINI_MAP_RADIUS_KM);
   const handleMapInteraction = useCallback((active: boolean) => setMapInteracting(active), []);
 
   const load = useCallback(async () => {
@@ -92,8 +95,8 @@ export default function DiagnosisScreen() {
 
   // 报告一打开就在后台准备分享链接，点「分享到其他应用」时不再等待网络与上传
   useEffect(() => {
-    if (report?.report_id) void prepareShareLink(report).catch(() => {});
-  }, [report]);
+    if (report?.report_id) void prepareShareLink(report, mapRadiusKm).catch(() => {});
+  }, [report, mapRadiusKm]);
 
   const handleShare = () => {
     if (!report) return;
@@ -113,7 +116,7 @@ export default function DiagnosisScreen() {
       {
         text: '分享到其他应用',
         onPress: () => {
-          void shareReportToApps(report).catch((e) => Alert.alert(
+          void shareReportToApps(report, mapRadiusKm).catch((e) => Alert.alert(
             '提示', e instanceof Error ? e.message : '分享失败，请稍后重试'));
         },
       },
@@ -170,7 +173,12 @@ export default function DiagnosisScreen() {
             <Text style={[styles.warning, { color: colors.danger }]}>报告已生成，但本地保存失败</Text>
           )}
           {!loading && report && (
-            <DiagnosisReportView report={report} onMapInteractionChange={handleMapInteraction} />
+            <DiagnosisReportView
+              report={report}
+              onMapInteractionChange={handleMapInteraction}
+              mapRadiusKm={mapRadiusKm}
+              onMapRadiusChange={setMapRadiusKm}
+            />
           )}
         </ScrollView>
       </View>

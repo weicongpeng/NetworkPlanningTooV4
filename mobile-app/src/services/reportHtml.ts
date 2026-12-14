@@ -1,5 +1,8 @@
 /** 诊断报告自包含 HTML：样式、脚本、数据全部内嵌，任意浏览器可离线打开。 */
-import type { AssistantChart, DiagnosisReport, NearbyMapResponse } from './assistantApi';
+import {
+  IDENTITY_LABELS, PLAN_CHECK_LABELS,
+  type AssistantChart, type DiagnosisReport, type NearbyMapResponse,
+} from './assistantApi';
 import { LIGHT_COLORS } from '../components/Profile/ProfileUi';
 import { chartHtml } from '../components/Assistant/TrendChart';
 import { wgs84ToGcj02 } from '../utils/coordinate';
@@ -49,7 +52,7 @@ function alarmLines(rows: Record<string, any>[]): string {
 function identityHtml(identity: DiagnosisReport['identity']): string {
   if (!identity?.found) return `<p class="muted">${esc(identity?.message || '未导入数据')}</p>`;
   const rows = Object.entries(identity).filter(([key]) => key !== 'found')
-    .map(([key, value]) => [esc(key), esc(value)]);
+    .map(([key, value]) => [esc(IDENTITY_LABELS[key] || key), esc(value)]);
   return table(['字段', '值'], rows);
 }
 
@@ -87,19 +90,51 @@ function planningHtml(planning: DiagnosisReport['planning']): string {
   if (!planning?.found) return `<p class="muted">${esc(planning?.message || '未导入数据')}</p>`;
   const pci = planning.pci || {};
   const tac = planning.tac || {};
-  const rows: string[][] = [
+  const assoc = pci.neighbor_assoc;
+  const conflicts = pci.conflicts || [];
+  const factRows: string[][] = [
     ['PCI 状态', esc(pci.status)],
     ['目标 PCI', esc(pci.target_pci)],
     ['最近同 PCI 距离', esc(pci.nearest_same_pci_distance_m)],
-    ['PCI 冲突数', esc((pci.conflicts || []).length)],
+    ['PCI 冲突数', esc(conflicts.filter((c) => c.check_type === 'collision').length)],
+    ['PCI 混淆数', esc(conflicts.filter((c) => c.check_type === 'confusion').length)],
+  ];
+  if (assoc) {
+    const assocStatus = assoc.status === 'hit' ? '存在问题'
+      : assoc.status === 'ok' ? '正常' : '数据不足';
+    const counts = assoc.checked_neighbors !== undefined
+      ? `（核查 ${assoc.checked_neighbors} 条${assoc.skipped_neighbors !== undefined
+        ? `，跳过 ${assoc.skipped_neighbors} 条` : ''}）` : '';
+    factRows.push(['邻区关联', esc(`${assocStatus}${counts}`)]);
+    if (assoc.message) factRows.push(['邻区关联说明', esc(assoc.message)]);
+  }
+  factRows.push(
     ['TAC 状态', esc(tac.status)],
     ['本小区 TAC', esc(tac.target_tac)],
+    ['图层 TAC', tac.layer_status === 'unmatched'
+      ? '未落入图层 TAC' : esc(tac.layer_tac)],
     ['周边主流 TAC', esc(tac.dominant_tac)],
     ['TAC 插花', tac.is_singularity ? '是' : '否'],
-  ];
-  return table(['检查项', '结果'], rows)
-    + (pci.conflicts || []).map((c) => `<div class="danger">${esc(
-      `[${c.check_label || c.check_type}] ${c.cell_name}：${c.reason}`)}</div>`).join('');
+  );
+  let html = table(['检查项', '结果'], factRows)
+    + conflicts.map((c) => `<div class="danger">${esc(
+      `[${c.check_label || PLAN_CHECK_LABELS[c.check_type] || c.check_type}] `
+      + `${c.cell_name}：${c.reason}`)}</div>`).join('');
+
+  const relations = planning.neighbor_relations;
+  html += '<h3>已配邻区关系列表</h3>';
+  if (relations?.found && (relations.rows || []).length) {
+    html += table(
+      ['源小区主键', '源小区名称', '目标小区', '邻区主键', '关系类型', '厂家-源', '厂家-目标'],
+      (relations.rows || []).map((n) => [
+        esc(n.source_key ?? n.source_site_id), esc(n.source_cell_name), esc(n.cell_name),
+        esc(n.target_key), esc(n.relation_type), esc(n.source_vendor), esc(n.target_vendor),
+      ]),
+    );
+  } else {
+    html += `<p class="muted">${esc(relations?.message || '未导入网管邻区关系数据')}</p>`;
+  }
+  return html;
 }
 
 function findingsHtml(findings: DiagnosisReport['findings']): string {

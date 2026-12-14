@@ -413,7 +413,7 @@ async def map_nearby(cell_name: str, radius_km: float = 1.0,
     name = cell_name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="缺少小区名称")
-    radius = min(max(radius_km, 0.2), 3.0)  # 限制在 0.2~3km，避免一次拉全量
+    radius = min(max(radius_km, 0.2), 20.0)  # 与诊断小地图半径选项一致，避免一次拉全区
     try:
         result = await run_in_threadpool(
             query_service.find_nearby_sectors_map, name, radius, current_user)

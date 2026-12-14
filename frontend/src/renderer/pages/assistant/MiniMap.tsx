@@ -27,6 +27,7 @@ const TILE_SATELLITE_URL =
   'https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}'
 const NET_COLORS: Record<string, string> = { NR: '#2563eb', LTE: '#16a34a' }
 const TARGET_COLOR = '#dc2626'
+export const MINI_MAP_RADIUS_OPTIONS = [0.5, 1, 2, 3, 5, 10, 20]
 const SECTOR_RADIUS_M = 70
 const SECTOR_BEAMWIDTH_DEG = 35
 const METERS_PER_LAT_DEG = 111319.9
@@ -370,7 +371,7 @@ export function MiniMap({ cellName }: { cellName: string }) {
             value={radius}
             onChange={(e) => setRadius(Number(e.target.value))}
           >
-            {[0.5, 1, 2, 3].map((r) => <option key={r} value={r}>{r} km</option>)}
+            {MINI_MAP_RADIUS_OPTIONS.map((r) => <option key={r} value={r}>{r} km</option>)}
           </select>
         </label>
         <span className="opacity-70">

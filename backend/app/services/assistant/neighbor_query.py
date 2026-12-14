@@ -6,13 +6,32 @@
 """
 from typing import Any, Dict, List, Optional
 
-from app.models.database import Sector, Site, StationNeighborRow, Workbook
+from app.models.database import Sector, Site, StationNeighborRow
 from app.services.data_group import group_sql_filter
 
 from .active_datasets import active_workbook_ids
 from .identity import cell_key
 
 _MAX_ROWS = 100
+
+
+def _vendor_by_cell_name(db, cell_names: set, user=None) -> Dict[str, str]:
+    """按全量工参「第一分组」取厂家：源/目标小区名分别映射，未命中留空。"""
+    if not cell_names:
+        return {}
+    full_ids = active_workbook_ids(db, "full_params", user)
+    if not full_ids:
+        return {}
+    q = db.query(Sector).filter(
+        Sector.workbook_id.in_(full_ids), Sector.name.in_(cell_names))
+    group_filter = group_sql_filter(Sector.city, Sector.operator, user)
+    if group_filter is not None:
+        q = q.filter(group_filter)
+    vendors: Dict[str, str] = {}
+    for sec in q.order_by(Sector.id.desc()).all():
+        if sec.name not in vendors and sec.first_group:
+            vendors[sec.name] = str(sec.first_group)
+    return vendors
 
 
 def _session_factory():
@@ -43,36 +62,45 @@ def _source_keys(db, cell_name: str, user=None) -> Dict[str, Any]:
 
 
 def query_cell_neighbors(cell_name: str, user=None,
-                         limit: int = _MAX_ROWS) -> Dict[str, Any]:
+                         limit: Optional[int] = _MAX_ROWS) -> Dict[str, Any]:
     """某小区的网管邻区关系（源=该小区）。无邻区数据返回 available=False。"""
     with _session_factory()() as db:
         f = group_sql_filter(StationNeighborRow.city, StationNeighborRow.operator, user)
+        active_ids = active_workbook_ids(db, "station_neighbors", user)
         base = db.query(StationNeighborRow).filter(
-            StationNeighborRow.workbook_id.in_(
-                active_workbook_ids(db, "station_neighbors", user)))
+            StationNeighborRow.workbook_id.in_(active_ids))
+
+        def _limited(query):
+            return query if limit is None else query.limit(limit)
         if f is not None:
             base = base.filter(f)
         if base.first() is None:
             return {"cell_name": cell_name, "available": False,
                     "message": "尚未导入邻区关系数据（请在【数据管理】导入网管邻区导出）"}
 
-        rows = base.filter(StationNeighborRow.source_cell_name == cell_name).limit(limit).all()
+        source_q = base.filter(StationNeighborRow.source_cell_name == cell_name)
+        rows = _limited(source_q).all()
+        total = source_q.count()
         matched_by = "cell_name"
         if not rows:
             keys = _source_keys(db, cell_name, user)
             if keys.get("network_type") == "LTE" and keys.get("enb_id"):
-                rows = base.filter(
+                key_q = base.filter(
                     StationNeighborRow.source_enb_id == keys["enb_id"],
                     StationNeighborRow.source_cell_id == keys["cell_id"],
-                ).limit(limit).all()
+                )
+                rows, total = _limited(key_q).all(), key_q.count()
                 matched_by = "lte_key"
             elif keys.get("network_type") == "NR" and keys.get("gnb_id"):
-                rows = base.filter(
+                key_q = base.filter(
                     StationNeighborRow.source_gnb_id == keys["gnb_id"],
                     StationNeighborRow.source_cell_id == keys["cell_id"],
-                ).limit(limit).all()
+                )
+                rows, total = _limited(key_q).all(), key_q.count()
                 matched_by = "nr_key"
-        total = len(rows)
+        cell_names = {name for r in rows
+                      for name in (r.source_cell_name, r.target_cell_name) if name}
+        vendors = _vendor_by_cell_name(db, cell_names, user)
         out: List[Dict[str, Any]] = []
         relation_counts: Dict[str, int] = {}
         external_count = 0
@@ -83,14 +111,27 @@ def query_cell_neighbors(cell_name: str, user=None,
                 external_count += 1
             out.append({
                 "relation_type": rel,
+                "source_site_id": r.source_site_id or r.source_enb_id or r.source_gnb_id,
+                "source_enb_id": r.source_enb_id,
+                "source_gnb_id": r.source_gnb_id,
+                "source_cell_id": r.source_cell_id,
+                "source_mcc": r.source_mcc,
+                "source_mnc": r.source_mnc,
+                "source_cell_name": r.source_cell_name,
+                "source_frequency": r.source_frequency,
+                "source_pci": r.source_pci,
                 "target_cell_name": r.target_cell_name,
                 "target_enb_id": r.target_enb_id,
                 "target_gnb_id": r.target_gnb_id,
                 "target_cell_id": r.target_cell_id,
                 "target_mcc": r.target_mcc,
                 "target_mnc": r.target_mnc,
+                "target_frequency": r.target_frequency,
+                "target_pci": r.target_pci,
                 "is_external": bool(r.is_external),
                 "relation_sheet": r.relation_sheet,
+                "source_vendor": vendors.get(r.source_cell_name),
+                "target_vendor": vendors.get(r.target_cell_name),
             })
         # 反向邻区数（该小区作为目标被配置的次数）：单向配置核查用
         reverse_q = base.filter(StationNeighborRow.target_cell_name == cell_name)

@@ -81,6 +81,50 @@ def test_map_returns_deduped_sectors_with_target_and_net_types(map_db):
     assert all(s["distance_km"] <= 1.0 for s in r["sectors"])
 
 
+def test_map_large_radius_samples_full_extent(map_db, monkeypatch):
+    """大半径扇区不能始终被最近的 600 个占满，需抽样覆盖到远端。"""
+    monkeypatch.setattr(query_service, "_MAX_MAP_SECTORS", 6)
+    db = map_db["session"]()
+    _add_sector(db, cell="MAP-T", site_code="S0", pci=100, tac=1,
+                frequency=1800.0, net="LTE")
+    for i in range(1, 10):
+        _add_sector(db, cell=f"MAP-F{i}", site_code=f"S{i}", pci=100 + i, tac=1,
+                    frequency=1800.0, net="LTE", dlat=i * 0.004)
+    db.close()
+
+    result = query_service.find_nearby_sectors_map("MAP-T", radius_km=5.0, user=FakeUser())
+    assert result["count"] == 10
+    assert len(result["sectors"]) == 6
+    assert result["truncated"] is True
+    assert any(s["distance_km"] > 3.0 for s in result["sectors"])
+
+
+def test_map_sampling_keeps_whole_site(map_db, monkeypatch):
+    """远端抽样按基站整站返回，不能把一个站点拆成只剩单个扇区。"""
+    monkeypatch.setattr(query_service, "_MAX_MAP_SECTORS", 6)
+    db = map_db["session"]()
+    _add_sector(db, cell="MAP-T", site_code="S0", pci=100, tac=1,
+                frequency=1800.0, net="LTE")
+    _add_sector(db, cell="NEAR", site_code="S1", pci=101, tac=1,
+                frequency=1800.0, net="LTE", dlat=0.004)
+    far_site = _add_sector(db, cell="FAR1-1", site_code="SF1", pci=200, tac=1,
+                           frequency=1800.0, net="LTE", dlat=0.03)
+    for idx, pci in ((2, 201), (3, 202)):
+        db.add(Sector(workbook_id="w", user_id=1, city=CITY, operator=OPERATOR,
+                      site_id_fk=far_site, sector_id=f"sec-FAR1-{idx}",
+                      name=f"FAR1-{idx}", longitude=CENTER_LON,
+                      latitude=CENTER_LAT + 0.03, azimuth=idx * 120,
+                      pci=pci, tac=1, frequency=1800.0, cell_cover_type=1))
+    _add_sector(db, cell="FAR2-1", site_code="SF2", pci=300, tac=1,
+                frequency=1800.0, net="LTE", dlat=0.035)
+    db.commit()
+    db.close()
+
+    result = query_service.find_nearby_sectors_map("MAP-T", radius_km=5.0, user=FakeUser())
+    names = [s["cell_name"] for s in result["sectors"]]
+    assert len([name for name in names if name.startswith("FAR1-")]) == 3
+
+
 def test_map_missing_cell_returns_not_found(map_db):
     db = map_db["session"]()
     _add_sector(db, cell="EXIST", site_code="S1", pci=1, tac=1,

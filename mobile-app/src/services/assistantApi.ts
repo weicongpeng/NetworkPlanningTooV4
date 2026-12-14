@@ -4,6 +4,22 @@
  */
 import { apiService } from './api';
 
+/** 与网页端诊断迷你地图共用半径档位，分享快照按当前档位取数。 */
+export const MINI_MAP_RADIUS_OPTIONS = [0.5, 1, 2, 3, 5, 10, 20];
+export const DEFAULT_MINI_MAP_RADIUS_KM = 1;
+
+/** 报告基础工参字段中文标签：后端 key 保持英文，展示按移动端既有中文风格映射。 */
+export const IDENTITY_LABELS: Record<string, string> = {
+  cell_name: '小区名称', cell_id: '小区ID', network_type: '制式',
+  site_name: '基站名称', site_id: '基站ID', longitude: '经度', latitude: '纬度',
+  azimuth: '方位角', height: '高度', pci: 'PCI', tac: 'TAC', frequency: '频点',
+};
+
+export const PLAN_CHECK_LABELS: Record<string, string> = {
+  reuse_distance: 'PCI复用距离过小', collision: 'PCI冲突', confusion: 'PCI混淆',
+  mod3_same_site: '同站模3冲突', mod3_facing: '对打模3冲突', mod30_same_site: '同站模30冲突',
+};
+
 export interface AssistantChart {
   type: string;
   title?: string;
@@ -28,6 +44,39 @@ export interface PlanningConflict {
   frequency?: number | null;
 }
 
+export interface PlanningNeighborAssoc {
+  status?: string;
+  checked_neighbors?: number;
+  skipped_neighbors?: number;
+  message?: string;
+  note?: string;
+}
+
+export interface PlanningNeighborRelations {
+  found?: boolean;
+  source?: 'nms' | 'geo';
+  message?: string;
+  note?: string;
+  count?: number;
+  external_count?: number;
+  reverse_count?: number;
+  is_nr_source?: boolean;
+  nr_lte_count?: number;
+  rows?: {
+    source_key?: string | null;
+    source_site_id?: string | null;
+    source_cell_name?: string | null;
+    cell_name?: string;
+    target_key?: string;
+    relation_type?: string;
+    source_vendor?: string | null;
+    target_vendor?: string | null;
+    is_external?: boolean;
+    distance_km?: number;
+    pci?: number | null;
+  }[];
+}
+
 export interface AssistantPlanning {
   found?: boolean;
   message?: string;
@@ -41,6 +90,7 @@ export interface AssistantPlanning {
     nearest_same_pci_distance_m?: number | null;
     nearest_same_pci_cell?: string | null;
     checked_neighbors?: number;
+    neighbor_assoc?: PlanningNeighborAssoc;
     conflicts?: PlanningConflict[];
     note?: string;
     message?: string;
@@ -48,6 +98,8 @@ export interface AssistantPlanning {
   tac?: {
     status?: string;
     target_tac?: number | null;
+    layer_tac?: number | string | null;
+    layer_status?: 'unavailable' | 'matched' | 'unmatched';
     dominant_tac?: number | null;
     diff_tac_ratio?: number | null;
     valid_neighbor_count?: number;
@@ -56,6 +108,7 @@ export interface AssistantPlanning {
     note?: string;
     message?: string;
   };
+  neighbor_relations?: PlanningNeighborRelations;
 }
 
 export interface DiagnosisFinding {

@@ -1,7 +1,7 @@
 """诊断采集：一次解析小区，然后取工参/参数/告警/邻区/关键 KPI（趋势 + 组内基线）。
 
 所有数字都来自既有只读工具；每个槽位独立容错，失败时留 note 而不是伪造数据。
-关键 KPI 按制式从口径注册表选 6 个（掉线/接入/切换/上行干扰/覆盖/容量），
+关键 KPI 按制式从口径注册表选 6 个（掉线/接入/切换/上行干扰/覆盖/容量），5G 另补 VONR→VOLTE 切换成功率，
 用 metric_id 作为行标签，规则引擎与报告槽位都按这个稳定键取值。
 """
 from typing import Any, Dict, List, Optional
@@ -53,7 +53,12 @@ def key_metrics(network_type: Optional[str], available: set) -> List[str]:
         defs.sort(key=lambda d: (d["aggregation"] != "ratio", d["metric_id"]))
         if defs:
             out.append(defs[0]["metric_id"])
-    return out[:_MAX_METRICS]
+    out = out[:_MAX_METRICS]
+    # VONR→VOLTE 是 5G 语音专有口径，不占通用 6 类名额，单独补入诊断 KPI。
+    if (network_type or "").upper() == "NR" and "nr_vonr_rate" in available:
+        if "nr_vonr_rate" not in out:
+            out.append("nr_vonr_rate")
+    return out
 
 
 def _plan(metrics: List[str], *, cell: Optional[str] = None, network_type: Optional[str] = None,
@@ -163,11 +168,12 @@ def _kpi_block(cell: str, network_type: Optional[str], metrics: List[str],
     return block
 
 
-def _check_planning(resolved: str, network_type: Optional[str], user=None) -> Dict[str, Any]:
+def _check_planning(resolved: str, network_type: Optional[str], user=None,
+                    neighbors: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """按需导入规划核查：它连带 pandas/numpy/shapely，不能压在进程启动链上。"""
     from . import planning as planning_service
 
-    return planning_service.check_planning(resolved, network_type, user)
+    return planning_service.check_planning(resolved, network_type, user, neighbors)
 
 
 def collect(resolved: str, network_type: Optional[str], user=None,
@@ -190,7 +196,7 @@ def collect(resolved: str, network_type: Optional[str], user=None,
     # 邻区槽位：优先真实网管邻区关系；未导入邻区数据时回退地理最近邻并显式标注
     from .. import neighbor_query
     neighbors = _safe("邻区关系", lambda: neighbor_query.query_cell_neighbors(
-        resolved, user=user))
+        resolved, user=user, limit=None))
     if isinstance(neighbors, dict) and not neighbors.get("available"):
         neighbors = _safe("周边站点", lambda: query_service.find_nearby_sites(
             resolved, radius_km=1.0, user=user))
@@ -212,7 +218,7 @@ def collect(resolved: str, network_type: Optional[str], user=None,
         notes.extend(kpi["notes"])
     # 规划参数核查（PCI 复用距离/模值、TAC 插花）：内部已全容错，返回结构化子块
     planning = _safe("规划核查",
-                     lambda: _check_planning(resolved, network_type, user))
+                     lambda: _check_planning(resolved, network_type, user, neighbors))
     return {
         "cell_name": resolved, "network_type": network_type,
         "identity": identity, "params": params, "alarms": alarms,

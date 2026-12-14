@@ -15,15 +15,23 @@ export interface MapSnapshot {
 
 const WIDTH = 640;
 const HEIGHT = 300;
-const ZOOM = 15;
 
-export async function fetchMapSnapshot(centerWgs?: [number, number] | null): Promise<MapSnapshot | null> {
+/** 静态底图缩放随小地图半径变化，保证 5/10/20km 档位的扇区仍落在画布内。 */
+function zoomForRadius(lat: number, radiusKm: number): number {
+  const metersPerPixel = 156543.03392 * Math.cos(lat * Math.PI / 180);
+  const raw = Math.log2(metersPerPixel * HEIGHT / (Math.max(radiusKm, 0.2) * 2000));
+  return Math.max(3, Math.min(17, Math.round(raw)));
+}
+
+export async function fetchMapSnapshot(centerWgs?: [number, number] | null,
+  radiusKm = 1): Promise<MapSnapshot | null> {
   if (!centerWgs) return null;
   const [lat, lng] = wgs84ToGcj02(Number(centerWgs[1]), Number(centerWgs[0]));
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  const zoom = zoomForRadius(lat, radiusKm);
   const baseUrl = (await getEffectiveApiBaseUrl()).replace(/\/+$/, '');
   const url = `${baseUrl}/api/v1/assistant/static-map`
-    + `?location=${encodeURIComponent(`${lng},${lat}`)}&zoom=${ZOOM}`;
+    + `?location=${encodeURIComponent(`${lng},${lat}`)}&zoom=${zoom}`;
   const token = await getToken();
   const filePath = `${FileSystem.cacheDirectory}report_map_${Date.now()}.png`;
   try {
@@ -37,7 +45,7 @@ export async function fetchMapSnapshot(centerWgs?: [number, number] | null): Pro
     if (!base64.startsWith('iVBORw0KGgo')) return null;
     return {
       dataUrl: `data:image/png;base64,${base64}`,
-      center: [lat, lng], zoom: ZOOM, width: WIDTH, height: HEIGHT,
+      center: [lat, lng], zoom, width: WIDTH, height: HEIGHT,
     };
   } catch {
     return null;

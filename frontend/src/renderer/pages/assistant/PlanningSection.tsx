@@ -2,9 +2,12 @@
  * 诊断报告「规划参数核查」分区：PCI 复用距离/模值 + TAC 插花。
  * 数据来自后端 planning 槽位（TAC 为无图层几何口径）。
  */
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ShieldCheck, ShieldAlert, HelpCircle } from 'lucide-react'
-import type { AssistantPlanning, AssistantPlanningPci, AssistantPlanningTac } from '../../services/api'
+import type {
+  AssistantPlanning, AssistantPlanningPci, AssistantPlanningTac, PlanningNeighborRelations,
+} from '../../services/api'
 
 function StatusBadge({ status }: { status: string }) {
   const { t } = useTranslation()
@@ -94,6 +97,12 @@ function TacBlock({ tac }: { tac: AssistantPlanningTac }) {
               <span>{t('assistant.planningTacTarget')}：
                 <span className="text-foreground">{tac.target_tac}</span></span>
             )}
+            {tac.layer_status === 'unmatched' ? (
+              <span className="text-red-600">{t('assistant.planningTacLayerUnmatched')}</span>
+            ) : tac.layer_tac !== null && tac.layer_tac !== undefined ? (
+              <span>{t('assistant.planningTacLayer')}：
+                <span className="text-foreground">{tac.layer_tac}</span></span>
+            ) : null}
             {tac.dominant_tac !== null && tac.dominant_tac !== undefined && (
               <span>{t('assistant.planningTacDominant')}：
                 <span className="text-foreground">{tac.dominant_tac}</span></span>
@@ -123,6 +132,117 @@ function TacBlock({ tac }: { tac: AssistantPlanningTac }) {
   )
 }
 
+type NeighborRow = NonNullable<PlanningNeighborRelations['rows']>[number]
+
+const NEIGHBOR_COLUMNS: {
+  header: string
+  value: (row: NeighborRow) => string
+}[] = [
+  { header: 'planningNeighborSourceKey', value: (n) => n.source_key ?? n.source_site_id ?? '' },
+  { header: 'planningNeighborSourceCell', value: (n) => n.source_cell_name ?? '' },
+  { header: 'planningNeighborTarget', value: (n) => n.cell_name ?? '' },
+  { header: 'planningNeighborKey', value: (n) => n.target_key ?? '' },
+  { header: 'planningNeighborType', value: (n) => n.relation_type ?? '' },
+  { header: 'planningNeighborSourceVendor', value: (n) => n.source_vendor ?? '' },
+  { header: 'planningNeighborTargetVendor', value: (n) => n.target_vendor ?? '' },
+]
+
+function NeighborRelationsBlock({ relations }: { relations?: PlanningNeighborRelations }) {
+  const { t } = useTranslation()
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [filters, setFilters] = useState<Record<number, string>>({})
+  const rows = relations?.rows || []
+  const visibleRows = rows.filter((row) => NEIGHBOR_COLUMNS.every((column, index) =>
+    column.value(row).toLowerCase().includes((filters[index] || '').trim().toLowerCase())))
+  const displayRows = expanded ? visibleRows : visibleRows.slice(0, 10)
+  return (
+    <div className="rounded border border-border p-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-foreground">{t('assistant.planningNeighborRelations')}</span>
+        <div className="flex items-center gap-3">
+          {relations?.found && (
+            <span className="opacity-70">
+              {t('assistant.planningNeighborCount', {
+                count: relations.count ?? rows.length,
+              })}
+            </span>
+          )}
+          {rows.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => setSearchOpen(!searchOpen)}
+                className="rounded border border-border px-2 py-0.5 text-xs"
+              >
+                {t('assistant.planningNeighborSearch')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpanded(!expanded)}
+                className="rounded border border-border px-2 py-0.5 text-xs"
+              >
+                {t(expanded ? 'assistant.planningNeighborCollapse' : 'assistant.planningNeighborExpand')}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+      {!relations?.found || rows.length === 0 ? (
+        <div className="pt-1">
+          {relations?.message || t('assistant.planningNeighborNoData')}
+        </div>
+      ) : (
+        <div className="overflow-x-auto pt-1">
+          <table className="w-full border-collapse text-left">
+            <thead>
+              <tr className="border-b border-border">
+                {NEIGHBOR_COLUMNS.map((column) => (
+                  <th key={column.header} className="px-2 py-1 font-medium opacity-70 whitespace-nowrap">
+                    {t(`assistant.${column.header}`)}
+                  </th>
+                ))}
+              </tr>
+              {searchOpen && (
+                <tr className="border-b border-border">
+                  {NEIGHBOR_COLUMNS.map((column, index) => (
+                    <th key={column.header} className="px-2 py-1">
+                      <input
+                        aria-label={t(`assistant.${column.header}`)}
+                        value={filters[index] || ''}
+                        onChange={(e) => setFilters({ ...filters, [index]: e.target.value })}
+                        className="w-full min-w-[80px] rounded border border-border bg-background px-1 py-0.5 text-xs font-normal"
+                      />
+                    </th>
+                  ))}
+                </tr>
+              )}
+            </thead>
+            <tbody>
+              {visibleRows.length === 0 ? (
+                <tr>
+                  <td colSpan={NEIGHBOR_COLUMNS.length} className="px-2 py-1 opacity-70">
+                    {t('assistant.planningNeighborNoMatch')}
+                  </td>
+                </tr>
+              ) : displayRows.map((neighbor, i) => (
+                <tr key={`${neighbor.target_key}-${i}`} className="border-b border-border/60">
+                  {NEIGHBOR_COLUMNS.map((column) => (
+                    <td key={column.header} className="px-2 py-1 text-foreground whitespace-nowrap">
+                      {column.value(neighbor) || '—'}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {relations?.note && <div className="pt-1 opacity-70">{relations.note}</div>}
+    </div>
+  )
+}
+
 export function PlanningSection({ planning }: { planning?: AssistantPlanning }) {
   const { t } = useTranslation()
   if (!planning || planning.found === false) {
@@ -136,6 +256,7 @@ export function PlanningSection({ planning }: { planning?: AssistantPlanning }) 
     <div className="space-y-2">
       <PciBlock pci={planning.pci} />
       <TacBlock tac={planning.tac} />
+      <NeighborRelationsBlock relations={planning.neighbor_relations} />
     </div>
   )
 }

@@ -8,10 +8,12 @@ import { useMapStore } from '../../store/mapStore';
 import MiniMap from './MiniMap';
 import TrendChart from './TrendChart';
 import { assistantApi } from '../../services/assistantApi';
-import type {
-  AssistantChart, AssistantPlanning, DiagnosisFinding, DiagnosisReport,
+import {
+  DEFAULT_MINI_MAP_RADIUS_KM, IDENTITY_LABELS,
+  type AssistantChart, type DiagnosisFinding, type DiagnosisReport,
 } from '../../services/assistantApi';
 import { AppColors, DARK_COLORS, LIGHT_COLORS } from '../Profile/ProfileUi';
+import PlanningSection from './PlanningChecks';
 
 function asText(value: any): string {
   if (value === null || value === undefined || value === '') return '—';
@@ -108,22 +110,11 @@ function DataTable({ headers, rows, colors, flexWeights }: {
   );
 }
 
-/** 状态徽章：红=存在问题 / 绿=正常 / 灰=数据不足，语义与网页端 StatusBadge 一致。 */
-function StatusBadge({ status, text, colors }: {
-  status: 'ok' | 'hit' | 'insufficient'; text: string; colors: AppColors;
-}) {
-  const color = status === 'hit' ? colors.danger
-    : status === 'ok' ? colors.success : colors.textMuted;
-  return (
-    <View style={[styles.badge, { borderColor: color }]}>
-      <Text style={[styles.badgeText, { color }]}>{text}</Text>
-    </View>
-  );
-}
-
-function IdentitySection({ identity, cellName, colors, onMapInteractionChange }: {
+function IdentitySection({ identity, cellName, colors, onMapInteractionChange,
+  mapRadiusKm, onMapRadiusChange }: {
   identity?: DiagnosisReport['identity']; cellName?: string; colors: AppColors;
   onMapInteractionChange?: (active: boolean) => void;
+  mapRadiusKm?: number; onMapRadiusChange?: (radius: number) => void;
 }) {
   if (!identity?.found) {
     return <PlainText text={identity?.message || '未导入数据'} colors={colors} muted />;
@@ -131,9 +122,16 @@ function IdentitySection({ identity, cellName, colors, onMapInteractionChange }:
   return (
     <>
       {Object.entries(identity).filter(([key]) => key !== 'found').map(([key, value]) => (
-        <InfoLine key={key} label={key} value={value} colors={colors} />
+        <InfoLine key={key} label={IDENTITY_LABELS[key] || key} value={value} colors={colors} />
       ))}
-      {!!cellName && <MiniMap cellName={cellName} onInteractionChange={onMapInteractionChange} />}
+      {!!cellName && (
+        <MiniMap
+          cellName={cellName}
+          onInteractionChange={onMapInteractionChange}
+          radiusKm={mapRadiusKm}
+          onRadiusChange={onMapRadiusChange}
+        />
+      )}
     </>
   );
 }
@@ -310,120 +308,6 @@ function KpiSection({ kpi, cellName, timeWindow, colors }: {
   );
 }
 
-function PciSection({ pci, colors }: { pci?: AssistantPlanning['pci']; colors: AppColors }) {
-  if (!pci) return null;
-  const status = pci.status === 'hit' ? 'hit' : pci.status === 'ok' ? 'ok' : 'insufficient';
-  return (
-    <View style={[styles.checkCard, { borderColor: colors.cardBorder }]}>
-      <View style={styles.checkCardHead}>
-        <Text style={[styles.checkCardTitle, { color: colors.textPrimary }]}>PCI 核查</Text>
-        <StatusBadge
-          status={status}
-          text={status === 'hit' ? '存在问题' : status === 'ok' ? '正常' : '数据不足'}
-          colors={colors}
-        />
-      </View>
-      {status === 'insufficient' ? (
-        <PlainText text={pci.message || '数据不足'} colors={colors} muted />
-      ) : (
-        <>
-          <View style={styles.factRow}>
-            {pci.target_pci !== null && pci.target_pci !== undefined && (
-              <Text style={[styles.factText, { color: colors.textSecondary }]}>PCI：{pci.target_pci}</Text>
-            )}
-            {pci.target_frequency !== null && pci.target_frequency !== undefined && (
-              <Text style={[styles.factText, { color: colors.textSecondary }]}>频点：{pci.target_frequency} MHz</Text>
-            )}
-            {pci.reuse_gate_m !== undefined && (
-              <Text style={[styles.factText, { color: colors.textSecondary }]}>
-                宏站 PCI 最小复用距离门限：{Math.round(pci.reuse_gate_m)} m
-              </Text>
-            )}
-            {pci.nearest_same_pci_distance_m !== null && pci.nearest_same_pci_distance_m !== undefined && (
-              <Text style={[styles.factText, { color: colors.textSecondary }]}>
-                最近同频同 PCI：{pci.nearest_same_pci_cell || '—'}（{Math.round(pci.nearest_same_pci_distance_m)} m）
-              </Text>
-            )}
-            {pci.checked_neighbors !== undefined && (
-              <Text style={[styles.factText, { color: colors.textSecondary }]}>对照邻区：{pci.checked_neighbors}</Text>
-            )}
-          </View>
-          {(pci.conflicts || []).length > 0 ? (
-            <View style={styles.conflictBox}>
-              <Text style={[styles.conflictTitle, { color: colors.textPrimary }]}>冲突明细</Text>
-              {(pci.conflicts || []).map((c, i) => (
-                <Text key={`${c.check_type}-${c.cell_name}-${i}`} style={[styles.factText, { color: colors.danger }]}>
-                  [{c.check_label || c.check_type}] {c.cell_name}：{c.reason}
-                </Text>
-              ))}
-            </View>
-          ) : (
-            <Text style={[styles.factText, { color: colors.success }]}>未发现复用距离/模值冲突</Text>
-          )}
-          {pci.note && <PlainText text={pci.note} colors={colors} muted />}
-        </>
-      )}
-    </View>
-  );
-}
-
-function TacSection({ tac, colors }: { tac?: AssistantPlanning['tac']; colors: AppColors }) {
-  if (!tac) return null;
-  const status = tac.status === 'insufficient' ? 'insufficient'
-    : (tac.status === 'hit' || tac.is_singularity) ? 'hit' : 'ok';
-  return (
-    <View style={[styles.checkCard, { borderColor: colors.cardBorder }]}>
-      <View style={styles.checkCardHead}>
-        <Text style={[styles.checkCardTitle, { color: colors.textPrimary }]}>TAC 插花核查</Text>
-        <StatusBadge
-          status={status}
-          text={status === 'hit' ? '存在插花' : status === 'ok' ? '未见插花' : '数据不足'}
-          colors={colors}
-        />
-      </View>
-      {status === 'insufficient' ? (
-        <PlainText text={tac.message || '数据不足'} colors={colors} muted />
-      ) : (
-        <>
-          <View style={styles.factRow}>
-            {tac.target_tac !== null && tac.target_tac !== undefined && (
-              <Text style={[styles.factText, { color: colors.textSecondary }]}>本小区 TAC：{tac.target_tac}</Text>
-            )}
-            {tac.dominant_tac !== null && tac.dominant_tac !== undefined && (
-              <Text style={[styles.factText, { color: colors.textSecondary }]}>周边主流 TAC：{tac.dominant_tac}</Text>
-            )}
-            {tac.valid_neighbor_count !== undefined && (
-              <Text style={[styles.factText, { color: colors.textSecondary }]}>有效邻区：{tac.valid_neighbor_count}</Text>
-            )}
-            {tac.diff_tac_ratio !== null && tac.diff_tac_ratio !== undefined && (
-              <Text style={[styles.factText, { color: colors.textSecondary }]}>
-                异 TAC 邻区占比：{(tac.diff_tac_ratio * 100).toFixed(1)}%
-              </Text>
-            )}
-          </View>
-          {(tac.neighbor_tac_distribution || []).length > 0 && (
-            <View style={styles.factRow}>
-              {(tac.neighbor_tac_distribution || []).slice(0, 8).map((d) => (
-                <Text key={d.tac} style={[styles.factText, { color: colors.textMuted }]}>
-                  TAC {d.tac}：{d.count}
-                </Text>
-              ))}
-            </View>
-          )}
-          {tac.note && <PlainText text={tac.note} colors={colors} muted />}
-        </>
-      )}
-    </View>
-  );
-}
-
-function PlanningSection({ planning, colors }: { planning?: AssistantPlanning; colors: AppColors }) {
-  if (!planning || planning.found === false) {
-    return <PlainText text={planning?.message || '未导入数据'} colors={colors} muted />;
-  }
-  return <><PciSection pci={planning.pci} colors={colors} /><TacSection tac={planning.tac} colors={colors} /></>;
-}
-
 function FindingTable({ findings, colors }: {
   findings: DiagnosisFinding[]; colors: AppColors;
 }) {
@@ -498,8 +382,10 @@ function ConclusionSection({ report, colors }: { report: DiagnosisReport; colors
   );
 }
 
-export default function DiagnosisReportView({ report, onMapInteractionChange }: {
+export default function DiagnosisReportView({ report, onMapInteractionChange,
+  mapRadiusKm = DEFAULT_MINI_MAP_RADIUS_KM, onMapRadiusChange }: {
   report: DiagnosisReport; onMapInteractionChange?: (active: boolean) => void;
+  mapRadiusKm?: number; onMapRadiusChange?: (radius: number) => void;
 }) {
   const darkMode = useMapStore((s) => s.darkMode);
   const colors: AppColors = darkMode ? DARK_COLORS : LIGHT_COLORS;
@@ -524,6 +410,8 @@ export default function DiagnosisReportView({ report, onMapInteractionChange }: 
           cellName={report.cell_name}
           colors={colors}
           onMapInteractionChange={onMapInteractionChange}
+          mapRadiusKm={mapRadiusKm}
+          onMapRadiusChange={onMapRadiusChange}
         />
       </Section>
       <Section title="二、关键参数配置" colors={colors}><ParamsSection params={report.params} colors={colors} /></Section>
@@ -567,14 +455,5 @@ const styles = StyleSheet.create({
   tableRow: { flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 8, paddingVertical: 7 },
   tableText: { fontSize: 12, lineHeight: 17 },
   evidenceCell: { gap: 1 },
-  badge: { borderWidth: 1, borderRadius: 5, paddingHorizontal: 7, paddingVertical: 2 },
-  badgeText: { fontSize: 11, fontWeight: '600' },
-  checkCard: { borderWidth: 1, borderRadius: 8, padding: 10, gap: 6 },
-  checkCardHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  checkCardTitle: { fontSize: 13, fontWeight: '600' },
-  factRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  factText: { fontSize: 12, lineHeight: 18 },
-  conflictBox: { gap: 2 },
-  conflictTitle: { fontSize: 12, fontWeight: '600', marginBottom: 2 },
   subhead: { fontSize: 13, fontWeight: '600', marginTop: 2 },
 });

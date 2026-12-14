@@ -58,12 +58,17 @@ def test_no_data_unavailable(env):
 def test_match_by_name(env):
     from app.services.assistant import neighbor_query
     _nbr(env, source_cell_name="小区A", source_enb_id="541028", source_cell_id="16",
-         target_cell_name="小区B", target_enb_id="541341", target_cell_id="16")
+         source_site_id="541028", source_frequency="1800", source_pci="100",
+         target_cell_name="小区B", target_enb_id="541341", target_cell_id="16",
+         target_frequency="1800", target_pci="100")
     res = neighbor_query.query_cell_neighbors("小区A", FakeUser())
     assert res["available"] and res["found"]
     assert res["matched_by"] == "cell_name"
     assert res["count"] == 1
     assert res["neighbors"][0]["target_cell_name"] == "小区B"
+    assert res["neighbors"][0]["source_site_id"] == "541028"
+    assert res["neighbors"][0]["source_cell_id"] == "16"
+    assert res["neighbors"][0]["source_cell_name"] == "小区A"
 
 
 def test_match_by_lte_key_when_name_missing(env):
@@ -97,6 +102,31 @@ def test_group_isolation(env):
     assert res["available"] is False
 
 
+def test_vendor_and_full_count_from_query(env):
+    """厂家取全量工参第一分组，count 为真实总数，limit=None 返回全量。"""
+    from app.services.assistant import neighbor_query
+
+    db = env["session"]()
+    src = db.query(Sector).filter(Sector.name == "小区A").first()
+    src.first_group = "电信中兴"
+    for i in range(3):
+        db.add(Sector(workbook_id="wb-full", user_id=1, city=CITY, operator=OPERATOR,
+                      site_id_fk=src.site_id_fk, sector_id=f"541028_2{i}",
+                      name=f"邻区{i}", first_group="电信华为"))
+    db.commit()
+    db.close()
+    for i in range(3):
+        _nbr(env, source_cell_name="小区A", source_enb_id="541028", source_cell_id="16",
+             target_cell_name=f"邻区{i}", target_enb_id="541029", target_cell_id=str(i))
+
+    limited = neighbor_query.query_cell_neighbors("小区A", FakeUser(), limit=2)
+    assert limited["count"] == 3 and len(limited["neighbors"]) == 2
+    full = neighbor_query.query_cell_neighbors("小区A", FakeUser(), limit=None)
+    assert len(full["neighbors"]) == 3
+    assert full["neighbors"][0]["source_vendor"] == "电信中兴"
+    assert full["neighbors"][0]["target_vendor"] == "电信华为"
+
+
 def test_diagnosis_slot_uses_nms_neighbors(env):
     """诊断邻区槽位：有网管邻区时 source=nms，报告行含关系类型与主键。"""
     from app.services.assistant.diagnosis import collector, report_schema
@@ -108,6 +138,25 @@ def test_diagnosis_slot_uses_nms_neighbors(env):
     assert slot["found"] and slot["source"] == "nms"
     assert slot["rows"][0]["relation_type"] == "LTE-LTE"
     assert slot["rows"][0]["target_key"] == "541341_16"
+    assert slot["rows"][0]["source_key"] == "541028_16"
+    assert slot["rows"][0]["source_cell_name"] == "小区A"
+
+
+def test_nr_source_key_includes_plmn(env):
+    """5G 源小区主键按 PLMN + gNB + 小区标识输出。"""
+    from app.services.assistant import neighbor_query
+    from app.services.assistant.diagnosis import report_schema
+
+    _nbr(env, source_cell_name="NR源", source_gnb_id="7906538", source_cell_id="8",
+         source_mcc="460", source_mnc="01", target_cell_name="LTE目标",
+         target_enb_id="7906001", target_cell_id="3")
+    collected = {"neighbors": {"source": "nms", "available": True, "found": True,
+                               "neighbors": [dict(neighbor_query.query_cell_neighbors(
+                                   "NR源", FakeUser())["neighbors"][0])]}}
+    slot = report_schema._neighbors(collected)
+    assert slot["rows"][0]["source_key"] == "460-01_7906538_8"
+    assert slot["is_nr_source"] is True
+    assert slot["nr_lte_count"] == 0
 
 
 def test_diagnosis_slot_falls_back_to_geo(env):

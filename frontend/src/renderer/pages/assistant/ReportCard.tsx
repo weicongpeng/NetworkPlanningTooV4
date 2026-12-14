@@ -166,6 +166,29 @@ export function ReportCard({ report }: { report: DiagnosisReport }) {
       <Section title={t('assistant.reportParams')} icon={<Table2 size={14} />}>
         {params.found ? (
           <>
+            {(params.groups || []).map(group => (
+              <div key={group.key} className="rounded border border-border p-2">
+                <div className="font-medium text-foreground">
+                  {group.label}
+                  {group.total_count !== undefined && (
+                    <span className="ml-2 opacity-70">
+                      {t('assistant.paramGroupCount', { count: group.total_count })}
+                    </span>
+                  )}
+                </div>
+                {group.message ? (
+                  <div className="pt-1 opacity-70">{t('assistant.paramGroupEmpty')}</div>
+                ) : (
+                  (group.rows || []).map(row => (
+                    <div key={row.name}>
+                      {row.name}：{String(row.value)}
+                      {row.anomaly && <span className="ml-2 text-warning-foreground">[{row.anomaly}]</span>}
+                    </div>
+                  ))
+                )}
+              </div>
+            ))}
+            <div className="pt-1 font-medium">{t('assistant.paramAll')}</div>
             {(params.rows || []).slice(0, 20).map(row => (
               <div key={row.name}>
                 {row.name}：{String(row.value)}

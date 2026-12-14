@@ -198,6 +198,13 @@ def init_db():
         # 迁移：删掉被复合索引前缀覆盖的冗余单列索引（大表删除时少维护一个索引）
         conn.exec_driver_sql("DROP INDEX IF EXISTS ix_station_metric_rows_user_id")
 
+        # 迁移：存量库补建指标表的 workbook_id 索引。模型已声明 index=True，但老库
+        # 建表时缺该索引，导致按数据集批量删除时全表扫描 1792 万行、单次耗时 66 秒。
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS ix_station_metric_rows_workbook_id "
+            "ON station_metric_rows(workbook_id)"
+        )
+
         # 迁移：geo_files 表添加导入提醒列（NULL=存量未检查，回填后写 JSON 数组）
         gf_cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(geo_files)").fetchall()]
         if gf_cols and "import_warnings" not in gf_cols:

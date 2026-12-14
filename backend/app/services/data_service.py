@@ -21,7 +21,7 @@ import openpyxl
 
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.models.database import Workbook, Site, Sector, GeoFile, Layer, StationParamRow, StationMetricRow, StationAlarmRow
+from app.models.database import Workbook, Site, Sector, GeoFile, Layer, StationParamRow, StationMetricRow, StationAlarmRow, StationNeighborRow, StationExternalRow
 from app.models.schemas import DataItem, DataType, DataStatus, SiteData
 from app.utils.excel_columns import dedupe_column_names
 from app.utils.file_integrity import save_workbook_atomic
@@ -8494,33 +8494,49 @@ class DataService:
         for data_id in pending:
             self._schedule_workbook_delete(data_id)
 
-    def _schedule_workbook_delete(self, data_id: str) -> None:
-        """后台分批物理删除已软删的 workbook 及其指标行。
+    @staticmethod
+    def _delete_rows_batched(model, id_column, workbook_id: str) -> int:
+        """按主键分批删除某张百万级行表，每批短事务+独立连接，返回删除行数。
 
-        单个指标文件可达数百万行，同步 DELETE 会把请求拖到 120 秒代理超时并锁住
-        整个数据库；这里按主键小批删除、每批用独立短连接（不长期占用连接池）、
+        单事务大批量 DELETE 会长时间持有 SQLite 写锁，让 get_current_user 里的
+        同步 commit 卡住整个事件循环；小批+批间让出写窗口可避免这种全局停摆。
+        """
+        total = 0
+        while True:
+            db = SessionLocal()
+            try:
+                batch = [row[0] for row in db.query(id_column).filter(
+                    model.workbook_id == workbook_id).limit(20000).all()]
+                if not batch:
+                    break
+                total += db.query(model).filter(
+                    id_column.in_(batch)).delete(synchronize_session=False)
+                db.commit()
+            finally:
+                db.close()  # 每批归还连接，避免连接池被清理线程长期占满
+            # 留出写窗口，避免清理期间其它请求排队超时
+            time.sleep(0.3)
+        return total
+
+    def _schedule_workbook_delete(self, data_id: str) -> None:
+        """后台分批物理删除已软删的 workbook 及其行数据。
+
+        指标/邻区/外部行表可达数百万行，同步 DELETE 会把请求拖到 120 秒代理超时
+        并锁住整个数据库；这里按主键小批删除、每批用独立短连接（不长期占用连接池）、
         全局串行执行并限速，删完行数据后再删 workbook 本身。
         """
         def _run() -> None:
             with _ROW_DELETE_LOCK:
                 try:
-                    deleted = 0
-                    while True:
-                        db = SessionLocal()
-                        try:
-                            batch = [row[0] for row in db.query(StationMetricRow.id).filter(
-                                StationMetricRow.workbook_id == data_id).limit(20000).all()]
-                            if not batch:
-                                break
-                            deleted += db.query(StationMetricRow).filter(
-                                StationMetricRow.id.in_(batch)).delete(synchronize_session=False)
-                            db.commit()
-                        finally:
-                            db.close()  # 每批归还连接，避免连接池被清理线程长期占满
-                        # 留出写窗口，避免清理期间其它请求排队超时
-                        time.sleep(0.3)
+                    deleted_metrics = self._delete_rows_batched(
+                        StationMetricRow, StationMetricRow.id, data_id)
+                    deleted_neighbors = self._delete_rows_batched(
+                        StationNeighborRow, StationNeighborRow.id, data_id)
+                    deleted_external = self._delete_rows_batched(
+                        StationExternalRow, StationExternalRow.id, data_id)
                     db = SessionLocal()
                     try:
+                        # 这几张表行数较少，单事务删除即可；外键子表须先于 workbook 删除
                         db.query(StationParamRow).filter(
                             StationParamRow.workbook_id == data_id).delete(synchronize_session=False)
                         db.query(StationAlarmRow).filter(
@@ -8532,7 +8548,9 @@ class DataService:
                         db.commit()
                     finally:
                         db.close()
-                    safe_print(f"[DataService] 后台清理完成: {data_id}（指标行 {deleted}）")
+                    safe_print(
+                        f"[DataService] 后台清理完成: {data_id}"
+                        f"（指标行 {deleted_metrics}，邻区行 {deleted_neighbors}，外部行 {deleted_external}）")
                 except Exception as e:  # noqa: BLE001
                     safe_print(f"[DataService] 后台清理失败 {data_id}: {e}")
 
