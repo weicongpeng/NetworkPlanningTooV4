@@ -179,6 +179,82 @@ def test_alarm_dataset_survives_roundtrip(station_env):
         db.close()
 
 
+def test_package_carries_rows_snapshot_and_install_skips_parse(station_env, monkeypatch):
+    """同步包带已解析行快照；接收端直接装载，不再重跑 ingest_file。"""
+    from app.models.database import StationMetricRow, Workbook
+    from app.services import desktop_dataset_packager as packager
+    from app.services.assistant import dataset_rows
+    from app.services.data_service import data_service
+
+    data_id = station_env["ingest"]("metrics.csv", METRICS_CSV, "station_metrics")
+    zip_path = Path(packager.build_package(data_id)["path"])
+    names = zipfile.ZipFile(zip_path).namelist()
+    assert dataset_rows.ROWS_MEMBER in names
+    meta = packager.read_package_meta(zip_path)
+    assert meta["rows"]["rowCount"] == 4
+    assert meta["rows"]["rowsSha256"]
+
+    def _must_not_parse(*_a, **_kw):  # pragma: no cover - 快速路径生效则绝不被调用
+        raise AssertionError("带行快照时不得重解析源文件")
+
+    monkeypatch.setattr(station_env["ingest_service"], "ingest_file", _must_not_parse)
+    monkeypatch.setattr(data_service, "_process_upload_sync", _must_not_parse)
+
+    packager.install_package(
+        zip_path, user_id=2, city="深圳", operator="联通", username="peer")
+
+    session = station_env["session"]
+    db = session()
+    try:
+        assert db.query(Workbook).filter(Workbook.id == data_id).one().status == "ready"
+        rows = db.query(StationMetricRow).filter(
+            StationMetricRow.workbook_id == data_id).all()
+        assert len(rows) == 4
+        assert {(r.user_id, r.city, r.operator) for r in rows} == {(2, "深圳", "联通")}
+    finally:
+        db.close()
+    assert dataset_rows.has_rows_db(data_id)
+    assert dataset_rows.snapshot_info(dataset_rows.rows_db_path(data_id))["total_rows"] == 4
+
+
+def test_package_without_snapshot_falls_back_to_parse(station_env, monkeypatch):
+    """旧端/超限包没有 rows.db → 回退 restore_dataset 重解析，行为不变。"""
+    from app.models.database import StationMetricRow
+    from app.services import desktop_dataset_packager as packager
+    from app.services.assistant import ingest_service
+
+    data_id = station_env["ingest"]("metrics.csv", METRICS_CSV, "station_metrics")
+    zip_path = Path(packager.build_package(data_id)["path"])
+
+    import zipfile as _zf
+
+    stripped = zip_path.with_name(zip_path.stem + "-nostore.zip")
+    with _zf.ZipFile(zip_path) as src, _zf.ZipFile(stripped, "w", _zf.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            if item.filename != packager.ROWS_MEMBER:
+                dst.writestr(item, src.read(item.filename))
+
+    called = []
+    real_restore = ingest_service.restore_dataset
+
+    def _spy(*args, **kwargs):
+        called.append(True)
+        return real_restore(*args, **kwargs)
+
+    monkeypatch.setattr(ingest_service, "restore_dataset", _spy)
+    packager.install_package(stripped, user_id=2, city="深圳", operator="联通")
+    assert called, "无快照包必须回退到 restore_dataset"
+
+    session = station_env["session"]
+    db = session()
+    try:
+        rows = db.query(StationMetricRow).filter(
+            StationMetricRow.workbook_id == data_id).all()
+        assert len(rows) == 4
+    finally:
+        db.close()
+
+
 def test_delete_writes_tombstone(station_env):
     from app.services import dataset_revision_service as revs
 

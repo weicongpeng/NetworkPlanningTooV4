@@ -7,7 +7,11 @@
 第 1 期只做「写入 + 删除」：入库时额外写一份独立库，删除时先删文件；
 查询仍走主库，等第 2 期再切到独立库读取。
 """
+import hashlib
 import logging
+import os
+import shutil
+import sqlite3
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -71,6 +75,60 @@ def rows_db_path(workbook_id: str) -> Path:
 
 def has_rows_db(workbook_id: str) -> bool:
     return rows_db_path(workbook_id).exists()
+
+
+ROWS_MEMBER = "rows.db"
+ROWS_SCHEMA_VERSION = 1
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def export_snapshot(workbook_id: str, dest: Path) -> bool:
+    """把独立库一致性备份到 dest。无独立库返回 False（调用方回退源文件解析）。"""
+    src = rows_db_path(workbook_id)
+    if not src.is_file():
+        return False
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    source = sqlite3.connect(f"file:{src.as_posix()}?mode=ro", uri=True)
+    target = sqlite3.connect(str(dest))
+    try:
+        source.backup(target)
+    finally:
+        target.close()
+        source.close()
+    return True
+
+
+def snapshot_info(path: Path) -> Dict[str, Any]:
+    """读取快照内各助手行表的行数。"""
+    tables: Dict[str, int] = {}
+    con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+    try:
+        names = [r[0] for r in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'station\\_%' ESCAPE '\\'"
+        ).fetchall()]
+        for name in names:
+            tables[name] = int(con.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0])
+    finally:
+        con.close()
+    return {"tables": tables, "total_rows": sum(tables.values())}
+
+
+def install_snapshot(workbook_id: str, src: Path) -> None:
+    """用包内快照原子替换本机独立库（先关缓存 engine）。"""
+    remove(workbook_id)
+    dst = rows_db_path(workbook_id)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + ".new")
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
 
 
 def list_dataset_ids() -> List[str]:

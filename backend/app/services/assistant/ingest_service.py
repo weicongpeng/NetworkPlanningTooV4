@@ -563,16 +563,9 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
     if path.resolve() != saved.resolve():
         shutil.move(str(path), str(saved))
 
-    wb = Workbook(
-        id=wb_id, user_id=user_id, city=city, operator=operator,
-        name=original_name, file_type=wb_type,
-        status="processing", size=saved.stat().st_size if saved.is_file() else None,
-        original_path=str(saved), created_at=created,
-    )
     # 先提交 Workbook，行数据外键才合法
-    with SessionLocal() as db:
-        db.add(wb)
-        db.commit()
+    _register_workbook(wb_id, user_id, city, operator, original_name, wb_type,
+                       saved, created)
 
     try:
         if is_rancm:
@@ -724,6 +717,171 @@ def restore_dataset(workbook_id: str, source_path: Path, entry: Dict[str, Any],
         str(source_path), entry.get("name") or workbook_id, user_id, city, operator,
         wb_type, workbook_id=workbook_id, notify_sync=False,
     )
+
+
+def _register_workbook(wb_id: str, user_id: int, city: Optional[str], operator: Optional[str],
+                       name: str, wb_type: str, saved: Path, created: str, *,
+                       metadata: Optional[Dict[str, Any]] = None,
+                       status: str = "processing", size: Optional[int] = None) -> None:
+    """落 Workbook 元数据；同 id 已存在（同步覆盖）则复位软删标记后更新。"""
+    with SessionLocal() as db:
+        wb = db.query(Workbook).filter_by(id=wb_id).first()
+        if wb is None:
+            wb = Workbook(id=wb_id)
+            db.add(wb)
+        wb.user_id = user_id
+        wb.city = city
+        wb.operator = operator
+        wb.name = name
+        wb.file_type = wb_type
+        wb.status = status
+        wb.size = size if size is not None else (
+            saved.stat().st_size if saved.is_file() else None)
+        wb.original_path = str(saved)
+        wb.created_at = created
+        wb.deleted_at = None
+        wb.error_message = None
+        if metadata is not None:
+            wb.metadata_json = json.dumps(metadata, ensure_ascii=False)
+        db.commit()
+
+
+def _drop_same_name_metric_rows(workbook_id: str, source_name: str) -> None:
+    """快速路径的同名去重：整包删除其它同名数据集的指标行（对齐 _replace_metric_window）。"""
+    with SessionLocal() as db:
+        same_name_ids = [r[0] for r in db.query(Workbook.id).filter(
+            Workbook.name == source_name, Workbook.id != workbook_id).all()]
+    for old_id in same_name_ids:
+        while True:
+            with SessionLocal() as db:
+                ids = db.execute(
+                    select(StationMetricRow.id).where(
+                        StationMetricRow.workbook_id == old_id).limit(_ROW_CLEANUP_BATCH)
+                ).scalars().all()
+                if not ids:
+                    break
+                db.execute(delete(StationMetricRow).where(StationMetricRow.id.in_(ids)))
+                db.commit()
+            time.sleep(0.05)
+
+
+def _attach_rows_into_main(main_path: Path, snapshot_path: Path, workbook_id: str,
+                           user_id: int, city: Optional[str], operator: Optional[str]) -> None:
+    """把行快照批量灌入主库：先清空本 workbook 旧行，再 ATTACH + INSERT...SELECT。
+
+    大表先摘二级索引、灌完重建（与主库 ingest 同口径）；用单条 UPDATE 盖接收方章。
+    """
+    import sqlite3
+
+    models = (StationMetricRow, StationParamRow, StationAlarmRow,
+              StationNeighborRow, StationExternalRow)
+    con = sqlite3.connect(str(main_path), timeout=60)
+    try:
+        con.execute("PRAGMA synchronous=NORMAL")
+        con.execute("ATTACH DATABASE ? AS snap", (str(snapshot_path),))
+        try:
+            for model in models:
+                table = model.__tablename__
+                if not con.execute(
+                    "SELECT 1 FROM snap.sqlite_master WHERE type='table' AND name=?", (table,)
+                ).fetchone():
+                    continue
+                snap_cols = {r[1] for r in con.execute(f'PRAGMA snap.table_info("{table}")')}
+                cols = [c.name for c in model.__table__.columns
+                        if c.name != "id" and c.name in snap_cols]
+                if not cols:
+                    continue
+                col_sql = ", ".join(f'"{c}"' for c in cols)
+                count = int(con.execute(f'SELECT COUNT(*) FROM snap."{table}"').fetchone()[0])
+                # 先借 workbook_id 索引删旧行，再摘二级索引灌新行：顺序反了会全表扫描。
+                con.execute(f'DELETE FROM main."{table}" WHERE workbook_id=?', (workbook_id,))
+                con.commit()
+                saved_idx: List[Tuple[str, str]] = []
+                if count >= 500000:
+                    saved_idx = [(r[0], r[1]) for r in con.execute(
+                        "SELECT name, sql FROM sqlite_master WHERE type='index' "
+                        "AND tbl_name=? AND sql IS NOT NULL", (table,)).fetchall()]
+                    for name, _ in saved_idx:
+                        con.execute(f'DROP INDEX "{name}"')
+                    con.commit()
+                con.execute(
+                    f'INSERT INTO main."{table}" ({col_sql}) '
+                    f'SELECT {col_sql} FROM snap."{table}"')
+                con.commit()
+                if saved_idx:
+                    for name, sql in saved_idx:
+                        con.execute(sql)
+                    con.commit()
+                if "workbook_id" in cols:
+                    assignments = []
+                    params: List[Any] = []
+                    if "user_id" in cols:
+                        assignments.append("user_id=?")
+                        params.append(user_id)
+                    if "city" in cols:
+                        assignments.append("city=?")
+                        params.append(city)
+                    if "operator" in cols:
+                        assignments.append("operator=?")
+                        params.append(operator)
+                    if assignments:
+                        con.execute(
+                            f'UPDATE main."{table}" SET {", ".join(assignments)} '
+                            f'WHERE workbook_id=?', params + [workbook_id])
+                        con.commit()
+        finally:
+            con.execute("DETACH DATABASE snap")
+    finally:
+        con.close()
+
+
+def restore_dataset_from_rows(workbook_id: str, snapshot_path: Path,
+                              entry: Dict[str, Any], user_id: int,
+                              city: Optional[str], operator: Optional[str]) -> Dict[str, Any]:
+    """同步包携带行快照时直接装载，跳过 Excel 解析与双写。
+
+    校验失败抛 ValueError，由 install_package 回退到 restore_dataset 重解析源文件。
+    """
+    from . import dataset_rows
+
+    schema_version = entry.get("rowsSchemaVersion")
+    if schema_version is not None and int(schema_version) != dataset_rows.ROWS_SCHEMA_VERSION:
+        raise ValueError(f"不支持的行快照版本：{schema_version}")
+
+    expected_sha = entry.get("rowsSha256")
+    expected_rows = entry.get("rowCount")
+    if expected_sha and dataset_rows.sha256_file(snapshot_path) != expected_sha:
+        raise ValueError("行快照 sha256 校验失败")
+    info = dataset_rows.snapshot_info(snapshot_path)
+    if expected_rows is not None and int(info["total_rows"]) != int(expected_rows):
+        raise ValueError(f"行快照行数不符：{info['total_rows']} != {expected_rows}")
+
+    wb_type = entry.get("fileType")
+    if wb_type not in DATASET_TYPES:
+        raise ValueError(f"不支持的助手数据集类型：{wb_type}")
+
+    name = entry.get("name") or workbook_id
+    meta = dict(entry.get("metadata") or {})
+    created = entry.get("uploadDate") or _now()
+    suffix = Path(str(entry.get("originalPath") or "")).suffix or ".xlsx"
+    saved = settings.UPLOAD_DIR / f"{workbook_id}{suffix}"
+
+    if wb_type == METRIC_TYPE:
+        _drop_same_name_metric_rows(workbook_id, name)
+
+    from app.core import database as db_module
+
+    _attach_rows_into_main(Path(db_module.engine.url.database), snapshot_path,
+                           workbook_id, user_id, city, operator)
+    dataset_rows.install_snapshot(workbook_id, snapshot_path)
+    _register_workbook(workbook_id, user_id, city, operator, name, wb_type, saved,
+                       created, metadata=meta, status="ready", size=entry.get("size"))
+
+    from . import catalog
+
+    catalog.invalidate_cache()
+    return {"id": workbook_id, "name": name, "fileType": wb_type,
+            "status": "ready", "rowCount": info["total_rows"], **meta}
 
 
 def _cell_network_map(city: Optional[str], operator: Optional[str]) -> Dict[str, str]:

@@ -1127,9 +1127,11 @@ async def upload_dataset_package(
             deleted=False,  # 重新推上来要清掉墓碑，否则服务器仍当它已删除
             city=city, operator=operator,
         )
+        updated = revs.get(data_id) or {}
         return {
             "success": True,
-            "data": {"data_id": data_id, "rev": int(new_rev or 0)},
+            "data": {"data_id": data_id, "rev": int(new_rev or 0),
+                     "updated_at": updated.get("updated_at")},
             "message": "已同步到服务器",
         }
     finally:

@@ -1408,6 +1408,21 @@ async def get_desktop_profile(_: None = Depends(_require_desktop)) -> Dict[str, 
     }}
 
 
+@router.post("/resume-sync")
+async def resume_sync(_: None = Depends(_require_desktop)) -> Dict[str, Any]:
+    """记住账号/Token 恢复登录态后由前端调用一次：放行启动闸门并触发共享同步。
+
+    该路径不经过 /desktop/login，原本要等 120s 启动闸门超时才开始同步，
+    界面长期显示「等待同步」。这里幂等触发一次延迟同步，不改变服务器部署行为。
+    """
+    from app.services.desktop_sync_service import MODE_SHARED, load_state
+
+    mark_login_completed()
+    if (load_state().get("run_mode") or MODE_SHARED) == MODE_SHARED:
+        _start_shared_sync()
+    return {"success": True, "data": {}}
+
+
 @router.get("/last-login")
 async def get_last_login(_: None = Depends(_require_desktop)) -> Dict[str, Any]:
     """最近一次记住的登录账号/密码（本机加密文件，仅桌面端可用）。

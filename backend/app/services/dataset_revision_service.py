@@ -173,6 +173,7 @@ def ensure(entries: Dict[str, Dict[str, Any]]) -> Dict[str, int]:
             .all()
         }
         now = _now_str()
+        changed = False
         for data_id, group in entries.items():
             row = existing.get(data_id)
             if row is None:
@@ -182,11 +183,15 @@ def ensure(entries: Dict[str, Dict[str, Any]]) -> Dict[str, int]:
                 )
                 db.add(row)
                 existing[data_id] = row
+                changed = True
             elif row.city is None:
                 row.city = (group or {}).get("city")
                 row.operator = (group or {}).get("operator")
+                changed = True
             result[data_id] = int(row.rev or 0)
-        db.commit()
+        # 长轮询每 2 秒调用本函数：无变更时绝不 commit，否则后台持续写盘。
+        if changed:
+            db.commit()
         return result
     except Exception as exc:  # noqa: BLE001
         db.rollback()

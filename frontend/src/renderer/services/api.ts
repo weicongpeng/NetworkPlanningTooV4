@@ -673,6 +673,11 @@ export const desktopLoginApi = {
     return apiClient.post('/desktop/login', data) as any
   },
 
+  /** 记住账号/Token 恢复登录态后放行启动闸门并触发一次共享同步 */
+  resumeSync: async (): Promise<ApiResponse<null>> => {
+    return apiClient.post('/desktop/resume-sync', {}) as any
+  },
+
   /** 最近一次记住的登录账号/密码（本机加密存储；没保存过返回 null） */
   getLastLogin: async (): Promise<ApiResponse<{ username: string; password: string; mode: 'shared' | 'standalone' } | null>> => {
     return apiClient.get('/desktop/last-login') as any

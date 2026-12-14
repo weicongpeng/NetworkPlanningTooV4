@@ -614,7 +614,8 @@ def _push(data_id: str, expected_rev: int, changed_at: Optional[str] = None) -> 
         except Exception:
             pass
     rev = int((result or {}).get("rev") or 0)
-    record_synced(data_id, rev)
+    # 用服务器本次更新时间覆盖基线：沿用旧值会让上传端的 LWW 误判（见 record_synced）。
+    record_synced(data_id, rev, server_updated_at=(result or {}).get("updated_at"))
     return {"data_id": data_id, "action": "push", "rev": rev}
 
 
@@ -1021,7 +1022,9 @@ def sync_once() -> Dict[str, Any]:
                 continue
             local_rev = int((local_entry or {}).get("rev") or 0)
             name = (data_service.index.get(data_id) or {}).get("name") or data_id
-            dirty = (local_entry or {}).get("dirty") or local_entry is None
+            # 无 sync_state 记录的存量条目不算本地改动：否则缺 changed_at 时
+            # LWW 无法判定，每个数据集都会落人工冲突、既 pull 也不 push。
+            dirty = bool((local_entry or {}).get("dirty"))
 
             if dirty:
                 # 本地改过：服务器版本也变了 → 按「最后更新时间」自动选边（LWW），

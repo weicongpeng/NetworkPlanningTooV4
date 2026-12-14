@@ -28,6 +28,9 @@ from app.utils.file_integrity import save_workbook_atomic
 
 # 后台删除清理全局串行：SQLite 是单写库，并发清理只会互相抢写锁把连接池拖满
 _ROW_DELETE_LOCK = threading.Lock()
+# 同步解包「删除后立即按原 id 重建」时取消排队中的后台清理，
+# 否则后台按 workbook_id 删行会把刚装载的快照行一并删掉。
+_ROW_DELETE_CANCELLED: set = set()
 
 # 设置stdout编码为utf-8，避免Windows下GBK编码问题
 if sys.platform == "win32":
@@ -8518,6 +8521,10 @@ class DataService:
             time.sleep(0.3)
         return total
 
+    def cancel_workbook_delete(self, data_id: str) -> None:
+        """同步覆盖安装：取消排队中的后台清理，避免误删刚装载的新行。"""
+        _ROW_DELETE_CANCELLED.add(data_id)
+
     def _schedule_workbook_delete(self, data_id: str) -> None:
         """后台分批物理删除已软删的 workbook 及其行数据。
 
@@ -8527,6 +8534,9 @@ class DataService:
         """
         def _run() -> None:
             with _ROW_DELETE_LOCK:
+                if data_id in _ROW_DELETE_CANCELLED:
+                    _ROW_DELETE_CANCELLED.discard(data_id)
+                    return
                 try:
                     deleted_metrics = self._delete_rows_batched(
                         StationMetricRow, StationMetricRow.id, data_id)
@@ -8556,6 +8566,7 @@ class DataService:
 
         # 测试里同步执行：daemon 线程会在用例结束后继续写共享测试库，干扰后续用例
         if os.environ.get("PYTEST_CURRENT_TEST"):
+            _ROW_DELETE_CANCELLED.discard(data_id)
             _run()
             return
         threading.Thread(target=_run, daemon=True, name=f"wb-del-{data_id[:8]}").start()
