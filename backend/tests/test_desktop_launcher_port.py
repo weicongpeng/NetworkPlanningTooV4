@@ -135,6 +135,79 @@ def test_wait_ready_keeps_waiting_while_backend_is_loading(monkeypatch):
     assert time.monotonic() - started >= 0.4
 
 
+def test_launch_backend_boot_resets_failure_and_uses_same_socket(monkeypatch):
+    """OTA 后首次失败重试：复用同一预绑定 socket，清掉失败标记与重置就绪计时。"""
+    launcher = _load_launcher()
+    started = threading.Event()
+
+    fake_thread = threading.Thread(target=started.set, daemon=True)
+
+    def _boot(sock):
+        assert sock is sentinel_socket
+        fake_thread.start()
+
+    monkeypatch.setattr(launcher, "_boot_server", _boot)
+    launcher._STARTUP_FAILED = True
+    launcher._SERVER = object()
+    sentinel_socket = object()
+
+    launcher._launch_backend_boot(sentinel_socket)
+
+    assert started.wait(1)
+    assert launcher._STARTUP_FAILED is False
+    assert launcher._SERVER is None
+    assert launcher._SERVER_THREAD is None
+
+
+def test_open_when_ready_retries_once_after_boot_failure(monkeypatch):
+    """后端首启一次性失败（OTA 刚覆盖）→ 重试一次成功，不再弹启动失败页。"""
+    launcher = _load_launcher()
+    calls = []
+
+    state = {"n": 0}
+
+    def _wait_ready(_port, _timeout=None):
+        state["n"] += 1
+        if state["n"] == 1:
+            launcher._STARTUP_FAILED = True
+            return False
+        launcher._STARTUP_FAILED = False
+        return True
+
+    monkeypatch.setattr(launcher, "_wait_ready", _wait_ready)
+    monkeypatch.setattr(launcher, "_launch_backend_boot", lambda sock: calls.append(sock))
+    monkeypatch.setattr(launcher, "_EXIT_REQUESTED", False)
+    shown = []
+    monkeypatch.setattr(launcher, "_show_startup_error", lambda w, m: shown.append(m))
+
+    class _Window:
+        def load_url(self, url):
+            shown.append(("url", url))
+
+    window = _Window()
+    sock = object()
+    launcher._open_when_ready(window, 18789, "http://127.0.0.1:18789/", sock)
+
+    assert len(calls) == 1 and calls[0] is sock
+    assert state["n"] == 2
+    assert ("url", "http://127.0.0.1:18789/") in shown
+    assert not any(isinstance(x, str) and "启动失败" in x for x in shown)
+
+
+def test_open_when_ready_no_retry_on_timeout(monkeypatch):
+    """真正的慢启动超时（非 boot 失败）不重试，避免把慢导入再等一遍。"""
+    launcher = _load_launcher()
+    retried = []
+    monkeypatch.setattr(launcher, "_wait_ready", lambda *_a, **_k: False)
+    monkeypatch.setattr(launcher, "_launch_backend_boot", lambda sock: retried.append(sock))
+    monkeypatch.setattr(launcher, "_EXIT_REQUESTED", False)
+    monkeypatch.setattr(launcher, "_show_startup_error", lambda w, m: None)
+
+    launcher._STARTUP_FAILED = False
+    launcher._open_when_ready(object(), 18789, "http://x/", object())
+    assert retried == []
+
+
 def test_wait_ready_stops_when_user_closes_window(monkeypatch):
     """启动页期间用户关窗：导航等待线程必须立即退出。"""
     launcher = _load_launcher()
