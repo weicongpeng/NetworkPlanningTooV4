@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import threading
+import time
 from pathlib import Path
 
 
@@ -88,3 +90,61 @@ def test_saved_port_file_is_ignored_when_corrupt(tmp_path):
     sock, port = launcher._create_bound_socket(tmp_path)
     sock.close()
     assert port > 0
+
+
+def test_boot_server_publishes_handles(monkeypatch):
+    launcher = _load_launcher()
+    server, thread = object(), object()
+    monkeypatch.setattr(launcher, "_start_server", lambda sock: (server, thread))
+
+    launcher._boot_server(object())
+
+    assert launcher._SERVER is server
+    assert launcher._SERVER_THREAD is thread
+    assert launcher._STARTUP_FAILED is False
+
+
+def test_boot_server_records_failure(monkeypatch):
+    launcher = _load_launcher()
+
+    def _fail(sock):
+        raise RuntimeError("backend import failed")
+
+    monkeypatch.setattr(launcher, "_start_server", _fail)
+
+    launcher._boot_server(object())
+
+    assert launcher._STARTUP_FAILED is True
+    assert launcher._SERVER is None
+
+
+def test_wait_ready_keeps_waiting_while_backend_is_loading(monkeypatch):
+    """冻结包导入可能数分钟：导入期间不能被 120 秒就绪超时误判。"""
+    launcher = _load_launcher()
+    release = threading.Event()
+    boot = threading.Thread(target=release.wait, daemon=True)
+    boot.start()
+    monkeypatch.setattr(launcher, "_BACKEND_BOOT_THREAD", boot)
+    monkeypatch.setattr(launcher, "_BACKEND_BOOT_AT", time.monotonic())
+    monkeypatch.setattr(launcher, "_EXIT_REQUESTED", False)
+    monkeypatch.setattr(launcher.urllib.request, "urlopen", _always_offline)
+
+    threading.Timer(0.5, release.set).start()
+    started = time.monotonic()
+    assert launcher._wait_ready(18789, timeout=0.2) is False
+    assert time.monotonic() - started >= 0.4
+
+
+def test_wait_ready_stops_when_user_closes_window(monkeypatch):
+    """启动页期间用户关窗：导航等待线程必须立即退出。"""
+    launcher = _load_launcher()
+    monkeypatch.setattr(launcher, "_EXIT_REQUESTED", True)
+    monkeypatch.setattr(launcher.urllib.request, "urlopen", _always_offline)
+
+    started = time.monotonic()
+    assert launcher._wait_ready(18789, timeout=10) is False
+    assert time.monotonic() - started < 0.2
+
+
+def _always_offline(*_args, **_kwargs):
+    raise OSError("backend not ready")

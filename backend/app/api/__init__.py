@@ -185,6 +185,40 @@ def _run_desktop_deferred_startup() -> None:
     logger.info("✅ 桌面端延后维护完成")
 
 
+def _start_stall_watchdog(loop) -> None:
+    """事件循环连续无响应时 dump 所有线程栈，定位同步阻塞或死锁。
+
+    后端曾出现「网页端过一会卡死、进程自己持着 SQLite 写锁」但无法 attach 抓栈，
+    这里用进程内看门狗代替 py-spy：卡住 15 秒以上就把每个线程的 Python 调用栈
+    打到日志，便于定位是哪个同步函数卡住了事件循环。
+    """
+    import asyncio
+    import threading
+    import traceback
+
+    async def _noop() -> None:
+        return None
+
+    def _run() -> None:
+        while True:
+            time.sleep(5)
+            started = time.monotonic()
+            try:
+                asyncio.run_coroutine_threadsafe(_noop(), loop).result(timeout=15)
+            except Exception:  # noqa: BLE001
+                elapsed = time.monotonic() - started
+                frames = sys._current_frames()
+                logger.error("事件循环无响应 %.1fs，线程栈 dump（共 %d 线程）",
+                             elapsed, len(frames))
+                for tid, frame in frames.items():
+                    logger.error("----- 线程 %s -----\n%s", tid,
+                                 "".join(traceback.format_stack(frame)))
+                # 卡死期间不要每 5 秒刷一次，留出时间抓下一轮
+                time.sleep(60)
+
+    threading.Thread(target=_run, daemon=True, name="stall-watchdog").start()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期管理"""
@@ -309,6 +343,16 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"⚠️ 启动桌面数据变更监听失败: {e}")
 
+    # 桌面模式：把云端「有人上线」事件中继到本机 WS（渲染进程只连本机后端，收不到云端广播，
+    # 否则桌面端别人登录没有敲门声/气泡）
+    if settings.NPT_DESKTOP:
+        try:
+            import asyncio
+            from app.services.desktop_presence_relay import relay_loop as presence_relay_loop
+            asyncio.create_task(presence_relay_loop())
+        except Exception as e:
+            logger.warning(f"⚠️ 启动桌面上线事件中继失败: {e}")
+
     # 历史安装包清理（每份约 320MB）已并入 npt-startup-maintenance 后台线程，不阻塞就绪
 
     # 桌面模式：登录态守卫（同一账号在别处登录 → 本机自动登出）
@@ -382,6 +426,14 @@ async def lifespan(app: FastAPI):
                         logger.info(f"✅ 存量任务「已应用」标记回填完成: {applied} 条")
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(f"⚠️ 存量任务「已应用」标记回填失败: {exc}")
+                # 存量工参的「区县」（第二分组）旧版未落库，启动时按原 Excel 幂等回填
+                try:
+                    from app.services.data_service import data_service
+                    refreshed = data_service.backfill_sector_second_groups()
+                    if refreshed:
+                        logger.info(f"✅ 存量小区区县回填完成: {refreshed} 条")
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(f"⚠️ 存量小区区县回填失败: {exc}")
                 # 等启动流量稳定后再为旧任务补摘要/明细索引（一次只解析一份大结果）
                 try:
                     import time as _time
@@ -406,6 +458,12 @@ async def lifespan(app: FastAPI):
         logger.warning(f"⚠️ 启动 IM 自动清理失败: {e}")
 
     logger.info("应用启动完成")
+    try:
+        import asyncio as _asyncio
+
+        _start_stall_watchdog(_asyncio.get_running_loop())
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"⚠️ 启动卡死看门狗失败: {e}")
     yield
 
     # 关闭时执行

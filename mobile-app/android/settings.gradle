@@ -21,7 +21,7 @@ extensions.configure(com.facebook.react.ReactSettingsExtension) { ex ->
   }
 }
 
-rootProject.name = '工参地图'
+rootProject.name = '网优伴侣'
 
 dependencyResolutionManagement {
   versionCatalogs {

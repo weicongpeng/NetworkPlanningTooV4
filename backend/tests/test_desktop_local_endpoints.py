@@ -65,8 +65,6 @@ def desktop_local(tmp_path, monkeypatch):
     admin = SimpleNamespace(username="admin", is_admin=True)
     app.dependency_overrides[get_current_user] = lambda: admin
     app.dependency_overrides[get_current_admin_user] = lambda: admin
-    # 窗口控制/状态查询走「只验 JWT 签名」的轻量依赖，测试里同样桩掉
-    app.dependency_overrides[endpoint_module._require_desktop_window_user] = lambda: None
 
     yield SimpleNamespace(
         client=TestClient(app),
@@ -234,6 +232,22 @@ def test_fullscreen_without_shell_returns_403(desktop_local):
     assert resp.status_code == 403
 
 
+def test_window_control_and_state_need_no_login(desktop_local):
+    """登录页没有本机 JWT：窗口按钮/状态校准仍须可用（本机窗口操作与登录态解耦）。"""
+    from app import desktop_bridge
+
+    desktop_bridge.set_window_control_handler(lambda action, params: {"maximized": False})
+    try:
+        control = desktop_local.client.post(
+            "/api/v1/desktop/window-control", json={"action": "minimize"}
+        )
+        assert control.status_code == 200, control.text
+        state = desktop_local.client.get("/api/v1/desktop/window-state")
+        assert state.status_code == 200, state.text
+    finally:
+        desktop_bridge.set_window_control_handler(None)
+
+
 def test_window_control_forwarded_to_shell(desktop_local):
     """自绘标题栏动作逐条转发给壳层 handler（resize-edge 透传缩放方向）。"""
     from app import desktop_bridge
@@ -328,7 +342,6 @@ def test_window_control_fast_path_dependencies_are_async():
     from app.api.v1.endpoints import desktop_local
 
     assert inspect.iscoroutinefunction(desktop_local._require_desktop_fast)
-    assert inspect.iscoroutinefunction(desktop_local._require_desktop_window_user)
     # 两个端点都不能再挂同步 DB 依赖（router 里的路径未带 /api/v1/desktop 前缀）
     for path in ("/window-control", "/window-state"):
         route = next(
@@ -725,5 +738,40 @@ def test_mirrored_user_keeps_server_im_identity_and_avatar(tmp_path, monkeypatch
         row2 = endpoint_module._mirror_local_user(db, incoming, "shared", "pwd123")
         assert row2.im_user_id == 27
         assert endpoint_module.auth_service.user_payload(row2)["avatar"].endswith("BBBB")
+    finally:
+        db.close()
+
+
+def test_heartbeat_syncs_user_group(tmp_path, monkeypatch):
+    """网页端改组后桌面心跳必须同步；否则本机指标行会被组过滤全部隐藏。"""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.api.v1.endpoints import desktop_local as endpoint_module
+    from app.core import database as db_module
+    from app.core.database import Base
+    from app.models.database import User
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, autoflush=False)
+    monkeypatch.setattr(db_module, "SessionLocal", Session, raising=False)
+
+    db = Session()
+    try:
+        incoming = {
+            "id": 27, "username": "alice", "is_admin": False,
+            "city": "河源", "operator": "移动", "can_assistant": True,
+        }
+        endpoint_module._mirror_local_user(db, incoming, "shared", "pwd123")
+        row = db.query(User).filter(User.username == "alice").one()
+        assert (row.city, row.operator) == ("河源", "移动")
+
+        incoming.update({"city": "惠州", "operator": "电信"})
+        payload = endpoint_module._sync_permissions_from_remote(incoming)
+        db.expire_all()
+        row = db.query(User).filter(User.username == "alice").one()
+        assert (row.city, row.operator) == ("惠州", "电信")
+        assert (payload["city"], payload["operator"]) == ("惠州", "电信")
     finally:
         db.close()

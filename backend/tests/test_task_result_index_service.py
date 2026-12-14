@@ -164,3 +164,189 @@ def test_backfill_pending_builds_metadata_and_rows(index_db):
     assert meta["rowsReady"] is True
     assert meta["rowCount"] == 3
     assert meta["summary"]["totalNeighbors"] == 3
+
+
+def _neighbor_check_result():
+    pair = {
+        "checkType": "too_far", "checkTypeName": "过远邻区", "networkType": "LTE",
+        "relationType": "LTE-LTE",
+        "aSiteId": "S1", "aSiteName": "站点A", "aSectorId": "1", "aSectorName": "A", "aPci": 10,
+        "aFrequency": 1850, "aCoverageType": "室外",
+        "bSiteId": "S2", "bSiteName": "站点B", "bSectorId": "1", "bSectorName": "B", "bPci": 11,
+        "bFrequency": 1850, "bCoverageType": "室外",
+        "distanceM": 5100.0, "reason": "过远",
+    }
+    cell = {
+        "checkType": "none", "checkTypeName": "无邻区", "networkType": "LTE",
+        "aSiteId": "S3", "aSectorId": "1", "aSectorName": "C", "aPci": 12,
+        "aFrequency": 1850, "aCoverageType": "室外",
+        "neighborCount": 0, "reason": "无邻区",
+    }
+    return {
+        "totalCells": 3,
+        "summary": {"too_far": 1, "none": 1},
+        "results": {"too_far": [pair], "none": [cell]},
+    }
+
+
+def test_neighbor_check_index_category_paging_and_search(index_db):
+    result = _neighbor_check_result()
+    _add_task(index_db, "t-nc", "neighbor_check", result,
+              {"totalCells": 3, "cellCount": 3, "summary": result["summary"]})
+    assert index_service.index_task_result("t-nc", "neighbor_check", result) == 2
+    assert index_service.is_ready("t-nc") is True
+
+    page = index_service.query_rows("t-nc", "neighbor_check", page=1, page_size=10,
+                                    category="too_far")
+    assert page["total"] == 1
+    assert page["rows"][0]["aSectorName"] == "A"
+    assert page["rows"][0]["distanceM"] == 5100.0
+
+    page = index_service.query_rows("t-nc", "neighbor_check", page=1, page_size=10,
+                                    category="none")
+    assert page["total"] == 1
+    assert page["rows"][0]["neighborCount"] == 0
+
+    page = index_service.query_rows("t-nc", "neighbor_check", page=1, page_size=10,
+                                    category="too_far", filters={"aSectorName": "A"})
+    assert page["total"] == 1
+    page = index_service.query_rows("t-nc", "neighbor_check", page=1, page_size=10,
+                                    category="too_far", filters={"aSectorName": "C"})
+    assert page["total"] == 0
+
+    page = index_service.query_rows("t-nc", "neighbor_check", page=1, page_size=10,
+                                    category="too_far", filters={"aCoverageType": "室外"})
+    assert page["total"] == 1
+    page = index_service.query_rows("t-nc", "neighbor_check", page=1, page_size=10,
+                                    category="too_far", filters={"aCoverageType": "室分"})
+    assert page["total"] == 0
+
+    page = index_service.query_rows("t-nc", "neighbor_check", page=1, page_size=10,
+                                    category="too_far", filters={"aSiteName": "站点A"})
+    assert page["total"] == 1
+    page = index_service.query_rows("t-nc", "neighbor_check", page=1, page_size=10,
+                                    category="too_far", filters={"bSiteName": "站点B"})
+    assert page["total"] == 1
+
+    rows = list(index_service.iter_category_rows("t-nc", "too_far"))
+    assert len(rows) == 1 and rows[0]["bSiteId"] == "S2"
+
+
+@pytest.mark.asyncio
+async def test_neighbor_check_export_from_index_streams_sheets(index_db, tmp_path, monkeypatch):
+    from openpyxl import load_workbook
+
+    from app.core.config import settings
+    from app.services.export_service import export_neighbor_check_result
+
+    result = _neighbor_check_result()
+    _add_task(index_db, "t-ncx", "neighbor_check", result,
+              {"totalCells": 3, "cellCount": 3, "summary": result["summary"]})
+    index_service.index_task_result("t-ncx", "neighbor_check", result)
+    monkeypatch.setattr(settings, "EXPORT_DIR", tmp_path)
+
+    response = await export_neighbor_check_result("t-ncx", None, "xlsx")
+    workbook = load_workbook(response.path)
+    assert workbook.sheetnames == ["过远邻区", "无邻区"]
+    headers = [c.value for c in workbook["过远邻区"][1]]
+    assert "源小区名称" in headers and "目标小区名称" in headers
+    assert workbook["过远邻区"].cell(row=2, column=headers.index("源小区名称") + 1).value == "A"
+
+    response = await export_neighbor_check_result("t-ncx", None, "csv", "none")
+    import csv as _csv
+    with open(response.path, newline="", encoding="utf-8-sig") as handle:
+        rows = list(_csv.DictReader(handle))
+    assert len(rows) == 1 and rows[0]["小区名称"] == "C"
+
+
+def test_index_drops_inline_result_when_sidecar_exists(index_db, tmp_path, monkeypatch):
+    """旧任务建索引后清掉巨型 result_json，历史列表不再读整份结果。"""
+    from app.core.config import settings
+    from app.services.task_manager import task_manager
+
+    monkeypatch.setattr(settings, "OUTPUT_DIR", tmp_path)
+    result = _neighbor_check_result()
+    _add_task(index_db, "t-drop", "neighbor_check", result,
+              {"totalCells": 3, "cellCount": 3, "summary": result["summary"]})
+    sidecar = task_manager._result_sidecar_path("t-drop")
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+
+    assert index_service.index_task_result("t-drop", "neighbor_check", result) == 2
+    db = index_db()
+    try:
+        inline = db.query(TaskResult.result_json).filter(
+            TaskResult.task_id == "t-drop"
+        ).scalar()
+        assert inline is None
+    finally:
+        db.close()
+
+
+def test_drop_inline_results_skips_tasks_without_sidecar(index_db, tmp_path, monkeypatch):
+    """启动回填只清有 sidecar 兜底的已索引任务，绝不丢无备份结果。"""
+    from app.core.config import settings
+    from app.services.task_manager import task_manager
+
+    monkeypatch.setattr(settings, "OUTPUT_DIR", tmp_path)
+    result = _neighbor_check_result()
+    summary = {"totalCells": 3, "cellCount": 3, "summary": result["summary"]}
+    _add_task(index_db, "t-backed", "neighbor_check", result, summary)
+    _add_task(index_db, "t-no-sidecar", "neighbor_check", result, summary)
+    db = index_db()
+    try:
+        db.query(TaskResult).filter(TaskResult.task_id == "t-backed").update(
+            {TaskResult.rows_ready: 1}, synchronize_session=False
+        )
+        db.query(TaskResult).filter(TaskResult.task_id == "t-no-sidecar").update(
+            {TaskResult.rows_ready: 1}, synchronize_session=False
+        )
+        db.commit()
+    finally:
+        db.close()
+    sidecar = task_manager._result_sidecar_path("t-backed")
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+
+    assert index_service.drop_backed_up_inline_results() == 1
+    db = index_db()
+    try:
+        values = dict(
+            db.query(TaskResult.task_id, TaskResult.result_json).all()
+        )
+    finally:
+        db.close()
+    assert values["t-backed"] is None
+    assert values["t-no-sidecar"] is not None
+
+
+def test_neighbor_check_external_rule_search(index_db):
+    """外部表规则此前不在索引列里，搜索框输入后无结果。"""
+    row_4g = {
+        "checkType": "external_mismatch", "networkType": "LTE",
+        "rule": "4G到4G外部数据", "aSiteId": "S1", "aSectorName": "A",
+        "field": "下行中心载频", "externalValue": "1867.5",
+    }
+    row_5g = {**row_4g, "rule": "5G到4G外部数据", "aSectorName": "B"}
+    result = {"networkType": "LTE", "summary": {"external_mismatch": 2},
+              "results": {"external_mismatch": [row_4g, row_5g]}}
+    _add_task(index_db, "t-rule", "neighbor_check", result,
+              {"totalCells": 1, "cellCount": 1, "networkType": "LTE",
+               "summary": result["summary"]})
+    index_service.index_task_result("t-rule", "neighbor_check", result)
+
+    page = index_service.query_rows("t-rule", "neighbor_check",
+                                    category="external_mismatch",
+                                    filters={"rule": "4G到4G"})
+    assert page["total"] == 1
+    page = index_service.query_rows("t-rule", "neighbor_check",
+                                    category="external_mismatch",
+                                    filters={"rule": "5G到4G"})
+    assert page["total"] == 0
+
+    # LTE 任务默认也不返回 5G 来源的外部数据，摘要计数同步扣减
+    page = index_service.query_rows("t-rule", "neighbor_check",
+                                    category="external_mismatch")
+    assert page["total"] == 1
+    meta = index_service.get_task_meta("t-rule")
+    assert meta["summary"]["summary"]["external_mismatch"] == 1

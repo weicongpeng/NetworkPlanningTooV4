@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import { pciApi, pciCheckApi, neighborApi, tacApi, tacPlanningApi } from '../services/api'
+import { pciApi, pciCheckApi, neighborApi, neighborCheckApi, tacApi, tacPlanningApi } from '../services/api'
 
 /**
  * 全局任务状态管理
@@ -40,7 +40,7 @@ function _initWsTaskDeleteListener() {
 _initWsTaskDeleteListener()
 
 
-export type TaskType = 'parameter_update' | 'pci_planning' | 'neighbor_planning' | 'tac_check' | 'tac_planning' | 'pci_check' | 'upload'
+export type TaskType = 'parameter_update' | 'pci_planning' | 'neighbor_planning' | 'tac_check' | 'tac_planning' | 'pci_check' | 'neighbor_check' | 'upload'
 export type TaskStatus = 'idle' | 'running' | 'completed' | 'failed'
 
 export interface Task {
@@ -100,6 +100,8 @@ interface TaskState {
   getLatestTACCheckTask: () => Task | undefined
   // 获取最新的PCI核查任务结果
   getLatestPCICheckTask: () => Task | undefined
+  // 获取最新的邻区核查任务结果
+  getLatestNeighborCheckTask: () => Task | undefined
   // 设置模块活跃任务ID
   setActiveTaskId: (type: TaskType, id: string | null) => void
 
@@ -164,6 +166,7 @@ export const useTaskStore = create<TaskState>()(
         tac_check: null,
         tac_planning: null,
         pci_check: null,
+        neighbor_check: null,
         upload: null
       },
       historyCounts: {
@@ -173,6 +176,7 @@ export const useTaskStore = create<TaskState>()(
         tac_check: 0,
         tac_planning: 0,
         pci_check: 0,
+        neighbor_check: 0,
         upload: 0
       },
 
@@ -370,6 +374,18 @@ export const useTaskStore = create<TaskState>()(
         return sortedTasks.length > 0 ? sortedTasks[0] : undefined;
       },
 
+      getLatestNeighborCheckTask: () => {
+        const state = get();
+        const neighborCheckTasks = Object.values(state.tasks)
+          .filter(task => task.type === 'neighbor_check');
+        const sortedTasks = neighborCheckTasks.sort((a, b) => {
+          const endTimeA = a.endTime || a.startTime || 0;
+          const endTimeB = b.endTime || b.startTime || 0;
+          return endTimeB - endTimeA;
+        });
+        return sortedTasks.length > 0 ? sortedTasks[0] : undefined;
+      },
+
       setActiveTaskId: (type, id) => {
         set(state => ({
           activeTaskIds: {
@@ -397,6 +413,9 @@ export const useTaskStore = create<TaskState>()(
               break
             case 'pci_check':
               response = await pciCheckApi.getHistory(page, pageSize)
+              break
+            case 'neighbor_check':
+              response = await neighborCheckApi.getHistory(page, pageSize)
               break
             default:
               return
@@ -521,6 +540,9 @@ export const useTaskStore = create<TaskState>()(
             case 'pci_check':
               response = await pciCheckApi.deleteHistory(taskId)
               break
+            case 'neighbor_check':
+              response = await neighborCheckApi.deleteHistory(taskId)
+              break
             default:
               console.warn(`[taskStore] 不支持的删除类型: ${type}`)
               return false
@@ -567,6 +589,7 @@ export const useTaskStore = create<TaskState>()(
               case 'tac_check': response = await tacApi.getProgress(taskId); break
               case 'tac_planning': response = await tacPlanningApi.getProgress(taskId); break
               case 'pci_check': response = await pciCheckApi.getProgress(taskId); break
+              case 'neighbor_check': response = await neighborCheckApi.getProgress(taskId); break
               default: get().stopGlobalPolling(type); return
             }
             if (response?.success && response?.data) {

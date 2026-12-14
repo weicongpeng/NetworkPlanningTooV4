@@ -1,0 +1,1202 @@
+{
+  "_comment": "LTE 指标口径（内置）：别名取自生产 4G 指标文件真实表头；比率类的分子/分母指向同一文件内真实计数列。阈值为待确认草稿时需另在策略库标注。",
+  "metrics": [
+    {
+      "metric_id": "lte_ta_mean",
+      "name": "TA均值",
+      "aliases": [
+        "TA均值(米)"
+      ],
+      "unit": "m",
+      "direction": "none",
+      "aggregation": "avg",
+      "category": "coverage",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_phr_low_ratio",
+      "name": "UE功率余量小于零占比",
+      "aliases": [
+        "UE功率余量小于零占比"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "uplink",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "lte_overlap_ratio",
+      "name": "重叠覆盖比",
+      "aliases": [
+        "重叠覆盖比_1562745419136-3",
+        "重叠覆盖比(LTE)"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "lte_overlap_num"
+      },
+      "denominator": {
+        "metric_id": "lte_overlap_den"
+      },
+      "category": "coverage",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "lte_overlap_num",
+      "name": "重叠覆盖比分子",
+      "aliases": [
+        "重叠覆盖比-分子-LTE"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "coverage",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_overlap_den",
+      "name": "重叠覆盖比分母",
+      "aliases": [
+        "重叠覆盖比-分母-LTE"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "coverage",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_sinr_low_ratio",
+      "name": "PUSCH上行SINR小于2占比",
+      "aliases": [
+        "PUSCH上行SINR小于2的占比"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "uplink",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "lte_ho_success_rate",
+      "name": "LTE系统内切换成功率",
+      "aliases": [
+        "系统内切换成功率_1732674748758"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "lte_ho_num"
+      },
+      "denominator": {
+        "metric_id": "lte_ho_den"
+      },
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "lte_ho_num",
+      "name": "LTE系统内切换成功分子",
+      "aliases": [
+        "系统内切换成功率分子-4G"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_ho_den",
+      "name": "LTE系统内切换分母",
+      "aliases": [
+        "系统内切换成功率分母-4G"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_erab_setup_rate",
+      "name": "E-RAB建立成功率",
+      "aliases": [
+        "E-RAB建立成功率(%)",
+        "E-RAB建立成功率"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "lte_erab_setup_num"
+      },
+      "denominator": {
+        "metric_id": "lte_erab_setup_den"
+      },
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "lte_erab_setup_num",
+      "name": "E-RAB建立成功分子",
+      "aliases": [
+        "E-RAB建立成功率分子"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_erab_setup_den",
+      "name": "E-RAB建立成功分母",
+      "aliases": [
+        "E-RAB建立成功率分母"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_erab_drop_rate",
+      "name": "E-RAB掉话率",
+      "aliases": [
+        "E-RAB掉话率(%)",
+        "E-RAB掉话率",
+        "掉线率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "lte_erab_drop_num"
+      },
+      "denominator": {
+        "metric_id": "lte_erab_drop_den"
+      },
+      "category": "drop",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "lte_erab_drop_num",
+      "name": "E-RAB掉话分子",
+      "aliases": [
+        "E-RAB掉话分子"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "drop",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_erab_drop_den",
+      "name": "E-RAB掉话分母",
+      "aliases": [
+        "E-RAB掉话分母"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "drop",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_qci1_drop_rate",
+      "name": "QCI1 E-RAB掉话率",
+      "aliases": [
+        "QCI1 E-RAB掉话率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "lte_qci1_drop_num"
+      },
+      "denominator": {
+        "metric_id": "lte_qci1_drop_den"
+      },
+      "category": "voice",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "lte_qci1_drop_num",
+      "name": "QCI1掉话分子",
+      "aliases": [
+        "E-RAB掉话率(QCI=1)分子"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "voice",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_qci1_drop_den",
+      "name": "QCI1掉话分母",
+      "aliases": [
+        "E-RAB掉话率(QCI=1)分母"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "voice",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_cqi_good_rate",
+      "name": "LTE CQI优良率",
+      "aliases": [
+        "CQI优良率-FDD指标监控"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "lte_cqi_good_num"
+      },
+      "denominator": {
+        "metric_id": "lte_cqi_good_den"
+      },
+      "category": "quality",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "lte_cqi_good_num",
+      "name": "LTE CQI优良分子",
+      "aliases": [
+        "LTE-CQI优良率-分子"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "quality",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_cqi_good_den",
+      "name": "LTE CQI优良分母",
+      "aliases": [
+        "LTE-CQI优良率-分母"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "quality",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_rrc_kpi_num",
+      "name": "RRC重建立比例KPI分子",
+      "aliases": [
+        "RRC重建立比例KPI分子"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_rrc_kpi_den",
+      "name": "RRC重建立比例KPI分母",
+      "aliases": [
+        "RRC重建立比例KPI分母"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_rrc_rebuild_rate",
+      "name": "RRC连接重建成功率",
+      "aliases": [
+        "RRC连接重建成功率(%)"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "lte_rrc_rebuild_num"
+      },
+      "denominator": {
+        "metric_id": "lte_rrc_rebuild_den"
+      },
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "lte_rrc_rebuild_num",
+      "name": "RRC重建立成功分子",
+      "aliases": [
+        "RRC重建立成功率分子"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_rrc_rebuild_den",
+      "name": "RRC重建立成功分母",
+      "aliases": [
+        "RRC重建立成功率分母"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_rrc_rebuild_ratio",
+      "name": "RRC连接重建比例",
+      "aliases": [
+        "RRC连接重建比例-FDD"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "lte_qpsk_usage",
+      "name": "下行QPSK调制方式使用率",
+      "aliases": [
+        "下行信道QPSK调制方式使用率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "lte_max_users",
+      "name": "最大RRC连接用户数",
+      "aliases": [
+        "最大RRC连接用户数_1_144654176761465"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "max",
+      "category": "capacity",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_avg_users",
+      "name": "平均RRC连接用户数",
+      "aliases": [
+        "平均RRC连接用户数_1569575415541"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "avg",
+      "category": "capacity",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_ul_traffic",
+      "name": "PDCP层上行流量",
+      "aliases": [
+        "PDCP层上行用户面流量"
+      ],
+      "unit": "MB",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "traffic",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列；单位以源文件为准"
+    },
+    {
+      "metric_id": "lte_dl_traffic",
+      "name": "PDCP层下行流量",
+      "aliases": [
+        "PDCP层下行用户面流量"
+      ],
+      "unit": "MB",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "traffic",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列；单位以源文件为准"
+    },
+    {
+      "metric_id": "lte_ul_prb",
+      "name": "上行PRB平均利用率",
+      "aliases": [
+        "上行PRB平均利用率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "capacity",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "lte_dl_prb",
+      "name": "下行PRB平均利用率",
+      "aliases": [
+        "下行PRB平均利用率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "capacity",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "lte_ul_prb_ch",
+      "name": "上行信道PRB资源利用率",
+      "aliases": [
+        "上行信道PRB资源利用率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "capacity",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "lte_dl_prb_ch",
+      "name": "下行信道PRB资源利用率",
+      "aliases": [
+        "下行信道PRB资源利用率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "capacity",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "lte_rssi",
+      "name": "小区平均RSSI",
+      "aliases": [
+        "小区平均RSSI"
+      ],
+      "unit": "dBm",
+      "direction": "none",
+      "aggregation": "avg",
+      "category": "uplink",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_noise",
+      "name": "载波平均噪声干扰",
+      "aliases": [
+        "载波平均噪声干扰"
+      ],
+      "unit": "dBm",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "uplink",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列；干扰门限待省公司口径确认"
+    },
+    {
+      "metric_id": "lte_mr_coverage",
+      "name": "MR覆盖率",
+      "aliases": [
+        "MR覆盖率FDD"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "coverage",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "lte_delay",
+      "name": "用户面下行包平均时延",
+      "aliases": [
+        "用户面下行包平均时延"
+      ],
+      "unit": "ms",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_volte_ul_loss",
+      "name": "VoLTE上行丢包率",
+      "aliases": [
+        "VoLTE语音上行丢包率C"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "lte_ul_sdu_lost"
+      },
+      "denominator": {
+        "metric_id": "lte_ul_sdu_total"
+      },
+      "category": "voice",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列（SDU 个数列同文件）"
+    },
+    {
+      "metric_id": "lte_volte_dl_loss",
+      "name": "VoLTE下行丢包率",
+      "aliases": [
+        "VoLTE语音下行丢包率C"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "lte_dl_sdu_lost"
+      },
+      "denominator": {
+        "metric_id": "lte_dl_sdu_total"
+      },
+      "category": "voice",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列（SDU 个数列同文件）"
+    },
+    {
+      "metric_id": "lte_ul_sdu_total",
+      "name": "上行QCI1 SDU总数",
+      "aliases": [
+        "小区上行QCI1 PDCP 总的SDU个数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "voice",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_ul_sdu_lost",
+      "name": "上行QCI1 SDU丢包数",
+      "aliases": [
+        "小区上行QCI1 PDCP SDU丢包个数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "voice",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_dl_sdu_total",
+      "name": "下行QCI1 SDU总数",
+      "aliases": [
+        "小区下行QCI1 PDCP 总的SDU个数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "voice",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_dl_sdu_lost",
+      "name": "下行QCI1 SDU丢包数",
+      "aliases": [
+        "小区下行QCI1 PDCP SDU丢包个数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "voice",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_3g_redirect_num",
+      "name": "重定向到3G分子",
+      "aliases": [
+        "重定向到3G的比例(电信)分子"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_3g_redirect_den",
+      "name": "重定向到3G分母",
+      "aliases": [
+        "重定向到3G的比例(电信)分母"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_3g_redirect_rate",
+      "name": "4G向3G重定向比例",
+      "aliases": [
+        "L_4G向3G重定向比例"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "lte_3g_redirect_num"
+      },
+      "denominator": {
+        "metric_id": "lte_3g_redirect_den"
+      },
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "lte_3g_ho_duration",
+      "name": "切换至3G总时长",
+      "aliases": [
+        "切换至3G总时长"
+      ],
+      "unit": "ms",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_3g_release_count",
+      "name": "4G向3G重定向释放次数",
+      "aliases": [
+        "4G向3G重定向RRC连接释放次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_3g_redirect_count",
+      "name": "LTE重定向到3G次数",
+      "aliases": [
+        "LTE重定向到3G(CDMA)次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_3g_redirect_attempt",
+      "name": "LTE重定向到3G尝试次数",
+      "aliases": [
+        "LTE重定向到3G的尝试次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_intrafreq_ho_rate",
+      "name": "LTE同频切换出成功率",
+      "aliases": [
+        "[LTE]系统内同频切换出成功率"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "lte_intrafreq_num"
+      },
+      "denominator": {
+        "metric_id": "lte_intrafreq_den"
+      },
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "lte_intrafreq_num",
+      "name": "LTE同频切换出成功分子",
+      "aliases": [
+        "[LTE]系统内同频切换出成功率分子"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_intrafreq_den",
+      "name": "LTE同频切换出分母",
+      "aliases": [
+        "[LTE]系统内同频切换出成功率分母"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_interfreq_ho_rate",
+      "name": "LTE异频切换出成功率",
+      "aliases": [
+        "[LTE]系统内异频切换出成功率"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "lte_interfreq_num"
+      },
+      "denominator": {
+        "metric_id": "lte_interfreq_den"
+      },
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "lte_interfreq_num",
+      "name": "LTE异频切换出成功分子",
+      "aliases": [
+        "[LTE]系统内异频切换出成功率分子"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_interfreq_den",
+      "name": "LTE异频切换出分母",
+      "aliases": [
+        "[LTE]系统内异频切换出成功率分母"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_x2_success",
+      "name": "X2接口切换成功次数",
+      "aliases": [
+        "X2接口切换成功次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_x2_attempt",
+      "name": "X2接口切换请求次数",
+      "aliases": [
+        "X2接口切换请求次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_s1_success",
+      "name": "S1接口切换成功次数",
+      "aliases": [
+        "S1接口切换成功次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_rebuild_fail_ho",
+      "name": "切换类型RRC重建立失败数",
+      "aliases": [
+        "切换类型的RRC重建立失败数目"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_rebuild_fail_reconf",
+      "name": "重配置类型RRC重建立失败数",
+      "aliases": [
+        "重配置类型的RRC重建立失败数目"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_rebuild_fail_other",
+      "name": "其他类型RRC重建立失败数",
+      "aliases": [
+        "其它类型的RRC重建立失败数目"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_rebuild_req_ho",
+      "name": "切换类型RRC重建立请求数",
+      "aliases": [
+        "切换类型的RRC连接重建立请求次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_rebuild_req_reconf",
+      "name": "重配置类型RRC重建立请求数",
+      "aliases": [
+        "重配置类型的RRC连接重建立请求次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_rebuild_req_other",
+      "name": "其他类型RRC重建立请求数",
+      "aliases": [
+        "其它类型的RRC连接重建立请求次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_rebuild_req_inter",
+      "name": "系统间切换RRC重建立请求数",
+      "aliases": [
+        "系统间切换类型的RRC连接重建立请求次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_availability",
+      "name": "小区可用率",
+      "aliases": [
+        "小区的可用率"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "availability",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "lte_wireless_access",
+      "name": "无线接通率",
+      "aliases": [
+        "YY-无线接通率"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "access",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列；无分子分母列，按区间均值",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "lte_dl_exp_rate",
+      "name": "下行用户体验速率",
+      "aliases": [
+        "下行用户体验速率"
+      ],
+      "unit": "Mbps",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_ul_exp_rate",
+      "name": "上行用户体验速率",
+      "aliases": [
+        "上行用户体验速率"
+      ],
+      "unit": "Mbps",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    },
+    {
+      "metric_id": "lte_fastreturn_req",
+      "name": "LTE-NR系统间重定向请求次数",
+      "aliases": [
+        "LTE-NR系统间重定向请求次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "LTE"
+      ],
+      "source": "中兴 4G 指标导出列"
+    }
+  ]
+}

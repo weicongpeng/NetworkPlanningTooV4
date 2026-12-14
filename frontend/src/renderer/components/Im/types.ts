@@ -2,8 +2,38 @@
 
 export type ImConversationKind = 'direct' | 'auto_group' | 'custom_group'
 /** system = 群内系统提示（管理员加人/踢人、成员进出），由服务端落库，前端按语言渲染 */
-export type ImMessageKind = 'text' | 'image' | 'file' | 'system'
+export type ImMessageKind = 'text' | 'image' | 'file' | 'system' | 'diagnosis_report'
 export type ImTab = 'messages' | 'contacts'
+
+/** 报告卡片正文：只带引用，详情由 /assistant/reports/{id} 做数据组鉴权 */
+export interface DiagnosisReportRef {
+  report_id: number
+  cell_name?: string
+}
+
+export function parseDiagnosisReportRef(contentText: string | null | undefined): DiagnosisReportRef | null {
+  if (!contentText) return null
+  try {
+    const data = JSON.parse(contentText)
+    if (!data || typeof data !== 'object') return null
+    const id = Number((data as DiagnosisReportRef).report_id)
+    if (!Number.isInteger(id) || id <= 0) return null
+    return { report_id: id, cell_name: (data as DiagnosisReportRef).cell_name || '' }
+  } catch {
+    return null
+  }
+}
+
+/** 发出后 5 分钟内可撤回；菜单置灰与服务端权威校验共用此时限 */
+export const IM_RECALL_WINDOW_MS = 5 * 60 * 1000
+
+/** 消息是否已过撤回时限（本地仅用于交互提示，服务端仍会再次校验） */
+export function isWithinRecallWindow(createdAt: string, now = Date.now()): boolean {
+  const sentAt = new Date(createdAt).getTime()
+  if (!Number.isFinite(sentAt)) return false
+  const age = now - sentAt
+  return age >= -60_000 && age <= IM_RECALL_WINDOW_MS
+}
 
 /** 群内系统提示的结构化载荷（content_text 里的 JSON），文案一律前端 t() 渲染 */
 export interface ImSystemPayload {
@@ -40,6 +70,8 @@ export interface ImUser {
   username: string
   /** 协作沟通昵称；空则回落 username。仅 IM 展示用，不影响登录账号 */
   nickname?: string | null
+  /** 当前查看者给该用户的私人备注；空则回落 nickname / username */
+  remark?: string | null
   is_online: boolean
   city: string
   operator: string
@@ -50,15 +82,17 @@ export interface ImUser {
 }
 
 /**
- * 协作沟通内统一的展示名：有昵称用昵称，否则登录账号 username。
- * 昵称只在协作沟通模块生效；应用其它位置一律直接用 username，不要调用此函数。
+ * 协作沟通内统一的展示名：我的备注 > 昵称 > 登录账号 username。
+ * 备注由后端按查看者返回，自己永远拿不到自己的备注，所以本人显示仍走昵称。
+ * 昵称 / 备注只在协作沟通模块生效；应用其它位置一律直接用 username。
  */
 export function imDisplayName(user: {
   username: string
   nickname?: string | null
+  remark?: string | null
 } | null | undefined): string {
   if (!user) return ''
-  return user.nickname?.trim() || user.username
+  return user.remark?.trim() || user.nickname?.trim() || user.username
 }
 
 /** 群成员（list_members 响应），供 @ 下拉与群成员弹窗共用 */
@@ -171,6 +205,9 @@ export interface ImMessage {
   attachment: ImAttachmentInfo | null
   client_msg_id: string | null
   created_at: string
+  /** 撤回状态：原文只对发送者保留，其他成员收到 null */
+  recalled?: boolean
+  recalled_at?: string | null
   /** 结构化 @：名单在发送时刻由服务端固化，历史消息重拉/换设备后仍在 */
   mention_all?: boolean
   mentions?: ImMention[]

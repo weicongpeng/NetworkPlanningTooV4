@@ -8,9 +8,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
-import { Bot, Send, Database, AlertTriangle, Loader2, ArrowRight, Table2, Receipt } from 'lucide-react'
-import { assistantApi, type AssistantArtifact, type AssistantProvenance } from '../services/api'
+import { Bot, Send, Database, AlertTriangle, Loader2, ArrowRight, Table2, Receipt, History, X, SlidersHorizontal } from 'lucide-react'
+import { assistantApi, type AssistantArtifact, type AssistantProvenance, type DiagnosisReport } from '../services/api'
+import type { CellSearchItem } from '@shared/types'
 import { ChartRenderer } from './assistant/Charts'
+import { ReportCard } from './assistant/ReportCard'
+import { ReportsHistory } from './assistant/ReportsHistory'
+import { RuleManager } from './assistant/RuleManager'
 
 type Msg = { role: 'user' | 'assistant'; content: string; artifacts?: AssistantArtifact[] }
 
@@ -21,9 +25,37 @@ export function AssistantPage() {
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [configured, setConfigured] = useState<boolean | null>(null)
+  const [diagnoseCell, setDiagnoseCell] = useState('')
+  const [cellOptions, setCellOptions] = useState<CellSearchItem[]>([])
+  const [cellSearching, setCellSearching] = useState(false)
+  const [cellDropOpen, setCellDropOpen] = useState(false)
+  const [diagnoseStart, setDiagnoseStart] = useState('')
+  const [diagnoseEnd, setDiagnoseEnd] = useState('')
+  const [diagnosing, setDiagnosing] = useState(false)
+  const [directReport, setDirectReport] = useState<DiagnosisReport | null>(null)
+  const [showHistory, setShowHistory] = useState(false)
+  const [showRuleManager, setShowRuleManager] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const skipSearchRef = useRef(false)
 
-  const suggestions = t('assistant.suggestions', { returnObjects: true }) as unknown as string[]
+  // 诊断小区名模糊检索：输入 ≥2 字符后防抖拉取下拉候选
+  useEffect(() => {
+    // 点选候选项回填时不再触发检索，否则下拉会在关闭后重新弹出
+    if (skipSearchRef.current) { skipSearchRef.current = false; return }
+    const keyword = diagnoseCell.trim()
+    if (keyword.length < 2) {
+      setCellOptions([]); setCellSearching(false); setCellDropOpen(false); return
+    }
+    setCellDropOpen(true)
+    setCellSearching(true)
+    const timer = setTimeout(() => {
+      assistantApi.searchCells(keyword)
+        .then((res) => { setCellOptions(res.cells || []) })
+        .catch(() => setCellOptions([]))
+        .finally(() => setCellSearching(false))
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [diagnoseCell])
 
   useEffect(() => {
     assistantApi.getLlmConfig().then((c) => setConfigured(!!c.configured)).catch(() => setConfigured(false))
@@ -57,6 +89,26 @@ export function AssistantPage() {
     }
   }
 
+  const runDiagnose = async () => {
+    const cell = diagnoseCell.trim()
+    if (!cell || diagnosing) return
+    setDiagnosing(true)
+    try {
+      const res: any = await assistantApi.diagnose({
+        cell_name: cell,
+        start: diagnoseStart.trim() || undefined,
+        end: diagnoseEnd.trim() || undefined,
+      })
+      if (res.success) setDirectReport(res as DiagnosisReport)
+      else setDirectReport({ ok: false, cell_name: cell, narrative: { conclusion: res.detail || res.error || t('assistant.unknownError') } })
+    } catch (e: any) {
+      setDirectReport({ ok: false, cell_name: cell,
+        narrative: { conclusion: e?.response?.data?.detail || e.message || t('assistant.unknownError') } })
+    } finally {
+      setDiagnosing(false)
+    }
+  }
+
   return (
     <div className="flex flex-col h-full p-4 gap-3">
       {configured === false && (
@@ -78,19 +130,80 @@ export function AssistantPage() {
         <ArrowRight size={16} />
       </button>
 
+      {/* 诊断报告直连入口：无需先让模型路由，按组隔离由后端保证 */}
+      <div className="rounded-lg border border-border bg-card px-3 py-2.5 space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-sm font-medium text-foreground">{t('assistant.diagnoseTitle')}</span>
+          <div className="flex items-center gap-2">
+            <button onClick={() => setShowRuleManager(true)}
+              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary">
+              <SlidersHorizontal size={12} /> {t('assistant.ruleManagerEntry')}
+            </button>
+            <button onClick={() => setShowHistory(v => !v)}
+              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary">
+              <History size={12} /> {t('assistant.reportHistory')}
+            </button>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <div className="relative flex-1 min-w-[180px]">
+            <input value={diagnoseCell} onChange={(e) => setDiagnoseCell(e.target.value)}
+              onFocus={() => cellOptions.length > 0 && setCellDropOpen(true)}
+              onBlur={() => setTimeout(() => setCellDropOpen(false), 150)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setCellDropOpen(false)
+              }}
+              placeholder={t('assistant.diagnoseCellPlaceholder')}
+              className="w-full rounded border border-border bg-background text-foreground px-2.5 py-1.5 text-xs focus:outline-none focus:border-primary" />
+            {cellDropOpen && (
+              <div className="absolute z-20 left-0 right-0 top-full mt-1 max-h-56 overflow-y-auto rounded border border-border bg-card shadow-lg">
+                {cellSearching && <div className="px-2.5 py-1.5 text-xs text-muted-foreground">{t('assistant.searching')}</div>}
+                {!cellSearching && cellOptions.length === 0 && (
+                  <div className="px-2.5 py-1.5 text-xs text-muted-foreground">{t('assistant.noCellMatch')}</div>
+                )}
+                {cellOptions.map((c) => (
+                  <button key={`${c.networkType}-${c.cellName}`}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      skipSearchRef.current = true
+                      setDiagnoseCell(c.cellName)
+                      setCellDropOpen(false)
+                    }}
+                    className="block w-full text-left px-2.5 py-1.5 text-xs text-foreground hover:bg-muted">
+                    <span className="font-medium">{c.cellName}</span>
+                    <span className="ml-2 opacity-60">{c.networkType} · {c.siteName || '—'}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <input type="date" value={diagnoseStart} onChange={(e) => setDiagnoseStart(e.target.value)}
+            className="rounded border border-border bg-background text-foreground px-2 py-1.5 text-xs" />
+          <input type="date" value={diagnoseEnd} onChange={(e) => setDiagnoseEnd(e.target.value)}
+            className="rounded border border-border bg-background text-foreground px-2 py-1.5 text-xs" />
+          <button onClick={runDiagnose} disabled={!diagnoseCell.trim() || diagnosing}
+            className="rounded bg-primary text-primary-foreground px-3 py-1.5 text-xs hover:opacity-90 disabled:opacity-50">
+            {diagnosing ? t('assistant.loading') : t('assistant.diagnoseButton')}
+          </button>
+        </div>
+        {showHistory && <ReportsHistory onSelect={(r) => setDirectReport(r)} />}
+      </div>
+
       <div ref={scrollRef} className="flex-1 overflow-y-auto rounded-lg border border-border bg-card p-4 space-y-4">
+        {directReport && (
+          <div className="relative">
+            <button onClick={() => setDirectReport(null)} title={t('assistant.closeReport')}
+              className="absolute right-2 top-2 z-10 rounded p-1 text-muted-foreground hover:text-foreground">
+              <X size={14} />
+            </button>
+            <ReportCard report={directReport} />
+          </div>
+        )}
         {messages.length === 0 && (
           <div className="h-full flex flex-col items-center justify-center text-center gap-4 text-muted-foreground">
             <Bot size={40} />
             <div className="text-sm max-w-2xl">{t('assistant.emptyHint')}</div>
-            <div className="flex flex-wrap gap-2 justify-center max-w-2xl">
-              {(Array.isArray(suggestions) ? suggestions : []).map((s) => (
-                <button key={s} onClick={() => send(s)}
-                  className="text-xs text-left px-3 py-2 rounded-full border border-border hover:border-primary hover:text-primary">
-                  {s}
-                </button>
-              ))}
-            </div>
           </div>
         )}
         {messages.map((m, i) => (
@@ -117,22 +230,23 @@ export function AssistantPage() {
         )}
       </div>
 
-      <div className="flex gap-2">
+      <div className="flex gap-2 rounded-lg border border-border bg-card px-3 py-2.5">
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && send(input)}
-          placeholder={t('assistant.placeholder')}
-          className="flex-1 rounded-lg border border-border bg-background text-foreground px-4 py-2.5 text-sm focus:outline-none focus:border-primary placeholder:text-muted-foreground"
+          className="flex-1 rounded border border-border bg-background text-foreground px-2.5 py-1.5 text-xs focus:outline-none focus:border-primary placeholder:text-muted-foreground"
         />
         <button
           onClick={() => send(input)}
           disabled={loading || !input.trim()}
-          className="flex items-center gap-1.5 rounded-lg bg-primary text-primary-foreground px-5 py-2.5 text-sm hover:opacity-90 disabled:opacity-50"
+          className="flex items-center gap-1.5 rounded bg-primary text-primary-foreground px-3 py-1.5 text-xs hover:opacity-90 disabled:opacity-50"
         >
           <Send size={15} /> {t('assistant.send')}
         </button>
       </div>
+
+      {showRuleManager && <RuleManager onClose={() => setShowRuleManager(false)} />}
     </div>
   )
 }
@@ -148,6 +262,7 @@ function ArtifactView({ artifact }: { artifact: AssistantArtifact }) {
 
   return (
     <div className="mt-2 space-y-2">
+      {artifact.report && <ReportCard report={artifact.report} />}
       {charts.map((c, i) => <ChartRenderer key={i} chart={c} />)}
 
       {hasPanel && (

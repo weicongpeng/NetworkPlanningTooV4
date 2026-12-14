@@ -358,3 +358,129 @@ def test_save_resolves_foreign_source_path(temp_data_dir):
     # 下载打包同样不受影响
     data, _ = build_layer_zip(did, lid)
     assert data
+
+
+def _line(lng, lat, name=None):
+    props = {"name": name} if name is not None else {}
+    return {"type": "Feature", "properties": props,
+            "geometry": {"type": "LineString", "coordinates": [[lng, lat], [lng + 0.01, lat + 0.01]]}}
+
+
+def test_cache_not_poisoned_when_source_rewritten_during_parse(temp_data_dir, monkeypatch):
+    """解析期间源文件被保存改写（删除要素后 Ctrl+S 与预解析并发）：
+
+    解析出的旧内容不得冒用新 mtime 写入缓存，否则删掉的要素随缓存"复活"且 mtime
+    校验永远通过（用户报告：删完保存后刷新，要素又回来了）。
+    """
+    from app.services import mapinfo_service as ms
+    from app.services.layer_edit_service import save_layer_geojson
+
+    r = layer_edit_service.create_empty_tab_layer("并发保存", "line", user_id=1)
+    did, lid = r["data_id"], r["layer_id"]
+    data_dir = temp_data_dir / did
+    save_layer_geojson(did, lid, _fc([_line(116.4, 39.9, "a"), _line(116.5, 39.9, "b")]), user_id=1)
+
+    real_parse = ms.MapInfoParser.parse_file
+    calls = {"n": 0}
+
+    def parse_then_concurrent_save(path):
+        layer = real_parse(path)  # 读的是旧内容
+        if calls["n"] == 0:
+            calls["n"] += 1
+            # 模拟并发保存：删掉一条并写盘（mtime 变化）
+            save_layer_geojson(did, lid, _fc([_line(116.4, 39.9, "a")]), user_id=1)
+        return layer
+
+    monkeypatch.setattr(ms.MapInfoParser, "parse_file", staticmethod(parse_then_concurrent_save))
+    ms.clear_layer_cache(did)
+
+    gj = ms.get_layer_data(did, lid, data_dir)
+    names = [f["properties"]["name"] for f in gj["features"]]
+    assert names == ["a"], "解析期间被改写后应丢弃旧结果重新解析"
+    assert calls["n"] == 1, "只应重试一次"
+
+    # 缓存时间戳 = 解析前采样且仍等于源文件 mtime；内存缓存内容与源文件一致
+    marker = (ms.layer_cache_dir(data_dir) / f"{lid}.mtime").read_text().strip()
+    assert marker == str((data_dir / f"{r['name']}.tab").stat().st_mtime)
+    assert [f["properties"]["name"] for f in ms._layer_cache[f"{did}:{lid}"]["features"]] == ["a"]
+
+    # 第二次请求命中缓存，仍是新内容
+    monkeypatch.setattr(ms.MapInfoParser, "parse_file", staticmethod(real_parse))
+    gj2 = ms.get_layer_data(did, lid, data_dir)
+    assert [f["properties"]["name"] for f in gj2["features"]] == ["a"]
+
+
+def test_cache_retries_exhausted_leaves_stale_marker_for_next_reparse(temp_data_dir, monkeypatch):
+    """两次解析期间源文件都变化：结果按第二次解析前采样的 mtime 入缓存，
+    该 mtime 与最终源文件不等 → 下次请求自动重解析，不会把过期内容固化。"""
+    from app.services import mapinfo_service as ms
+    from app.services.layer_edit_service import save_layer_geojson
+
+    r = layer_edit_service.create_empty_tab_layer("连续改写", "line", user_id=1)
+    did, lid = r["data_id"], r["layer_id"]
+    data_dir = temp_data_dir / did
+    save_layer_geojson(did, lid, _fc([_line(116.4, 39.9, "a")]), user_id=1)
+
+    real_parse = ms.MapInfoParser.parse_file
+    counter = {"n": 0}
+
+    def parse_then_save(path):
+        layer = real_parse(path)
+        counter["n"] += 1
+        save_layer_geojson(did, lid, _fc([_line(116.4, 39.9, f"v{counter['n']}")]), user_id=1)
+        return layer
+
+    monkeypatch.setattr(ms.MapInfoParser, "parse_file", staticmethod(parse_then_save))
+    ms.clear_layer_cache(did)
+    ms.get_layer_data(did, lid, data_dir)
+    assert counter["n"] == 2
+
+    marker = (ms.layer_cache_dir(data_dir) / f"{lid}.mtime").read_text().strip()
+    assert marker != str((data_dir / f"{r['name']}.tab").stat().st_mtime)
+
+    monkeypatch.setattr(ms.MapInfoParser, "parse_file", staticmethod(real_parse))
+    gj = ms.get_layer_data(did, lid, data_dir)
+    assert [f["properties"]["name"] for f in gj["features"]] == ["v2"]
+
+
+def test_etag_follows_source_mtime_even_if_marker_unlink_fails(temp_data_dir, monkeypatch):
+    """保存时 .mtime 标记因文件占用删不掉（Windows 并发读句柄）：
+
+    ETag 必须跟源文件 mtime 走，否则浏览器带旧 ETag 请求被判 304，一直复用删改前的内容。
+    """
+    from app.services import mapinfo_service as ms
+    from app.services.layer_edit_service import save_layer_geojson
+
+    r = layer_edit_service.create_empty_tab_layer("标记残留", "line", user_id=1)
+    did, lid = r["data_id"], r["layer_id"]
+    data_dir = temp_data_dir / did
+    save_layer_geojson(did, lid, _fc([_line(116.4, 39.9, "a"), _line(116.5, 39.9, "b")]), user_id=1)
+    ms.get_layer_data(did, lid, data_dir)
+    old_etag = ms.layer_version_etag(data_dir, lid)
+    assert old_etag is not None
+
+    real_unlink = Path.unlink
+
+    def unlink_but_keep_marker(self, *args, **kwargs):
+        if self.name.endswith(".mtime"):
+            raise PermissionError(13, "simulated: file in use")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink_but_keep_marker)
+    save_layer_geojson(did, lid, _fc([_line(116.4, 39.9, "a")]), user_id=1)
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    # 标记残留且仍是旧值；源文件已是新 mtime
+    marker_file = ms.layer_cache_dir(data_dir) / f"{lid}.mtime"
+    old_mtime = old_etag.strip('"').split("-")[-1]
+    assert marker_file.exists() and marker_file.read_text().strip() == old_mtime
+    assert str((data_dir / f"{r['name']}.tab").stat().st_mtime) != old_mtime
+
+    new_etag = ms.layer_version_etag(data_dir, lid)
+    assert new_etag != old_etag
+    assert new_etag == f'"{lid}-{(data_dir / f"{r["name"]}.tab").stat().st_mtime}"'
+    # 读取链路同样不认残留标记：按源文件重建，返回删减后的内容
+    ms.clear_layer_cache(did)
+    gz = ms.get_layer_data_gz_bytes(did, lid, data_dir)
+    assert gz is not None
+    gj = ms.get_layer_data(did, lid, data_dir)
+    assert [f["properties"]["name"] for f in gj["features"]] == ["a"]

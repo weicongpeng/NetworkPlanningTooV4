@@ -18,6 +18,7 @@ import {
 
 import { imApi } from '../../services/api'
 import { useAuthStore } from '../../store/authStore'
+import { cacheAttachmentOnOpen } from './attachmentKinds'
 import { useImStore } from '../../store/imStore'
 import { ImScreenshotDialog } from './ImScreenshotDialog'
 import { formatBytes } from './types'
@@ -98,6 +99,7 @@ export function ImImageLightbox({ source, onClose }: Props) {
         if (current.file) {
           loadedBlob = current.file
         } else if (current.attachmentId != null) {
+          cacheAttachmentOnOpen(current.attachmentId, current.name, desktopMode)
           loadedBlob = await imApi.attachmentBlob(current.attachmentId, false)
         } else {
           throw new Error('missing source')
@@ -116,7 +118,7 @@ export function ImImageLightbox({ source, onClose }: Props) {
       cancelled = true
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [current, retryCount])
+  }, [current, retryCount, desktopMode])
 
   // 换一张图复位视图（含旋转），避免上一张的角度带到下一张
   useEffect(() => {

@@ -22,12 +22,15 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models.database import (
     ImAttachment, ImConversation, ImConversationMember, ImGroupMeta, ImMessage,
-    ImMessageHidden, ImMessageMention, User, UserSession,
+    ImMessageHidden, ImMessageMention, ImUserRemark, User, UserSession,
 )
 
 KINDS = ("direct", "auto_group", "custom_group")
-MESSAGE_KINDS = ("text", "image", "file")
+DIAGNOSIS_REPORT_KIND = "diagnosis_report"
+MESSAGE_KINDS = ("text", "image", "file", DIAGNOSIS_REPORT_KIND)
 MAX_TEXT_LENGTH = 8000
+# 发出 5 分钟内可撤回；前端菜单按同一时限置灰，服务端再做权威校验
+RECALL_WINDOW_SECONDS = 300
 # 头像一律是前端裁剪到 128×128 后的 base64 data URL，限制体积避免把 data.db 撑爆
 MAX_AVATAR_BYTES = 256 * 1024
 _AVATAR_RE = re.compile(r"^data:image/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=]+)$")
@@ -271,14 +274,37 @@ def get_conversation(db: Session, conversation_id: int, user_id: int) -> ImConve
     return conv
 
 
+def _report_payload(content_text: Optional[str]) -> Optional[Dict[str, Any]]:
+    """报告卡片正文只带 report_id 与展示用小区名，详情由 /assistant/reports 做数据组鉴权。"""
+    if not content_text:
+        return None
+    try:
+        data = json.loads(content_text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    report_id = data.get("report_id")
+    if isinstance(report_id, bool) or not isinstance(report_id, int) or report_id <= 0:
+        return None
+    return data
+
+
 def _message_brief(message: Optional[ImMessage], sender_names: Dict[int, str],
                    attachments: Dict[int, ImAttachment]) -> Optional[Dict[str, Any]]:
     if message is None:
         return None
-    preview = message.content_text or ""
-    if message.kind not in ("text", "system"):
-        att = attachments.get(message.attachment_id) if message.attachment_id else None
-        preview = f"[{message.kind}] {att.original_name if att else '附件'}"
+    if getattr(message, "recalled_at", None):
+        preview = "[消息已撤回]"
+    elif message.kind == DIAGNOSIS_REPORT_KIND:
+        payload = _report_payload(message.content_text) or {}
+        cell_name = str(payload.get("cell_name") or "").strip()
+        preview = f"[诊断报告] {cell_name}" if cell_name else "[诊断报告]"
+    else:
+        preview = message.content_text or ""
+        if message.kind not in ("text", "system"):
+            att = attachments.get(message.attachment_id) if message.attachment_id else None
+            preview = f"[{message.kind}] {att.original_name if att else '附件'}"
     return {
         "id": message.id,
         "kind": message.kind,
@@ -290,18 +316,22 @@ def _message_brief(message: Optional[ImMessage], sender_names: Dict[int, str],
     }
 
 
-def _load_sender_names(db: Session, user_ids: set) -> Dict[int, str]:
-    """消息展示名：优先协作沟通昵称，未设置则回落登录账号 username。
+def _load_sender_names(db: Session, user_ids: set,
+                       viewer_id: Optional[int] = None) -> Dict[int, str]:
+    """消息展示名：我的备注 > 协作沟通昵称 > 登录账号 username。
 
-    sender_name 只用于 IM 展示，不影响 @ 名单、登录与权限判定，所以直接在这里
-    完成「昵称优先」的解析，避免给每条消息 / 每个序列化点再透传一份昵称字典。
+    viewer_id 缺省（系统消息正文）时按「昵称 > username」固化，避免把某个操作者
+    的私人备注写进群内所有人可见的系统提示。
     """
     if not user_ids:
         return {}
+    rows = (db.query(User.id, User.username, User.nickname)
+            .filter(User.id.in_(user_ids)).all())
+    remarks = _load_remarks(db, viewer_id, user_ids) if viewer_id is not None else {}
     return {
-        row.id: (row.nickname or "").strip() or row.username
-        for row in db.query(User.id, User.username, User.nickname)
-        .filter(User.id.in_(user_ids)).all()
+        row.id: (remarks.get(row.id) or "").strip()
+        or (row.nickname or "").strip() or row.username
+        for row in rows
     }
 
 
@@ -359,7 +389,7 @@ def list_conversations(db: Session, user_id: int,
                 last_messages[msg.id] = msg
         preview_by_conv[conv.id] = msg
     sender_ids = {m.sender_id for m in last_messages.values()}
-    sender_names = _load_sender_names(db, sender_ids)
+    sender_names = _load_sender_names(db, sender_ids, viewer_id=user_id)
 
     # 批量预取附件摘要与群成员数，避免列表逐行 N+1
     attachment_ids = {m.attachment_id for m in last_messages.values() if m.attachment_id}
@@ -392,9 +422,10 @@ def list_conversations(db: Session, user_id: int,
             )
             .all()
         )
+        remarks = _load_remarks(db, user_id, {int(row[1]) for row in rows})
         other_users = {
             int(cid): {"id": int(uid), "username": uname,
-                       "nickname": nick,
+                       "nickname": nick, "remark": remarks.get(int(uid)),
                        "avatar": avatar if include_avatars else None}
             for cid, uid, uname, nick, avatar in rows
         }
@@ -518,8 +549,10 @@ def list_members(db: Session, conversation_id: int, user_id: int) -> List[Dict[s
         .all()
     )
     online = _online_user_ids(db)
+    remarks = _load_remarks(db, user_id, {int(row[0].user_id) for row in rows})
     return [{
         "id": m.user_id, "username": uname, "nickname": nick,
+        "remark": remarks.get(int(m.user_id)),
         "role": m.role, "avatar": avatar,
         "is_online": m.user_id in online, "joined_at": m.joined_at,
     } for m, uname, nick, avatar in rows]
@@ -613,6 +646,62 @@ def update_nickname(db: Session, user_id: int,
     return {"nickname": user.nickname}
 
 
+def normalize_remark(value: Optional[str]) -> Optional[str]:
+    """备注复用昵称的长度/字符约束，错误码独立便于前端区分。"""
+    try:
+        return normalize_nickname(value)
+    except HTTPException:
+        raise _err(400, "IM_INVALID_REMARK") from None
+
+
+def set_user_remark(db: Session, user_id: int, target_user_id: int,
+                    remark: Optional[str]) -> Dict[str, Any]:
+    """设置 / 删除我对某人的私人备注；空值删行，展示回落到昵称或 username。"""
+    try:
+        target_id = int(target_user_id)
+    except (TypeError, ValueError):
+        raise _err(400, "IM_INVALID_REMARK_TARGET") from None
+    if target_id == user_id:
+        raise _err(400, "IM_INVALID_REMARK_TARGET")
+    target = db.query(User.id).filter(
+        User.id == target_id,
+        User.is_active == True,  # noqa: E712
+        User.is_desktop_shadow == False,  # noqa: E712
+    ).first()
+    if target is None:
+        raise _err(404, "IM_INVALID_REMARK_TARGET")
+    clean = normalize_remark(remark)
+    row = db.query(ImUserRemark).filter(
+        ImUserRemark.owner_id == user_id,
+        ImUserRemark.target_user_id == target_id,
+    ).first()
+    if clean is None:
+        if row is not None:
+            db.delete(row)
+            db.commit()
+        return {"target_user_id": target_id, "remark": None}
+    if row is None:
+        db.add(ImUserRemark(owner_id=user_id, target_user_id=target_id, remark=clean))
+    else:
+        row.remark = clean
+        row.updated_at = _now()
+    db.commit()
+    return {"target_user_id": target_id, "remark": clean}
+
+
+def _load_remarks(db: Session, owner_id: int, target_ids: set) -> Dict[int, str]:
+    """批量取当前查看者的备注，供通讯录 / 群成员 / 会话列表共用（零 N+1）。"""
+    if not target_ids:
+        return {}
+    return {
+        int(row.target_user_id): row.remark
+        for row in db.query(ImUserRemark).filter(
+            ImUserRemark.owner_id == owner_id,
+            ImUserRemark.target_user_id.in_(list(target_ids)),
+        ).all()
+    }
+
+
 def update_group_avatar(db: Session, conversation_id: int, user_id: int,
                         avatar: Optional[str]) -> Dict[str, Any]:
     """群主 / 管理员修改自建群头像；自动群与单聊不可改。"""
@@ -704,6 +793,15 @@ def _reply_preview(message: Optional[ImMessage],
     """
     if message is None:
         return None
+    if getattr(message, "recalled_at", None):
+        return {
+            "id": message.id,
+            "sender_id": message.sender_id,
+            "sender_name": sender_names.get(message.sender_id, ""),
+            "kind": message.kind,
+            "preview": "[消息已撤回]",
+            "attachment": None,
+        }
     text = (message.content_text or "").strip()
     att = None
     if message.attachment_id:
@@ -740,8 +838,12 @@ def _serialize_message(db: Session, message: ImMessage,
                        viewer_id: Optional[int] = None,
                        sender_avatars: Optional[Dict[int, Optional[str]]] = None,
                        reply_map: Optional[Dict[int, ImMessage]] = None) -> Dict[str, Any]:
+    recalled = bool(getattr(message, "recalled_at", None))
+    # 撤回后原正文/附件只在发送者自己的响应里保留，供「点击回填输入框重新编辑」；
+    # 其他成员拿到 null，即使绕过前端也看不到已撤回内容。
+    sender_view = recalled and viewer_id is not None and viewer_id == message.sender_id
     attachment = None
-    if message.attachment_id:
+    if message.attachment_id and (not recalled or sender_view):
         att = (attachments.get(message.attachment_id) if attachments is not None
                else db.query(ImAttachment).filter(ImAttachment.id == message.attachment_id).first())
         if att:
@@ -757,9 +859,11 @@ def _serialize_message(db: Session, message: ImMessage,
         "sender_id": message.sender_id,
         "sender_name": sender_names.get(message.sender_id, ""),
         "sender_avatar": (sender_avatars or {}).get(message.sender_id),
-        "kind": message.kind, "content_text": message.content_text,
+        "kind": message.kind,
+        "content_text": message.content_text if (not recalled or sender_view) else None,
         "attachment": attachment, "client_msg_id": message.client_msg_id,
         "created_at": message.created_at,
+        "recalled": recalled, "recalled_at": getattr(message, "recalled_at", None),
         # mention_all 是消息属性（气泡显示 @所有人）；mentioned_me 按发送时刻固化的
         # mention 行判定，不受后来加入/退出的成员影响，也不把发送者自己算进去。
         "mention_all": bool(message.mention_all),
@@ -794,7 +898,8 @@ def _visible_messages_query(db: Session, user_id: int):
 
 def list_messages(db: Session, conversation_id: int, user_id: int,
                   after_id: Optional[int] = None, before_id: Optional[int] = None,
-                  limit: Optional[int] = None) -> Dict[str, Any]:
+                  limit: Optional[int] = None,
+                  ids: Optional[List[int]] = None) -> Dict[str, Any]:
     _require_member(db, conversation_id, user_id)
     size = limit or int(settings.NPT_IM_MESSAGE_PAGE_SIZE)
     size = max(1, min(int(size), 100))
@@ -803,7 +908,15 @@ def list_messages(db: Session, conversation_id: int, user_id: int,
     query = _visible_messages_query(db, user_id).filter(
         ImMessage.conversation_id == conversation_id)
     has_more = False
-    if after_id is not None:
+    next_cursor = None
+    prev_cursor = None
+    if ids:
+        # 按 id 定向对账：撤回通知漏达时，接收端用本地已加载的 id 重新取一遍真实状态。
+        # 不推进游标，也不影响分页语义。
+        wanted = list(dict.fromkeys(int(value) for value in ids))[:100]
+        rows = query.filter(ImMessage.id.in_(wanted)).order_by(ImMessage.id.asc()).all()
+        items = rows
+    elif after_id is not None:
         rows = query.filter(ImMessage.id > int(after_id)).order_by(ImMessage.id.asc()).limit(size + 1).all()
         has_more = len(rows) > size
         rows = rows[:size]
@@ -822,7 +935,7 @@ def list_messages(db: Session, conversation_id: int, user_id: int,
         prev_cursor = items[0].id if has_more and items else None
 
     sender_ids = {m.sender_id for m in items}
-    sender_names = _load_sender_names(db, sender_ids)
+    sender_names = _load_sender_names(db, sender_ids, viewer_id=user_id)
     sender_avatars = _load_user_avatars(db, sender_ids)
     attachment_ids = {m.attachment_id for m in items if m.attachment_id}
     attachments = (
@@ -902,7 +1015,7 @@ def send_message(db: Session, conversation_id: int, user_id: int, kind: str,
     reply_map: Dict[int, ImMessage] = {}
 
     def _serialize(m: ImMessage) -> Dict[str, Any]:
-        names = _load_sender_names(db, {m.sender_id})
+        names = _load_sender_names(db, {m.sender_id}, viewer_id=user_id)
         if m.reply_to_id and m.reply_to_id not in reply_map:
             replied = _visible_messages_query(db, user_id).filter(
                 ImMessage.id == m.reply_to_id).first()
@@ -933,6 +1046,15 @@ def send_message(db: Session, conversation_id: int, user_id: int, kind: str,
     if kind == "text":
         if not text_value or len(text_value) > MAX_TEXT_LENGTH:
             raise _err(400, "IM_INVALID_MESSAGE")
+        attachment_id = None
+    elif kind == DIAGNOSIS_REPORT_KIND:
+        payload = _report_payload(text_value)
+        if payload is None or len(text_value) > MAX_TEXT_LENGTH:
+            raise _err(400, "IM_INVALID_MESSAGE")
+        text_value = json.dumps({
+            "report_id": payload["report_id"],
+            "cell_name": str(payload.get("cell_name") or "").strip()[:120],
+        }, ensure_ascii=False)
         attachment_id = None
     else:
         if not attachment_id:
@@ -977,7 +1099,7 @@ def send_message(db: Session, conversation_id: int, user_id: int, kind: str,
                 .first()
             )
             if existing:
-                names = _load_sender_names(db, {existing.sender_id})
+                names = _load_sender_names(db, {existing.sender_id}, viewer_id=user_id)
                 return {"message": _serialize_message(db, existing, names, viewer_id=user_id), "created": False}
         raise
 
@@ -1013,6 +1135,40 @@ def delete_message(db: Session, conversation_id: int, message_id: int,
     return {"deleted": int(message_id)}
 
 
+def recall_message(db: Session, conversation_id: int, message_id: int,
+                   user_id: int) -> Dict[str, Any]:
+    """撤回自己 5 分钟内发出的消息：消息行与原文保留，但仅发送者还能看到原文。
+
+    对方看到的是「消息已撤回」占位，会话预览 / 引用预览 / 转发也同步脱敏。
+    服务端做权威时限校验，前端菜单置灰只是交互提示。
+    """
+    _require_member(db, conversation_id, user_id)
+    message = db.query(ImMessage).filter(
+        ImMessage.id == int(message_id),
+        ImMessage.conversation_id == conversation_id).first()
+    if message is None:
+        raise _err(404, "IM_CONVERSATION_NOT_FOUND")
+    if message.sender_id != user_id:
+        raise _err(403, "IM_NO_PERMISSION")
+    if not getattr(message, "recalled_at", None):
+        try:
+            created = datetime.fromisoformat(str(message.created_at).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            raise _err(400, "IM_INVALID_MESSAGE") from None
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        age = (datetime.now(timezone.utc) - created).total_seconds()
+        if age > RECALL_WINDOW_SECONDS:
+            raise _err(403, "IM_RECALL_EXPIRED")
+        message.recalled_at = _now()
+        db.commit()
+    names = _load_sender_names(db, {message.sender_id}, viewer_id=user_id)
+    return {
+        "message": _serialize_message(db, message, names, viewer_id=user_id),
+        "recalled": True,
+    }
+
+
 def forward_messages(db: Session, user_id: int, message_ids: List[int],
                      conversation_ids: List[int]) -> Dict[str, Any]:
     """把历史消息复制到多个目标会话（个人 / 群）；图片/视频复用同一份磁盘文件。"""
@@ -1026,6 +1182,9 @@ def forward_messages(db: Session, user_id: int, message_ids: List[int],
                .order_by(ImMessage.id.asc()).all())
     if len(sources) != len(set(ids)):
         raise _err(404, "IM_CONVERSATION_NOT_FOUND")
+    # 已撤回的消息即使对发送者保留原文，也不能再转发到别的会话扩散
+    if any(getattr(m, "recalled_at", None) for m in sources):
+        raise _err(400, "IM_INVALID_MESSAGE")
     for cid in {m.conversation_id for m in sources}:
         _require_member(db, cid, user_id)
     for cid in targets:
@@ -1055,7 +1214,8 @@ def forward_messages(db: Session, user_id: int, message_ids: List[int],
                 attachment_id = clone.id
             message = ImMessage(
                 conversation_id=target, sender_id=user_id, kind=source.kind,
-                content_text=source.content_text if source.kind == "text" else None,
+                content_text=(source.content_text
+                              if source.kind in ("text", DIAGNOSIS_REPORT_KIND) else None),
                 attachment_id=attachment_id, client_msg_id=None, mention_all=False,
                 created_at=_now(),
             )
@@ -1117,11 +1277,14 @@ def list_contacts(db: Session, user_id: int, limit: Optional[int] = None,
     users_query = users_query.order_by(User.username.asc())
     if limit is not None:
         users_query = users_query.limit(max(1, min(int(limit), 500)))
+    found_users = users_query.all()
+    remarks = _load_remarks(db, user_id, {int(u.id) for u in found_users})
     users = [
         {"id": u.id, "username": u.username, "nickname": u.nickname,
+         "remark": remarks.get(int(u.id)),
          "is_online": u.id in online,
          "city": u.city or "", "operator": u.operator or "", "avatar": u.avatar}
-        for u in users_query.all()
+        for u in found_users
     ]
     joined = {
         int(row[0]) for row in db.query(ImConversationMember.conversation_id)

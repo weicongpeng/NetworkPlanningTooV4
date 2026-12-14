@@ -10,6 +10,8 @@ import shutil
 import glob
 import re
 import math
+import time
+import threading
 from datetime import datetime
 from typing import List, Optional, Dict, Any, Set, Tuple
 from pathlib import Path
@@ -19,10 +21,13 @@ import openpyxl
 
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.models.database import Workbook, Site, Sector, GeoFile, Layer, StationParamRow, StationMetricRow
+from app.models.database import Workbook, Site, Sector, GeoFile, Layer, StationParamRow, StationMetricRow, StationAlarmRow, StationNeighborRow, StationExternalRow
 from app.models.schemas import DataItem, DataType, DataStatus, SiteData
 from app.utils.excel_columns import dedupe_column_names
 from app.utils.file_integrity import save_workbook_atomic
+
+# 后台删除清理全局串行：SQLite 是单写库，并发清理只会互相抢写锁把连接池拖满
+_ROW_DELETE_LOCK = threading.Lock()
 
 # 设置stdout编码为utf-8，避免Windows下GBK编码问题
 if sys.platform == "win32":
@@ -199,6 +204,193 @@ def geo_file_metadata(gf: GeoFile) -> Dict[str, Any]:
     return metadata
 
 
+# === 全量工参 4G 号段合规性核查 ===
+# 全量工参可选 sheet「4G号段使用范围」按「地市 + 运营商」给出 eNBId / cellId 的十进制起止范围；
+# LTE 工参行的「城市」「运营商」列分别映射到该 sheet 的「地市」「运营商」列。
+# 号段表无对应组合时不核查；核查为非致命提醒，不阻断导入。
+_ID_RANGE_SHEET = "4G号段使用范围"
+_ID_RANGE_HEADERS = {
+    "city": ("地市", "城市"),
+    "operator": ("运营商",),
+    "enb_start": ("eNBId十进制起始值", "eNodeBId十进制起始值", "eNB ID十进制起始值"),
+    "enb_end": ("eNBId十进制结束值", "eNodeBId十进制结束值", "eNB ID十进制结束值"),
+    "cell_start": ("cellId十进制起始值",),
+    "cell_end": ("cellId十进制结束值",),
+}
+_LTE_RANGE_HEADERS = {
+    "city": ("城市", "地市"),
+    "operator": ("运营商",),
+    "enb": ("eNodeB标识", "eNBId", "eNodeBId", "eNodeB ID", "基站标识"),
+    "cell": ("小区标识", "cellLocalId", "cellId", "Cell ID"),
+}
+
+
+def _norm_excel_header(value: Any) -> str:
+    """表头归一化：去空白/换行并转小写，兼容多行中文表头与大小写写法。"""
+    if value is None:
+        return ""
+    try:
+        if pd.isna(value):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    return re.sub(r"\s+", "", str(value)).casefold()
+
+
+def _header_variants(value: Any) -> Set[str]:
+    """多行表头按行拆分后归一化，兼容「城市\\nCity\\nString[...]」写法。"""
+    if value is None:
+        return set()
+    try:
+        if pd.isna(value):
+            return set()
+    except (TypeError, ValueError):
+        pass
+    return {
+        normalized
+        for normalized in (_norm_excel_header(line) for line in str(value).split("\n"))
+        if normalized
+    }
+
+
+def _range_key_part(value: Any) -> str:
+    """号段匹配键（地市/运营商）归一化：去首尾空白，避免 1 与 1.0 分裂。"""
+    if value is None:
+        return ""
+    try:
+        if pd.isna(value):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def _parse_decimal_id(value: Any) -> Optional[int]:
+    """把 Excel 中的十进制 ID/号段端点转成整数；空值或非整数返回 None。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if isinstance(value, (int, float)):
+        number = float(value)
+    else:
+        text = str(value).strip().replace(",", "")
+        if not text:
+            return None
+        try:
+            number = float(text)
+        except ValueError:
+            return None
+    if not math.isfinite(number) or not number.is_integer():
+        return None
+    return int(number)
+
+
+def _excel_header_rows(xls, sheet_name: str):
+    """读取工参表头（最多 3 行），并据此判断数据起始行。"""
+    header_rows = pd.read_excel(xls, sheet_name=sheet_name, header=None, nrows=3)
+    complex_header = any(
+        "\n" in str(v) for v in header_rows.iloc[0] if pd.notna(v)
+    ) if len(header_rows) else False
+    return header_rows, (3 if complex_header else 1)
+
+
+def _find_header_column(header_rows, aliases) -> Optional[int]:
+    """在前几行表头里按别名定位列序号（0 基）。"""
+    targets = {_norm_excel_header(name) for name in aliases}
+    for r in range(len(header_rows)):
+        for c in range(header_rows.shape[1]):
+            if _header_variants(header_rows.iat[r, c]) & targets:
+                return c
+    return None
+
+
+def _load_city_id_ranges(
+    xls, sheet_name: str
+) -> Dict[Tuple[str, str], List[Tuple[int, int, int, int]]]:
+    """读取「4G号段使用范围」，返回 {(地市, 运营商): [(eNBId起, eNBId止, cellId起, cellId止)]}。
+
+    同一行的 eNBId 与 cellId 范围必须成对使用：基站标识落在某行 eNBId 范围内时，
+    小区标识只能与该行的 cellId 范围比对。缺少地市/运营商或四个端点不完整的行跳过。
+    """
+    raw = pd.read_excel(xls, sheet_name=sheet_name, header=None)
+    if raw.empty:
+        return {}
+    header_idx = None
+    alias_map: Dict[str, str] = {}
+    for field, names in _ID_RANGE_HEADERS.items():
+        for name in names:
+            alias_map[_norm_excel_header(name)] = field
+
+    def field_of(value: Any) -> Optional[str]:
+        return next(
+            (alias_map[v] for v in _header_variants(value) if v in alias_map), None
+        )
+
+    for r in range(min(5, len(raw))):
+        fields = {field_of(raw.iat[r, c]) for c in range(raw.shape[1])}
+        if "city" in fields and "operator" in fields and (
+            "enb_start" in fields or "cell_start" in fields
+        ):
+            header_idx = r
+            break
+    if header_idx is None:
+        return {}
+
+    # 同一字段可能出现多列（如十六进制与十进制两对 cellId 列）：全部记住，
+    # 逐行取第一个能解析成十进制整数的列，避免误用十六进制列导致整张表失效。
+    columns: Dict[str, List[int]] = {}
+    for c in range(raw.shape[1]):
+        field = field_of(raw.iat[header_idx, c])
+        if field:
+            columns.setdefault(field, []).append(c)
+
+    def text_value(row, field: str) -> str:
+        for c in columns.get(field, []):
+            text = _range_key_part(row.iloc[c])
+            if text:
+                return text
+        return ""
+
+    def decimal_value(row, field: str) -> Optional[int]:
+        # 右侧列通常是补齐后的十进制列（左侧可能是十六进制/旧列），优先取右侧
+        for c in reversed(columns.get(field, [])):
+            value = _parse_decimal_id(row.iloc[c])
+            if value is not None:
+                return value
+        return None
+
+    ranges: Dict[Tuple[str, str], List[Tuple[int, int, int, int]]] = {}
+    invalid_rows = 0
+    for _, row in raw.iloc[header_idx + 1:].iterrows():
+        city = text_value(row, "city")
+        operator = text_value(row, "operator")
+        if not city or not operator:
+            continue
+        endpoints = [
+            decimal_value(row, key)
+            for key in ("enb_start", "enb_end", "cell_start", "cell_end")
+        ]
+        if any(value is None for value in endpoints):
+            invalid_rows += 1
+            continue
+        enb_start, enb_end, cell_start, cell_end = endpoints
+        if enb_start > enb_end or cell_start > cell_end:
+            invalid_rows += 1
+            continue
+        ranges.setdefault((city, operator), []).append(
+            (enb_start, enb_end, cell_start, cell_end)
+        )
+    if invalid_rows:
+        safe_print(f"[DataService] 号段表跳过 {invalid_rows} 行起止值无效的记录")
+    return ranges
+
+
 class DataService:
     """数据管理服务类"""
 
@@ -223,9 +415,15 @@ class DataService:
         if not lazy_load:
             self._scan_uploads_directory()
         else:
-            # 异步扫描，不阻塞启动
+            # 异步扫描，不阻塞启动；扫描完接着续清理上次未清完的软删数据
             import threading
-            threading.Thread(target=self._scan_uploads_directory, daemon=True).start()
+
+            def _startup_scan() -> None:
+                self._mark_stale_processing()
+                self._scan_uploads_directory()
+                self._cleanup_soft_deleted()
+
+            threading.Thread(target=_startup_scan, daemon=True).start()
 
     def _add_import_warning(self, code: str, **fields: Any) -> None:
         """记录全量工参的非致命问题（重复列名、坐标缺失等），随 metadata 返回前端提示，不阻断导入"""
@@ -240,6 +438,102 @@ class DataService:
                 present=present[0],
                 missing="NR" if present[0] == "LTE" else "LTE",
             )
+
+    def _check_4g_id_ranges(self, xls, sheet_names) -> None:
+        """按可选 sheet「4G号段使用范围」核查 LTE 工参的 eNBId / cellId。
+
+        全量工参的「城市」「运营商」分别映射号段表的「地市」「运营商」，按
+        (地市, 运营商) 精确匹配；号段表没有该组合时跳过该行。同一行的 eNBId 与
+        cellId 范围成对匹配，不跨行混用；越界只写入 importWarnings，不阻断导入。
+        """
+        range_sheet = next(
+            (name for name in sheet_names if str(name).strip() == _ID_RANGE_SHEET), None
+        )
+        lte_sheet = next(
+            (name for name in sheet_names if str(name).strip() == "LTE Project Parameters"), None
+        )
+        if not range_sheet or not lte_sheet:
+            return
+
+        def cell_value(row, index: Optional[int]):
+            if index is None or index >= len(row):
+                return None
+            value = row.iloc[index]
+            return None if pd.isna(value) else value
+
+        try:
+            city_op_ranges = _load_city_id_ranges(xls, range_sheet)
+            if not city_op_ranges:
+                safe_print("[DataService] 4G号段核查：号段表无可用地市+运营商/起止值，跳过")
+                return
+            header_rows, skip_rows = _excel_header_rows(xls, lte_sheet)
+            columns = {
+                field: _find_header_column(header_rows, names)
+                for field, names in _LTE_RANGE_HEADERS.items()
+            }
+            if any(columns[f] is None for f in ("city", "operator", "enb", "cell")):
+                safe_print(
+                    "[DataService] 4G号段核查：LTE 工参缺少城市/运营商/eNodeB标识/小区标识列，跳过"
+                )
+                return
+
+            df = pd.read_excel(xls, sheet_name=lte_sheet, header=None, skiprows=skip_rows)
+            samples: List[Dict[str, Any]] = []
+            total = 0
+            unknown_group = 0
+            for _, row in df.iterrows():
+                city = _range_key_part(cell_value(row, columns["city"]))
+                operator = _range_key_part(cell_value(row, columns["operator"]))
+                if not city or not operator:
+                    continue
+                ranges = city_op_ranges.get((city, operator))
+                if not ranges:
+                    unknown_group += 1
+                    continue
+                enb_id = _parse_decimal_id(cell_value(row, columns["enb"]))
+                cell_id = _parse_decimal_id(cell_value(row, columns["cell"]))
+                if enb_id is None or cell_id is None:
+                    continue
+                # 严格按同一行的成对范围判断：eNBId 落在某行范围内时，cellId
+                # 必须同时落在该行的 cellId 范围内，不能跨行混用号段。
+                enb_hit = any(
+                    enb_start <= enb_id <= enb_end
+                    for enb_start, enb_end, _, _ in ranges
+                )
+                cell_hit = any(
+                    cell_start <= cell_id <= cell_end
+                    for _, _, cell_start, cell_end in ranges
+                )
+                paired_hit = any(
+                    enb_start <= enb_id <= enb_end and cell_start <= cell_id <= cell_end
+                    for enb_start, enb_end, cell_start, cell_end in ranges
+                )
+                if paired_hit:
+                    continue
+                if not enb_hit and not cell_hit:
+                    field = "both"
+                elif not enb_hit:
+                    field = "eNBId"
+                else:
+                    field = "cellId"
+                total += 1
+                # 一个小区只出一条：全部罗列，展开/收起交给前端控制
+                samples.append({
+                    "field": field,
+                    "siteId": enb_id,
+                    "cellId": cell_id,
+                })
+        except Exception as exc:  # 提醒型核查，任何解析异常都不影响导入主流程
+            safe_print(f"[DataService] 4G号段核查失败（非致命，跳过）: {exc}")
+            return
+
+        if total:
+            self._add_import_warning("id_range", count=total, samples=samples)
+        detail = f"，无号段地市+运营商 {unknown_group} 行" if unknown_group else ""
+        safe_print(
+            f"[DataService] 4G号段核查完成：地市+运营商组合 {len(city_op_ranges)} 个，"
+            f"越界 {total} 条{detail}"
+        )
 
     def start_capture_logs(self):
         """激活日志捕获，开始收集 safe_print 输出到缓冲区"""
@@ -317,7 +611,8 @@ class DataService:
         try:
             users = db.query(User).all()
             user_name_map = {u.id: u.username for u in users}
-            for wb in db.query(Workbook).order_by(Workbook.created_at.desc()).all():
+            for wb in db.query(Workbook).filter(
+                    Workbook.deleted_at.is_(None)).order_by(Workbook.created_at.desc()).all():
                 entries[wb.id] = {
                     "id": wb.id, "name": wb.name, "type": "excel",
                     "fileType": wb.file_type, "size": wb.size,
@@ -360,7 +655,8 @@ class DataService:
             user_name_map: Dict[int, str] = {u.id: u.username for u in users}
 
             # 1) Workbooks (Excel 工参)
-            for wb in db.query(Workbook).order_by(Workbook.created_at.desc()).all():
+            for wb in db.query(Workbook).filter(
+                    Workbook.deleted_at.is_(None)).order_by(Workbook.created_at.desc()).all():
                 self.index[wb.id] = {
                     "id": wb.id,
                     "name": wb.name,
@@ -848,7 +1144,8 @@ class DataService:
         """DB 里有记录的数据集 id（有记录说明条目不该被当成幽灵清掉）。"""
         db = SessionLocal()
         try:
-            ids = {row[0] for row in db.query(Workbook.id).all()}
+            ids = {row[0] for row in db.query(Workbook.id).filter(
+                Workbook.deleted_at.is_(None)).all()}
             ids |= {row[0] for row in db.query(GeoFile.id).all()}
             ids |= {row[0] for row in db.query(Layer.id).all()}
             return ids
@@ -1229,7 +1526,7 @@ class DataService:
 
     def update_parameters(
         self, full_param_id: str, current_param_id: str,
-        username: str = "", user_id: int = 1,
+        username: str = "", user_id: int = 1, scene_matcher=None,
     ) -> Dict[str, Any]:
         """更新工参"""
         safe_print(
@@ -1331,17 +1628,25 @@ class DataService:
         except Exception as e:
             raise ValueError(f"无法打开Excel文件: {e}")
 
+        # 场景名称匹配（缺图层只告警，不阻断工参更新）
+        if scene_matcher is None:
+            from app.services.scene_matcher import SceneMatcher
+            scene_matcher = SceneMatcher(self)
+            scene_matcher.load(full_info.get("city"), full_info.get("operator"))
+        if not scene_matcher.available and scene_matcher.warning:
+            safe_print(f"[DataService] {scene_matcher.warning}")
+
         # 4/5. 处理 LTE / NR（统计匹配与新增行数，供任务结果展示与"空更新"判定）
         stats: Dict[str, Dict[str, int]] = {}
         if "LTE Project Parameters" in wb.sheetnames:
             safe_print(f"[DataService] 处理LTE工参...")
-            stats["LTE"] = self._update_sheet(wb["LTE Project Parameters"], current_dir, "LTE")
+            stats["LTE"] = self._update_sheet(wb["LTE Project Parameters"], current_dir, "LTE", scene_matcher)
         else:
             safe_print(f"[DataService] 警告: 未找到 'LTE Project Parameters' Sheet")
 
         if "NR Project Parameters" in wb.sheetnames:
             safe_print(f"[DataService] 处理NR工参...")
-            stats["NR"] = self._update_sheet(wb["NR Project Parameters"], current_dir, "NR")
+            stats["NR"] = self._update_sheet(wb["NR Project Parameters"], current_dir, "NR", scene_matcher)
         else:
             safe_print(f"[DataService] 警告: 未找到 'NR Project Parameters' Sheet")
 
@@ -1371,7 +1676,7 @@ class DataService:
         safe_print(f"[DataService] 解析新文件并写入 SQLite...")
         metadata = {}
         # 组归属继承自目标全量工参（数据归组所有，不随操作者改变）
-        # 注意：这些值在解析失败时仍要用于注册新条目，必须在 try 外先算好
+        # 入库成功后第 9/10 步要用它们注册新条目、清理同组旧工参，必须在 try 外先算好
         user_id_val = full_info.get("user_id", 1)
         group_city = full_info.get("city")
         group_operator = full_info.get("operator")
@@ -1397,6 +1702,7 @@ class DataService:
                             len(s.get("sectors", [])) for s in sites
                         )
                 self._collect_file_level_import_warnings(parsed_data)
+                self._check_4g_id_ranges(xls, sheet_names)
                 if self.full_params_dup_report:
                     metadata["duplicateReport"] = self.full_params_dup_report
                 if self.full_params_import_warnings:
@@ -1416,11 +1722,24 @@ class DataService:
                 city=group_city,
                 operator=group_operator,
             )
+            # _save_to_sqlite 把写入异常当"非致命"吞掉；工参更新里新工参没入库就替换旧工参，
+            # 全组就没有可用工参了，这里必须当成失败
+            if not self._workbook_persisted(new_data_id):
+                raise RuntimeError("更新后的全量工参写入数据库失败，请稍后重试")
 
         except Exception as e:
-            safe_print(f"[DataService] 解析新文件失败: {e}")
-            # 即使解析失败，文件已经生成，我们还是注册它
-            pass
+            # 更新后的工参没过合规性检查（如 NR 同一小区关键属性不一致）或入库失败时，
+            # 不能注册成"ready 但无数据"的条目：下游功能读不到数据，旧工参随后还会被删掉。
+            # 整体失败并保留原工参；已落盘的新文件必须清掉，否则启动对账会把它当孤儿数据恢复。
+            safe_print(f"[DataService] 更新后的工参无法入库，取消本次更新: {e}")
+            shutil.rmtree(new_data_dir, ignore_errors=True)
+            # 现网值是按 PLMN 行逐行写回的，共享小区各 PLMN 行取值不一致多来自现网工参本身
+            detail = str(e).rstrip("。")
+            hint = (
+                "。请核对现网工参与全量工参源文件中对应小区的取值，修正后重新上传后再次执行工参更新"
+                if isinstance(e, ValueError) else ""
+            )
+            raise ValueError(f"工参更新已取消，原全量工参保持不变。{detail}{hint}") from e
 
         # 8. 注册新文件 & 保存到原始路径（如果存在）
         # 复制一份到uploads目录以便下载（模拟上传行为）
@@ -1528,13 +1847,25 @@ class DataService:
             "newFileName": new_filename,
             "savedToOriginal": saved_to_original,
             "stats": stats,
+            "sceneLayerWarning": scene_matcher.warning if not scene_matcher.available else "",
         }
+
+    @staticmethod
+    def _workbook_persisted(data_id: str) -> bool:
+        """Workbook 行是否已入库（_save_to_sqlite 吞掉写入异常，调用方据此判定是否真写成功）。"""
+        db = SessionLocal()
+        try:
+            return db.query(Workbook.id).filter(Workbook.id == data_id).first() is not None
+        finally:
+            db.close()
 
     # === 现网工参合并（中兴网管 CellInfo） ===
     # 输出列顺序固定；值与全量工参按对应列名匹配填充（列名兼容常见别名）。
     ZTE_MERGE_COLUMNS = (
-        "CGI", "区县", "经度", "纬度", "天线挂高", "方向角", "机械下倾角", "小区覆盖类型", "是否高铁小区",
+        "CGI", "区县", "经度", "纬度", "天线挂高", "方向角", "机械下倾角", "小区覆盖类型", "场景名称", "是否高铁小区",
     )
+    SCENE_NAME_COLUMN = "场景名称"
+    DEFAULT_SCENE_NAME = "农村"
     ZTE_FIELD_ALIASES = {
         "CGI": ("CGI",),
         # 「区县」取全量工参的第二分组
@@ -1721,8 +2052,8 @@ class DataService:
         return {"sites": int(normalized[normalized != ""].nunique()), "sectors": int(len(frame))}
 
     @classmethod
-    def _zte_enrich(cls, df: pd.DataFrame, lookup: pd.DataFrame, network: str):
-        """现网工参按 eNBId/gNBId + cellLocalId 匹配全量工参，左侧插入 9 列。"""
+    def _zte_enrich(cls, df: pd.DataFrame, lookup: pd.DataFrame, network: str, scene_matcher=None):
+        """现网工参按 eNBId/gNBId + cellLocalId 匹配全量工参，左侧插入固定列（含场景名称）。"""
         if network == "LTE":
             id_candidates = (("eNBId", "eNodeBId", "ENBId"), ("cellLocalId", "CellId", "cellId"))
         else:
@@ -1754,6 +2085,14 @@ class DataService:
             else:
                 scene = df[scene_column].fillna("").astype(str).str.strip().str.casefold()
                 enriched["是否高铁小区"] = scene.map({"highway": "是", "normal": "否"}).fillna("").values
+        # 场景名称按小区经纬度匹配「场景图层.zip」边界；坐标无效留空，有效未命中填农村
+        if scene_matcher is not None:
+            enriched[cls.SCENE_NAME_COLUMN] = [
+                scene_matcher.match(lon, lat)
+                for lon, lat in zip(enriched["经度"], enriched["纬度"])
+            ]
+        else:
+            enriched[cls.SCENE_NAME_COLUMN] = cls.DEFAULT_SCENE_NAME
         ordered = list(cls.ZTE_MERGE_COLUMNS) + [
             col for col in enriched.columns if col not in cls.ZTE_MERGE_COLUMNS
         ]
@@ -1769,7 +2108,7 @@ class DataService:
 
     @classmethod
     def _zte_drop_empty_columns(cls, frame: pd.DataFrame) -> pd.DataFrame:
-        """删除整列为空的源 CSV 列；9 个新增列即使全空也保留。"""
+        """删除整列为空的源 CSV 列；10 个新增列（含场景名称）即使全空也保留。"""
         keep = []
         for column in frame.columns:
             if column in cls.ZTE_MERGE_COLUMNS:
@@ -1834,7 +2173,7 @@ class DataService:
         if not data_id:
             data_id = str(uuid.uuid4())
 
-        # 源 CSV 常带大量全空列，写出前剔除以缩小文件（9 个新增列始终保留）
+        # 源 CSV 常带大量全空列，写出前剔除以缩小文件（10 个新增列始终保留）
         sheets = {
             sheet_name: self._zte_limit_columns(
                 self._zte_drop_empty_columns(frame),
@@ -1918,6 +2257,7 @@ class DataService:
     def merge_current_params_zte(
         self, full_param_id: str, current_param_id: str,
         username: str = "", user_id: int = 1, output_all_columns: bool = False,
+        scene_matcher=None,
     ) -> Dict[str, Any]:
         """现网工参合并（中兴）：4G 合并 SDR+ITBBU，5G 取 NR，补齐全量工参字段。"""
         full_info = self.index.get(full_param_id)
@@ -1967,6 +2307,14 @@ class DataService:
                 "请确认已上传现网工参 ZIP 并同步到本机后重试"
             )
 
+        # 场景名称匹配（缺图层只告警，不阻断合并）
+        if scene_matcher is None:
+            from app.services.scene_matcher import SceneMatcher
+            scene_matcher = SceneMatcher(self)
+            scene_matcher.load(full_info.get("city"), full_info.get("operator"))
+        if not scene_matcher.available and scene_matcher.warning:
+            safe_print(f"[DataService] {scene_matcher.warning}")
+
         # 一次打开全量工参，LTE/NR 共用同一次 Excel 解析
         needed_networks = (["LTE"] if lte_files else []) + (["NR"] if nr_files else [])
         with pd.ExcelFile(original_excel, engine="calamine") as xls:
@@ -1984,7 +2332,7 @@ class DataService:
         if lte_files:
             safe_print(f"[DataService] 合并 4G 现网工参: {[f.name for f in lte_files]}")
             merged = self._zte_merge_cellinfo(lte_files)
-            enriched, matched = self._zte_enrich(merged, lookups["LTE"], "LTE")
+            enriched, matched = self._zte_enrich(merged, lookups["LTE"], "LTE", scene_matcher)
             sheets["4G现网工参(中兴)"] = enriched
             stats["4G现网工参(中兴)"] = {
                 "matched": matched, "network": "LTE", **self._zte_sheet_stats(enriched, "LTE")
@@ -1992,7 +2340,7 @@ class DataService:
         if nr_files:
             safe_print(f"[DataService] 合并 5G 现网工参: {[f.name for f in nr_files]}")
             merged = self._zte_merge_cellinfo(nr_files)
-            enriched, matched = self._zte_enrich(merged, lookups["NR"], "NR")
+            enriched, matched = self._zte_enrich(merged, lookups["NR"], "NR", scene_matcher)
             sheets["5G现网工参(中兴)"] = enriched
             stats["5G现网工参(中兴)"] = {
                 "matched": matched, "network": "NR", **self._zte_sheet_stats(enriched, "NR")
@@ -2004,7 +2352,10 @@ class DataService:
             output_name, sheets, full_info, username, stats, output_all_columns
         )
         self._save_index()
-        return {"dataset": dataset}
+        return {
+            "dataset": dataset,
+            "sceneLayerWarning": scene_matcher.warning if not scene_matcher.available else "",
+        }
 
     def _repair_current_params_from_server(self, data_id: str) -> bool:
         """桌面端共享模式：本机现网工参数据体不完整时，从服务器补拉一次整包。
@@ -2304,6 +2655,10 @@ class DataService:
             rows = db.query(Site, Sector).join(Sector, Sector.site_id_fk == Site.id).filter(
                 Site.workbook_id == workbook_id
             ).all()
+            def _norm_mnc_key(value):
+                text = str(value or "").strip()
+                return str(int(text)) if text.isdigit() else text
+
             for site, sector in rows:
                 sid = str(sector.sector_id)
                 cell_id = sid.rsplit("_", 1)[-1] if "_" in sid else sid
@@ -2312,8 +2667,8 @@ class DataService:
                 mnc = str(sector.mnc or "").strip()
                 # 与工参入库唯一键保持一致（见 _parse_full_params_dataframe）：
                 # NR = MCC_MNC_基站ID_小区ID（共享小区同基站/同小区、不同 MNC 的两条 PLMN
-                # 记录均保留且可区分）；LTE = 基站ID_小区ID。同一唯一键只加载一条。
-                uniq = (f"{mcc}_{mnc}_{site.site_id}_{cell_id}" if nt == "NR"
+                # 记录均保留且可区分）；LTE = 基站ID_小区ID。MNC 01/1 归一后再去重。
+                uniq = (f"{mcc}_{_norm_mnc_key(mnc)}_{site.site_id}_{cell_id}" if nt == "NR"
                         else f"{site.site_id}_{cell_id}")
                 if uniq in seen_keys:
                     continue
@@ -2853,6 +3208,101 @@ class DataService:
             return str(int(float(s)))
         except (ValueError, OverflowError):
             return s
+
+    def backfill_sector_second_groups(self) -> int:
+        """存量工参回填区县（第二分组）：按 workbook + 小区ID + 小区名匹配原 Excel。
+
+        旧版解析没有持久化第二分组，重新导入大工参代价高；启动时一次性按
+        data/<id>/original.xlsx 回填，幂等且只更新空值。
+        """
+        from sqlalchemy import or_
+
+        db = SessionLocal()
+        try:
+            workbook_ids = [
+                row[0] for row in db.query(Workbook.id).filter(
+                    Workbook.file_type == "full_params"
+                ).all()
+            ]
+            if not workbook_ids:
+                return 0
+            pending = db.query(Sector).filter(
+                Sector.workbook_id.in_(workbook_ids),
+                or_(Sector.second_group.is_(None), Sector.second_group == ""),
+            ).all()
+            if not pending:
+                return 0
+
+            mapping: Dict[Tuple[str, str, str], str] = {}
+            for workbook_id in workbook_ids:
+                path = settings.DATA_DIR / workbook_id / "original.xlsx"
+                if not path.is_file():
+                    continue
+                try:
+                    workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
+                    for sheet in workbook.worksheets:
+                        if "Project Parameters" not in sheet.title:
+                            continue
+                        rows = sheet.iter_rows(values_only=True)
+                        header = next(rows, None)
+                        if header is None:
+                            continue
+                        next(rows, None)  # 非必填/必填说明行
+                        next(rows, None)  # 英文别名行
+
+                        def find_col(*keywords: str) -> Optional[int]:
+                            for index, value in enumerate(header):
+                                text = str(value or "")
+                                if all(word in text for word in keywords):
+                                    return index
+                            return None
+
+                        cell_col = find_col("小区标识")
+                        if cell_col is None:
+                            cell_col = find_col("cellLocalId")
+                        name_col = find_col("小区名称")
+                        if name_col is None:
+                            name_col = find_col("userLabel")
+                        if name_col is None:
+                            name_col = find_col("CELL NAME")
+                        second_col = find_col("第二分组")
+                        if cell_col is None or name_col is None or second_col is None:
+                            continue
+                        for row in rows:
+                            cell_raw = row[cell_col] if cell_col < len(row) else None
+                            name_raw = row[name_col] if name_col < len(row) else None
+                            second_raw = row[second_col] if second_col < len(row) else None
+                            cell_id = self._norm_id_component(cell_raw)
+                            cell_name = str(name_raw or "").strip()
+                            second = str(second_raw or "").strip()
+                            if cell_id and second:
+                                mapping[(workbook_id, cell_id, cell_name)] = second
+                    workbook.close()
+                except Exception as exc:  # noqa: BLE001
+                    safe_print(f"[DataService] 回填区县失败（{workbook_id[:8]}）: {exc}")
+                    continue
+
+            updated = 0
+            for sector in pending:
+                key = (
+                    sector.workbook_id,
+                    self._norm_id_component(sector.sector_id),
+                    str(sector.name or "").strip(),
+                )
+                second = mapping.get(key)
+                if second:
+                    sector.second_group = second
+                    updated += 1
+            if updated:
+                db.commit()
+            safe_print(f"[DataService] 存量小区区县回填完成: {updated} 条")
+            return updated
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            safe_print(f"[DataService] 存量小区区县回填失败: {exc}")
+            return 0
+        finally:
+            db.close()
 
     @classmethod
     def _cell_dedup_key(cls, network_type: Any, site_id: Any, cell_id: Any,
@@ -3536,7 +3986,23 @@ class DataService:
         pairs = self._field_col_pairs(network_type)
         return {src: col for src, col in pairs if fields.get(src) not in (None, "")}
 
-    def _update_sheet(self, ws, current_dir: Path, network_type: str):
+    def _ensure_scene_name_column(self, ws, col_map: Dict[str, int]) -> Dict[str, int]:
+        """存量全量工参缺少「场景名称」时，按新模板插到「是否共享」右侧。"""
+        if self.SCENE_NAME_COLUMN in col_map:
+            return col_map
+        insert_at = col_map.get("是否共享") or col_map.get("小区覆盖类型")
+        if insert_at is None:
+            insert_at = ws.max_column
+        ws.insert_cols(insert_at + 1)
+        ws.cell(row=1, column=insert_at + 1, value=self.SCENE_NAME_COLUMN)
+        rebuilt = {}
+        for idx, value in enumerate(next(ws.iter_rows(min_row=1, max_row=1, values_only=True))):
+            if value:
+                rebuilt[str(value).strip().split("\n")[0].strip()] = idx + 1
+        safe_print(f"[DataService] 已按新模板插入「{self.SCENE_NAME_COLUMN}」列，索引={rebuilt.get(self.SCENE_NAME_COLUMN)}")
+        return rebuilt
+
+    def _update_sheet(self, ws, current_dir: Path, network_type: str, scene_matcher=None):
         """更新单个Sheet"""
         # 1. 确定列索引映射
         header_row = list(ws.iter_rows(min_row=1, max_row=1, values_only=True))[0]
@@ -3556,6 +4022,9 @@ class DataService:
             )
         else:
             safe_print(f"[DataService] 警告: 未找到'小区覆盖类型'列")
+
+        # 场景名称：存量工参没有该列时按新模板插入（在「是否共享」右侧）
+        col_map = self._ensure_scene_name_column(ws, col_map)
 
         # 2. 读取现网工参数据
         updates = self._load_current_params(current_dir, network_type)
@@ -3946,6 +4415,19 @@ class DataService:
                     cgi_str = str(cgi_val).strip()
                     mnc_set = cgi_mnc_map.get(cgi_str, set())
                     row[shared_col_idx].value = "是" if ("01" in mnc_set and "11" in mnc_set) else "否"
+
+        # 场景名称：按小区经纬度匹配场景图层；坐标无效留空，有效未命中/无图层填「农村」
+        if self.SCENE_NAME_COLUMN in col_map:
+            scene_col_idx = col_map[self.SCENE_NAME_COLUMN] - 1
+            for row in ws.iter_rows(min_row=4):
+                if not any(self._get_cell_val(row, col_map, key) for key in key_cols):
+                    continue
+                longitude = self._get_cell_val(row, col_map, "小区经度") or self._get_cell_val(row, col_map, "基站经度")
+                latitude = self._get_cell_val(row, col_map, "小区纬度") or self._get_cell_val(row, col_map, "基站纬度")
+                row[scene_col_idx].value = (
+                    scene_matcher.match(longitude, latitude)
+                    if scene_matcher is not None else self.DEFAULT_SCENE_NAME
+                )
 
         safe_print(
             f"[DataService] 更新完成: 现有匹配 {matched_count} 行, "
@@ -5244,6 +5726,7 @@ class DataService:
                                     len(s.get("sectors", [])) for s in sites
                                 )
                         self._collect_file_level_import_warnings(parsed_data)
+                        self._check_4g_id_ranges(xls, sheet_names)
                         if self.full_params_dup_report:
                             metadata["duplicateReport"] = self.full_params_dup_report
                         if self.full_params_import_warnings:
@@ -5487,6 +5970,7 @@ class DataService:
                             "user_id": user_id,
                             "city": city,
                             "operator": operator,
+                            "operator_name": sec.get("operator_name") or sec.get("operator") or operator,
                             "sector_id": str(sec.get("id", "")),
                             "name": sec.get("name", ""),
                             "longitude": sec.get("longitude", 0.0),
@@ -5497,9 +5981,14 @@ class DataService:
                             "pci": sec.get("pci"),
                             "tac": sec.get("tac"),
                             "frequency": sec.get("frequency") or sec.get("earfcn") or sec.get("ssb_frequency"),
+                            "ul_frequency": sec.get("ul_frequency"),
+                            "ul_bandwidth": sec.get("ul_bandwidth"),
+                            "dl_bandwidth": sec.get("dl_bandwidth"),
+                            "ssb_frequency": sec.get("ssb_frequency"),
                             "cell_cover_type": sec.get("cell_cover_type", 1),
                             "is_shared": sec.get("is_shared"),
                             "first_group": sec.get("first_group"),
+                            "second_group": sec.get("second_group"),
                             "mcc": sec.get("mcc"),
                             "mnc": sec.get("mnc"),
                         })
@@ -5833,6 +6322,44 @@ class DataService:
             print(f"[DataService] 解析全量工参sheet失败: {sheet_name}, 错误: {e}")
             raise ValueError(f"解析工参表 {sheet_name} 失败: {str(e)}")
 
+    @staticmethod
+    def _check_nr_cell_consistency(df: pd.DataFrame, mapped_columns: Dict[str, str]) -> None:
+        """NR 同一小区（不区分 MNC）的关键属性必须一致，否则拒绝导入。
+
+        共享小区会按不同 PLMN 拆成多行，落库唯一键是 MCC+MNC+基站ID+小区ID；
+        但物理小区是同一个，校验必须忽略 MNC，按 MCC+基站ID+小区ID 分组，
+        否则同一小区在 MNC=01/11 两行经纬度不同也会被当成两条合法记录。
+        """
+        cell_key = df['_mcc'] + '_' + df['_site_id'] + '_' + df['_sector_id']
+        signatures: Dict[str, Any] = {
+            "经度": df['_lon'].round(6),
+            "纬度": df['_lat'].round(6),
+            "方向角": df['_azimuth'].round(6),
+            "站高": df['_height'].round(6),
+            "小区名称": df['_sector_name_col'].fillna('').astype(str),
+        }
+        if "ssb_frequency" in mapped_columns:
+            signatures["SSB频点"] = df['_ssb_frequency'].round(6)
+        signatures["覆盖类型"] = df['_cct']
+
+        conflicts: Dict[str, List[str]] = {}
+        for label, values in signatures.items():
+            distinct = values.groupby(cell_key).nunique(dropna=False)
+            for key in distinct[distinct > 1].index:
+                conflicts.setdefault(str(key), []).append(label)
+
+        if not conflicts:
+            return
+
+        samples = "；".join(
+            f"{key}（{'、'.join(labels)}）" for key, labels in list(conflicts.items())[:10]
+        )
+        more = f"，另有 {len(conflicts) - 10} 个小区" if len(conflicts) > 10 else ""
+        raise ValueError(
+            "NR工参中同一小区（不区分MNC，MCC+基站ID+小区ID）的关键属性不一致："
+            f"{samples}{more}。请排查并修改源文件后重新导入"
+        )
+
     def _parse_full_params_dataframe(
         self, df: pd.DataFrame, network_type: str
     ) -> List[Dict]:
@@ -5854,6 +6381,8 @@ class DataService:
                     "eNodeB标识", "eNodeBID", "eNodeB ID", "基站ID",
                 ],
                 "site_name": ["基站名称", "eNodeB Name", "eNBName"],
+                "operator": ["运营商"],
+                "second_group": ["第二分组", "区县", "区县名称", "区域", "县区"],
                 "longitude": ["基站经度", "经度", "小区经度"],
                 "latitude": ["基站纬度", "纬度", "小区纬度"],
                 "sector_id": ["小区标识", "小区ID"],
@@ -5862,6 +6391,9 @@ class DataService:
                 "height": ["天线挂高", "挂高"],
                 "pci": ["物理小区识别码", "PCI"],
                 "earfcn": ["下行链路的中心载频", "EARFCN"],
+                "ul_earfcn": ["上行链路的中心载频", "UL EARFCN"],
+                "ul_bandwidth": ["小区上行系统频域带宽", "上行系统带宽"],
+                "dl_bandwidth": ["小区下行系统频域带宽", "下行系统带宽"],
                 "tac": ["跟踪区码", "TAC"],
                 "cell_cover_type": ["小区覆盖类型"],
                 "is_shared": ["是否共享"],
@@ -5873,6 +6405,8 @@ class DataService:
                     "gNodeB标识", "gNodeBID", "gNodeB ID", "基站ID", "管理网元ID",
                 ],
                 "site_name": ["基站名称", "gNodeB Name", "gNBName"],
+                "operator": ["运营商"],
+                "second_group": ["第二分组", "区县", "区县名称", "区域", "县区"],
                 "longitude": ["基站经度", "经度", "小区经度"],
                 "latitude": ["基站纬度", "纬度", "小区纬度"],
                 "sector_id": ["小区标识", "小区ID"],
@@ -5881,6 +6415,8 @@ class DataService:
                 "height": ["天线挂高", "挂高"],
                 "pci": ["物理小区识别码", "PCI"],
                 "ssb_frequency": ["填写SSB频点", "SSB频点", "SSB Frequency"],
+                "ul_bandwidth": ["小区上行系统频域带宽", "上行系统带宽"],
+                "dl_bandwidth": ["小区下行系统频域带宽", "下行系统带宽"],
                 "tac": ["跟踪区码", "TAC"],
                 "cell_cover_type": ["小区覆盖类型"],
                 "is_shared": ["是否共享"],
@@ -6039,6 +6575,17 @@ class DataService:
                 _clean_num_str(df[mapped_columns["ssb_frequency"]]), errors='coerce'
             )
 
+        # 外部核查用字段：上行载频（数值）、上下行带宽（原文保留，可能是枚举 10(50RB)[3]）
+        if "ul_earfcn" in mapped_columns:
+            df['_ul_earfcn'] = pd.to_numeric(
+                _clean_num_str(df[mapped_columns["ul_earfcn"]]), errors='coerce'
+            )
+        for _bw_key in ("ul_bandwidth", "dl_bandwidth"):
+            if _bw_key in mapped_columns:
+                df[f'_{_bw_key}'] = df[mapped_columns[_bw_key]].astype(str).str.strip().str.replace(
+                    r'[\s\xa0\u3000\u200b-\u200f\ufeff]', '', regex=True)
+                df.loc[df[f'_{_bw_key}'].isin(['', 'nan', 'None', 'NaN']), f'_{_bw_key}'] = None
+
         _t_vecconv = _time.perf_counter()
 
         # 零宽/不可见字符正则（.strip() 无法处理的）
@@ -6164,6 +6711,17 @@ class DataService:
                 df['_mnc'] = ''
             df['_unique_key'] = df['_mcc'] + '_' + df['_mnc'] + '_' + df['_site_id'] + '_' + df['_sector_id']
 
+        # 覆盖类型归一化提前：NR 合法性校验与后续落库共用同一份值
+        df['_cct'] = 1
+        if "cell_cover_type" in mapped_columns:
+            cct_col = mapped_columns["cell_cover_type"]
+            cct_num = pd.to_numeric(df[cct_col], errors='coerce')
+            cct_valid = cct_num.notna()
+            df.loc[cct_valid, '_cct'] = cct_num.loc[cct_valid].astype(int)
+
+        if network_type == "NR":
+            self._check_nr_cell_consistency(df, mapped_columns)
+
         # 重复行检测（唯一键口径与去重一致：LTE=基站_小区，NR=MCC_MNC_基站_小区）。
         # 收集重复组数与样例写入 metadata，导入后提示用户核对/修改源文件，避免静默丢行。
         dup_report: Dict[str, Any] = {"groups": 0, "extra": 0, "samples": []}
@@ -6242,6 +6800,21 @@ class DataService:
             valid = df[col].notna() & ~_fg_clean.isin(['', 'nan', 'None'])
             df.loc[valid, '_first_group'] = _fg_clean[valid]
 
+        # 运营商 / 区县（第二分组）：小区选择表格新增列，按全量工参原值透传
+        df['_operator'] = None
+        if "operator" in mapped_columns:
+            col = mapped_columns["operator"]
+            _op_clean = df[col].astype(str).str.strip().str.replace(_ZW, '', regex=True)
+            valid = df[col].notna() & ~_op_clean.isin(['', 'nan', 'None'])
+            df.loc[valid, '_operator'] = _op_clean[valid]
+
+        df['_second_group'] = None
+        if "second_group" in mapped_columns:
+            col = mapped_columns["second_group"]
+            _sg_clean = df[col].astype(str).str.strip().str.replace(_ZW, '', regex=True)
+            valid = df[col].notna() & ~_sg_clean.isin(['', 'nan', 'None'])
+            df.loc[valid, '_second_group'] = _sg_clean[valid]
+
         # 9) TAC字段处理（数值转换）
         df['_tac'] = None
         if "tac" in mapped_columns:
@@ -6252,15 +6825,7 @@ class DataService:
             non_num_non_null = df[tac_col].notna() & ~numeric_mask
             df.loc[non_num_non_null, '_tac'] = df.loc[non_num_non_null, tac_col].astype(str).str.strip().str.replace(_ZW, '', regex=True)
 
-        # 10) 小区覆盖类型
-        df['_cct'] = 1
-        if "cell_cover_type" in mapped_columns:
-            cct_col = mapped_columns["cell_cover_type"]
-            cct_num = pd.to_numeric(df[cct_col], errors='coerce')
-            cct_valid = cct_num.notna()
-            df.loc[cct_valid, '_cct'] = cct_num.loc[cct_valid].astype(int)
-
-        # 11) 管理网元ID原值
+        # 10) 管理网元ID原值
         if "managed_element_id" in mapped_columns:
             df['_me_id'] = df[mapped_columns["managed_element_id"]]
 
@@ -6273,7 +6838,7 @@ class DataService:
         record_cols = [
             '_site_id', '_site_name', '_sector_id', '_sector_id_missing',
             '_sector_name_col', '_lon', '_lat', '_azimuth', '_height',
-            '_pci', '_is_shared', '_first_group', '_tac', '_cct',
+            '_pci', '_is_shared', '_first_group', '_second_group', '_operator', '_tac', '_cct',
         ]
         if network_type == "LTE":
             df['_frequency'] = df['_earfcn'] if '_earfcn' in df.columns else None
@@ -6283,6 +6848,9 @@ class DataService:
             record_cols.extend(['_mcc', '_mnc', '_frequency'])
         if '_me_id' in df.columns:
             record_cols.append('_me_id')
+        for _extra_col in ('_ul_earfcn', '_ul_bandwidth', '_dl_bandwidth'):
+            if _extra_col in df.columns:
+                record_cols.append(_extra_col)
 
         # 单次to_dict（完全消除iterrows)
         flat_records = df[record_cols].to_dict('records')
@@ -6354,12 +6922,14 @@ class DataService:
                 else:
                     sector["is_shared"] = None
 
-                # first_group
-                fgv = rec.get('_first_group')
-                if fgv is not None:
-                    sector["first_group"] = str(fgv).strip()
-                else:
-                    sector["first_group"] = None
+                # first_group / second_group / operator（小区选择表格展示列）
+                for field, key in (("first_group", "_first_group"),
+                                   ("second_group", "_second_group"),
+                                   ("operator", "_operator")):
+                    value = rec.get(key)
+                    sector[field] = str(value).strip() if value is not None else None
+                # 全量工参「运营商」原值单独保留；sector.operator 仍是数据组归属
+                sector["operator_name"] = sector.get("operator")
 
                 # TAC
                 tac_v = rec.get('_tac')
@@ -6390,6 +6960,23 @@ class DataService:
                         sector["frequency"] = sv
                 else:
                     sector["frequency"] = None
+
+                # 外部核查用字段：上行载频/上下行带宽/NR SSB频点（源列缺失或空值→None）
+                ul_f = rec.get('_ul_earfcn')
+                if ul_f is not None and pd.notna(ul_f):
+                    sector["ul_frequency"] = float(ul_f)
+                for _bw_key, _out_key in (('_ul_bandwidth', 'ul_bandwidth'),
+                                          ('_dl_bandwidth', 'dl_bandwidth')):
+                    _bw_v = rec.get(_bw_key)
+                    if _bw_v is not None and pd.notna(_bw_v) and str(_bw_v).strip():
+                        sector[_out_key] = str(_bw_v).strip()
+                if network_type == "NR":
+                    _ssb_v = rec.get('_frequency')
+                    if _ssb_v is not None and pd.notna(_ssb_v):
+                        try:
+                            sector["ssb_frequency"] = float(_ssb_v)
+                        except (TypeError, ValueError):
+                            pass
 
                 # 小区覆盖类型
                 cct = rec.get('_cct', 1)
@@ -7503,8 +8090,10 @@ class DataService:
                         data_copy["status"] = DataStatus.ERROR
                     elif data_copy["status"] == "partial":
                         data_copy["status"] = DataStatus.PARTIAL
-                # 确保必填字段存在
-                if "size" not in data_copy:
+                # 确保必填字段存在：存量 Workbook 的 size 可能是 None（旧导入路径
+                # 在 move 源文件后 stat 失败），DataItem 只接受 int，缺键的旧兜底
+                # 拦不住 None，会让整条数据集被跳过（列表里凭空消失）。
+                if data_copy.get("size") is None:
                     data_copy["size"] = 0
                 if "uploadDate" not in data_copy:
                     data_copy["uploadDate"] = datetime.now().isoformat()
@@ -7798,21 +8387,37 @@ class DataService:
         except Exception as e:
             deletion_errors.append(f"{upload_dir}/{data_id}.*: {str(e)}")
 
-        # 4. 清理 SQLite 中的数据
-        #    子表必须先于 workbooks 删除：station_param_rows / station_metric_rows
-        #    对 workbooks.id 有外键约束，漏删会让 DELETE FROM workbooks 抛
-        #    IntegrityError 并回滚整个事务（网优助手数据集删不掉的根因）。
+        # 3.1 独立库（按数据集分库）：直接删文件，避免逐行删除
+        try:
+            from app.services.assistant import dataset_rows as _ds_rows
+
+            if _ds_rows.remove(data_id):
+                safe_print(f"[DataService] 独立库已删除: {data_id}")
+        except Exception as e:  # noqa: BLE001
+            deletion_errors.append(f"rows_db: {str(e)}")
+
+        # 4. 清理 SQLite：小表同步删，指标行（可达数百万）交给后台分批物理删除。
+        #    子表对 workbooks.id 有外键，所以 workbook 只打软删标记，等行数据清完再物理删。
         db = SessionLocal()
         try:
-            deleted_metrics = db.query(StationMetricRow).filter(StationMetricRow.workbook_id == data_id).delete()
-            deleted_params = db.query(StationParamRow).filter(StationParamRow.workbook_id == data_id).delete()
-            deleted_sectors = db.query(Sector).filter(Sector.workbook_id == data_id).delete()
-            deleted_sites = db.query(Site).filter(Site.workbook_id == data_id).delete()
-            deleted_wb = db.query(Workbook).filter(Workbook.id == data_id).delete()
-            deleted_geo = db.query(GeoFile).filter(GeoFile.id == data_id).delete()
-            deleted_layer = db.query(Layer).filter(Layer.id == data_id).delete()
+            deleted_metrics = 0
+            deleted_params = db.query(StationParamRow).filter(
+                StationParamRow.workbook_id == data_id).delete(synchronize_session=False)
+            deleted_alarms = db.query(StationAlarmRow).filter(
+                StationAlarmRow.workbook_id == data_id).delete(synchronize_session=False)
+            deleted_sectors = db.query(Sector).filter(
+                Sector.workbook_id == data_id).delete(synchronize_session=False)
+            deleted_sites = db.query(Site).filter(
+                Site.workbook_id == data_id).delete(synchronize_session=False)
+            deleted_geo = db.query(GeoFile).filter(GeoFile.id == data_id).delete(synchronize_session=False)
+            deleted_layer = db.query(Layer).filter(Layer.id == data_id).delete(synchronize_session=False)
+            wb = db.query(Workbook).filter(Workbook.id == data_id).first()
+            if wb is not None:
+                wb.deleted_at = datetime.now().isoformat()
             db.commit()
-            safe_print(f"[DataService] SQLite 清理完成: workbook={deleted_wb}, sites={deleted_sites}, sectors={deleted_sectors}, geo={deleted_geo}, layer={deleted_layer}, metric_rows={deleted_metrics}, param_rows={deleted_params}")
+            safe_print(f"[DataService] SQLite 元数据清理完成: sites={deleted_sites}, sectors={deleted_sectors}, "
+                       f"geo={deleted_geo}, layer={deleted_layer}, param_rows={deleted_params}, "
+                       f"alarm_rows={deleted_alarms}, workbook={1 if wb else 0}（指标行转后台清理）")
         except Exception as e:
             db.rollback()
             deletion_errors.append(f"SQLite: {str(e)}")
@@ -7820,9 +8425,7 @@ class DataService:
         finally:
             db.close()
 
-        # 4.1 残留校验：DB 记录仍在说明删除并未真正生效。此时不能删索引假装成功——
-        #     列表接口会 merge _ingest.list_datasets()（直查 workbooks），启动时
-        #     _load_index() 又会把 DB 里的条目合并回 index.json，表现为「删了又回来」。
+        # 4.1 残留校验：软删标记已生效即视为删除成功；只有标记都没写进去才算失败。
         if data_id in self._known_db_ids():
             safe_print(f"[DataService] 数据 {data_id} 仍存在于 SQLite，取消删除（索引保持不变）")
             return False
@@ -7846,8 +8449,116 @@ class DataService:
 
         safe_print(f"[DataService] 数据 {data_id} 已从索引中移除")
 
-        # 7. 如果是强制删除且有错误，仍然返回成功（因为索引已更新）
+        # 7. 指标行与 workbook 物理删除转后台，避免几百万行的单事务把请求拖到超时
+        self._schedule_workbook_delete(data_id)
+
+        # 8. 如果是强制删除且有错误，仍然返回成功（因为索引已更新）
         return True
+
+    def _mark_stale_processing(self) -> None:
+        """把上次进程中断留下的 processing 导入标记为失败。
+
+        进程被杀后这些导入任务已经不存在，状态却停在 processing，前端会永远转圈。
+        启动时（此时还没有新请求）统一置为 failed，用户可删除后重新导入。
+        """
+        db = SessionLocal()
+        try:
+            stale = db.query(Workbook).filter(Workbook.status == "processing").all()
+            for wb in stale:
+                wb.status = "failed"
+                wb.error_message = "导入被服务重启中断，请重新导入"
+            if stale:
+                db.commit()
+                safe_print(f"[DataService] 已把 {len(stale)} 个中断的导入标记为失败")
+        except Exception as e:  # noqa: BLE001
+            safe_print(f"[DataService] 标记中断导入失败: {e}")
+        finally:
+            db.close()
+
+    def _cleanup_soft_deleted(self) -> None:
+        """启动续清理：上次删除在后台清完前重启，留下的软删 workbook 在这里补删。"""
+        db = SessionLocal()
+        try:
+            # 有正在进行的导入就先让路：两边都写同一个库，清理会把导入拖慢
+            busy = db.query(Workbook).filter(
+                Workbook.status == "processing", Workbook.deleted_at.is_(None)).count()
+            if busy:
+                safe_print(f"[DataService] 有 {busy} 个导入进行中，延后清理软删数据")
+                return
+            pending = [row[0] for row in db.query(Workbook.id).filter(
+                Workbook.deleted_at.isnot(None)).all()]
+        except Exception:  # noqa: BLE001
+            pending = []
+        finally:
+            db.close()
+        for data_id in pending:
+            self._schedule_workbook_delete(data_id)
+
+    @staticmethod
+    def _delete_rows_batched(model, id_column, workbook_id: str) -> int:
+        """按主键分批删除某张百万级行表，每批短事务+独立连接，返回删除行数。
+
+        单事务大批量 DELETE 会长时间持有 SQLite 写锁，让 get_current_user 里的
+        同步 commit 卡住整个事件循环；小批+批间让出写窗口可避免这种全局停摆。
+        """
+        total = 0
+        while True:
+            db = SessionLocal()
+            try:
+                batch = [row[0] for row in db.query(id_column).filter(
+                    model.workbook_id == workbook_id).limit(20000).all()]
+                if not batch:
+                    break
+                total += db.query(model).filter(
+                    id_column.in_(batch)).delete(synchronize_session=False)
+                db.commit()
+            finally:
+                db.close()  # 每批归还连接，避免连接池被清理线程长期占满
+            # 留出写窗口，避免清理期间其它请求排队超时
+            time.sleep(0.3)
+        return total
+
+    def _schedule_workbook_delete(self, data_id: str) -> None:
+        """后台分批物理删除已软删的 workbook 及其行数据。
+
+        指标/邻区/外部行表可达数百万行，同步 DELETE 会把请求拖到 120 秒代理超时
+        并锁住整个数据库；这里按主键小批删除、每批用独立短连接（不长期占用连接池）、
+        全局串行执行并限速，删完行数据后再删 workbook 本身。
+        """
+        def _run() -> None:
+            with _ROW_DELETE_LOCK:
+                try:
+                    deleted_metrics = self._delete_rows_batched(
+                        StationMetricRow, StationMetricRow.id, data_id)
+                    deleted_neighbors = self._delete_rows_batched(
+                        StationNeighborRow, StationNeighborRow.id, data_id)
+                    deleted_external = self._delete_rows_batched(
+                        StationExternalRow, StationExternalRow.id, data_id)
+                    db = SessionLocal()
+                    try:
+                        # 这几张表行数较少，单事务删除即可；外键子表须先于 workbook 删除
+                        db.query(StationParamRow).filter(
+                            StationParamRow.workbook_id == data_id).delete(synchronize_session=False)
+                        db.query(StationAlarmRow).filter(
+                            StationAlarmRow.workbook_id == data_id).delete(synchronize_session=False)
+                        db.query(Sector).filter(
+                            Sector.workbook_id == data_id).delete(synchronize_session=False)
+                        db.query(Site).filter(Site.workbook_id == data_id).delete(synchronize_session=False)
+                        db.query(Workbook).filter(Workbook.id == data_id).delete(synchronize_session=False)
+                        db.commit()
+                    finally:
+                        db.close()
+                    safe_print(
+                        f"[DataService] 后台清理完成: {data_id}"
+                        f"（指标行 {deleted_metrics}，邻区行 {deleted_neighbors}，外部行 {deleted_external}）")
+                except Exception as e:  # noqa: BLE001
+                    safe_print(f"[DataService] 后台清理失败 {data_id}: {e}")
+
+        # 测试里同步执行：daemon 线程会在用例结束后继续写共享测试库，干扰后续用例
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            _run()
+            return
+        threading.Thread(target=_run, daemon=True, name=f"wb-del-{data_id[:8]}").start()
 
     def preview_data(self, data_id: str, rows: int = 100) -> Optional[Dict]:
         """预览数据（优先 SQLite，回退到 Excel 文件读取）"""
@@ -7935,7 +8646,8 @@ class DataService:
             results = []
 
             # 1) Workbooks (Excel 工参)
-            q_wb = db.query(Workbook).order_by(Workbook.created_at.desc())
+            q_wb = db.query(Workbook).filter(
+                Workbook.deleted_at.is_(None)).order_by(Workbook.created_at.desc())
             f_wb = group_sql_filter(Workbook.city, Workbook.operator, user)
             if f_wb is not None:
                 q_wb = q_wb.filter(f_wb)

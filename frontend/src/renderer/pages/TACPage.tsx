@@ -77,6 +77,15 @@ const MAX_ERRORS = 5
 
 type WizardStep = 'idle' | 'task_created' | 'params_set' | 'cells_selected' | 'executing' | 'completed'
 
+/** TAC核查专用步骤标签：第二步显示“算法参数”，与规划类任务区分 */
+const TAC_CHECK_STEPS = [
+  { key: 'new_task', labelKey: 'common.newTask', fallback: '新建' },
+  { key: 'params', labelKey: 'pciCheck.algorithmParams', fallback: '算法参数' },
+  { key: 'cells', labelKey: 'pci.cellSelection', fallback: '选择小区' },
+  { key: 'execute', labelKey: 'common.execute', fallback: '执行' },
+  { key: 'done', labelKey: 'common.completed', fallback: '完成' },
+]
+
 export function TACPage() {
   const perfRef = useRef({ mountTime: performance.now(), renderCount: 0, firstCommitLogged: false })
   perfRef.current.renderCount++
@@ -1170,10 +1179,11 @@ export function TACPage() {
                     : 4
                   }
                   executingProgress={wizardStep === 'executing' ? (taskResult?.progress ?? 0) : undefined}
+                  steps={TAC_CHECK_STEPS}
                 />
                 {/* 每步仅渲染当前操作卡片，居中显示 */}
-                <div className="flex-1 min-h-0 overflow-y-auto flex justify-center px-4">
-                  <div className="w-full max-w-3xl py-2 flex flex-col gap-4 min-h-0">
+                <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center pt-6">
+                  <div className="w-full flex flex-col min-h-0">
                     {/* 步骤1：任务名称卡片 */}
                     {(wizardStep === 'idle' || wizardStep === 'task_created') && (
                     <div className="bg-card border border-border rounded-xl p-6 w-full">
@@ -1251,7 +1261,9 @@ export function TACPage() {
                         onDownloadCellTemplate={wizardStep === 'cells_selected' ? handleDownloadCellTemplate : undefined}
                         uploading={cellFileUploading}
                         disabled={wizardStep !== 'cells_selected' || isRunning}
-                        columnLabels={{ siteId: t('tac.siteId') || '基站ID', cellId: t('tac.cellId') || '小区ID', cellName: t('tac.cellName') || '小区名称', cellFreq: t('tac.cellFreq') || '频点', cellPci: t('tac.cellPci') || 'PCI', cellLng: t('tac.cellLng') || '经度', cellLat: t('tac.cellLat') || '纬度', selectAll: t('tac.selectAll') || '全选', clearSelections: t('tac.clearSelections') || '清空选择', uploadCellFile: t('tac.uploadCellFile') || '上传待规划小区文件', downloadCellTemplate: t('tac.downloadCellTemplate') || '下载待规划小区模板' }}
+                        showFullParamColumns
+                        enableColumnSearch
+                        columnLabels={{ search: t('common.search') || '搜索', siteId: t('tac.siteId') || '基站ID', cellId: t('tac.cellId') || '小区ID', cellName: t('tac.cellName') || '小区名称', cellFreq: t('tac.cellFreq') || '频点', cellPci: t('tac.cellPci') || 'PCI', operator: t('common.operator') || '运营商', district: t('common.district') || '区县', vendor: t('common.vendor') || '厂家', cellLng: t('tac.cellLng') || '经度', cellLat: t('tac.cellLat') || '纬度', selectAll: t('tac.selectAll') || '全选', clearSelections: t('tac.clearSelections') || '清空选择', uploadCellFile: t('tac.uploadCellFile') || '上传待规划小区文件', downloadCellTemplate: t('tac.downloadCellTemplate') || '下载待规划小区模板' }}
                       />
                       </div>
                     </div>

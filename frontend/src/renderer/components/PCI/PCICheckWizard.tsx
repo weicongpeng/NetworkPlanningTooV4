@@ -213,6 +213,7 @@ export function PCICheckWizard(props: PCICheckWizardProps) {
                 uploading={cellFileUploading}
                 disabled={wizardStep !== 'cells_selected' || isRunning}
                 enableColumnSearch
+                showFullParamColumns
                 columnLabels={{
                   search: t('pciCheck.search') || '搜索',
                   siteId: t('pciCheck.siteId') || '基站ID',
@@ -220,6 +221,9 @@ export function PCICheckWizard(props: PCICheckWizardProps) {
                   cellName: t('pciCheck.cellName') || '小区名称',
                   cellFreq: t('pciCheck.cellFreq') || '频点',
                   cellPci: t('pciCheck.cellPci') || 'PCI',
+                  operator: t('common.operator') || '运营商',
+                  district: t('common.district') || '区县',
+                  vendor: t('common.vendor') || '厂家',
                   cellLng: t('pciCheck.cellLng') || '经度',
                   cellLat: t('pciCheck.cellLat') || '纬度',
                   selectAll: t('pciCheck.selectAll') || '全选',

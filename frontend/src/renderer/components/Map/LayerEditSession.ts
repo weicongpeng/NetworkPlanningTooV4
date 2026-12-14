@@ -16,7 +16,7 @@
  */
 import L from 'leaflet'
 import i18n from '../../i18n'
-import { useLayerEditStore, type CopiedFeature } from '../../store/layerEditStore'
+import { useLayerEditStore, type CopiedFeature, type FeatureMergeResult, type FeatureSplitResult } from '../../store/layerEditStore'
 import { useMapStore } from '../../store/mapStore'
 import type { DrawTool } from '@shared/types'
 import { resolvePointShape } from './MapInfoLayer'
@@ -35,6 +35,8 @@ import {
 
 const EDIT_PANE = 'nptEditPane'
 const HANDLE_PANE = 'nptEditHandlePane'
+/** 方向线 V 标记独立窗格：位于线条之上，避免线段盖住标记的一半 */
+const ARROW_PANE = 'nptLineArrowPane'
 
 const SELECT_COLOR = '#f59e0b'
 /** 节点合并：可编辑命中边框颜色（橙，与选中体系一致） */
@@ -131,9 +133,9 @@ export class LayerEditSession {
   private handleGroup: L.LayerGroup
   /** 线要素命中代理层：透明加粗线转发点击事件（原生 SVG 细线极难点中） */
   private hitGroup: L.LayerGroup
-  /** 线要素方向箭头装饰层（"带方向线段的线"样式；divIcon 标记，不参与命中） */
+  /** 线要素方向箭头装饰层（"方向线"样式；divIcon 标记，不参与命中） */
   private lineArrowGroup: L.LayerGroup
-  /** 当前工作集中"带方向线段"的线要素渲染层（rebuild 时收集，选中态切换仅重画这些） */
+  /** 当前工作集中"方向线"的线要素渲染层（rebuild 时收集，选中态切换仅重画这些） */
   private arrowLineLeaves: any[] = []
   private layerId: string | null = null
   private selectedEditId: string | null = null
@@ -213,6 +215,8 @@ export class LayerEditSession {
   private pointerDownPt: L.Point | null = null
 
   private boundMapClick: (e: L.LeafletMouseEvent) => void
+  /** 缩放结束后按屏幕像素重建方向箭头，保持视觉间距恒定 */
+  private boundZoomArrows: () => void
   private boundMouseMove: (e: L.LeafletMouseEvent) => void
   private boundDblClick: (e: L.LeafletMouseEvent) => void
   private boundContextMenu: (e: L.LeafletMouseEvent) => void
@@ -233,6 +237,11 @@ export class LayerEditSession {
       hpane.style.zIndex = '660'
       hpane.style.pointerEvents = 'auto'
     }
+    if (!map.getPane(ARROW_PANE)) {
+      const apane = map.createPane(ARROW_PANE)
+      apane.style.zIndex = '655'
+      apane.style.pointerEvents = 'none'
+    }
     this.handleGroup = L.layerGroup().addTo(map)
     this.hitGroup = L.layerGroup().addTo(map)
     this.lineArrowGroup = L.layerGroup().addTo(map)
@@ -251,6 +260,7 @@ export class LayerEditSession {
     }
     if (useLayerEditStore.getState().nodeMergeMode) this.setNodeMergeMode(true)
     this.boundMapClick = (e) => this.handleMapClick(e)
+    this.boundZoomArrows = () => this.rebuildLineArrows()
     this.boundMouseMove = (e) => this.handleMouseMove(e)
     this.boundDblClick = (e) => this.handleDblClick(e)
     this.boundContextMenu = (e) => this.handleContextMenu(e)
@@ -260,6 +270,7 @@ export class LayerEditSession {
     this.boundMergeMouseDown = (e) => this.handleMergeMouseDown(e)
     this.boundMergeMouseUp = (e) => this.handleMergeMouseUp(e)
     map.on('click', this.boundMapClick)
+    map.on('zoomend', this.boundZoomArrows)
     map.on('mousemove', this.boundMouseMove)
     map.on('dblclick', this.boundDblClick)
     map.on('contextmenu', this.boundContextMenu)
@@ -345,7 +356,11 @@ export class LayerEditSession {
     if (!sameLayer) this.stopDraw()
     // 同一图层内的要素变化（拖拽/删除/插入顶点、撤销）仅重建，保留选中与顶点把手；
     // 切换图层时才清空选中。
-    if (!sameLayer) this.deselect()
+    if (!sameLayer) {
+      this.deselect()
+      // 切换编辑层时旧层的圈选集合失效，不清会导致新层右键拿到陈旧 editId
+      this.clearShapeSelection()
+    }
     this.rebuild()
   }
 
@@ -368,6 +383,7 @@ export class LayerEditSession {
   destroy() {
     this.clear()
     this.map.off('click', this.boundMapClick)
+    this.map.off('zoomend', this.boundZoomArrows)
     this.map.off('mousemove', this.boundMouseMove)
     this.map.off('dblclick', this.boundDblClick)
     this.map.off('contextmenu', this.boundContextMenu)
@@ -709,7 +725,7 @@ export class LayerEditSession {
     // 线要素命中代理：原生 SVG 路径命中区域 ≈ 线宽（默认 2.5px），细线极难点中。
     // 叠加一条完全透明（opacity:0 不影响事件命中）、14px+ 加粗的同形折线转发事件；
     // 不可用 0.01：道路中心线等密集线图层，半透明黑色粗边叠加会形成沿线阴影。
-    // 同时收集"带方向线段"的线要素，供下方方向箭头渲染（选中态切换只需重画这些）。
+    // 同时收集"方向线"的线要素，供下方方向箭头渲染（选中态切换只需重画这些）。
     this.hitGroup.clearLayers()
     this.arrowLineLeaves = []
     this.editLayer.eachLayer((leaf: any) => {
@@ -735,10 +751,17 @@ export class LayerEditSession {
       const leaf = this.findLeafLayer(this.selectedEditId)
       if (leaf) this.showHandles(leaf)
     }
+    // 圈选高亮层持有几何副本，rebuild 重画要素后旧几何会残留（移动线段见旧轨迹）。
+    // 按当前工作集几何重画，不动 shapeSelectedIds（选中集合与计数不变）。
+    if (this.shapeSelectedIds.size > 0) {
+      this.showShapeSelectionHighlight(this.shapeSelectedFeatures())
+    } else {
+      this.clearShapeSelectLayer()
+    }
   }
 
   /**
-   * 重建"带方向线段的线"箭头装饰（候选要素由 rebuild 时的 arrowLineLeaves 提供）。
+   * 重建"方向线"箭头装饰（候选要素由 rebuild 时的 arrowLineLeaves 提供）。
    * 箭头用线色渲染，选中时随线条一起变为选中色。
    */
   private rebuildLineArrows() {
@@ -755,7 +778,8 @@ export class LayerEditSession {
       const markers = buildLineArrows(leaf.getLatLngs(), {
         color,
         opacity: st.opacity ?? 0.95,
-        pane: EDIT_PANE,
+        pane: ARROW_PANE,
+        map: this.map,
       })
       for (const m of markers) this.lineArrowGroup.addLayer(m)
     }
@@ -788,6 +812,11 @@ export class LayerEditSession {
       // 拖动不选中：在图形上按住拖动（位移超阈值）后浏览器仍补发 click，
       // 该手势视为拖动，不选中要素（选中只由"点击"触发）
       if (this.isDragGesture(e)) return
+      // Shift+点击：加入/移出多选集合（"要素合并/拆分"的选区，与圈选共用），不动单选把手
+      if (editId && e.originalEvent?.shiftKey) {
+        this.toggleShapeSelected(editId)
+        return
+      }
       this.select(editId, realLeaf)
     })
     // 按住左键拖动整体移位（编辑态 + "选择"工具激活 + 非绘制 + 非手形工具）。
@@ -805,6 +834,9 @@ export class LayerEditSession {
     // 双击要素（"选择"工具激活时）弹出图形属性 + 风格配置
     target.on('dblclick', (e: any) => {
       L.DomEvent.stopPropagation(e)
+      // 阻止浏览器 dblclick 默认选词：弹窗在 handler 里同步渲染，若不清掉，
+      // 原生选区会落到新出现的属性标签上，表现为所有标签被高亮选中。
+      L.DomEvent.preventDefault(e.originalEvent || e)
       if (this.drawTool !== 'none' || !this.selectMode) return
       this.select(editId, realLeaf)
       useLayerEditStore.getState().setInspectFeature({
@@ -1764,6 +1796,90 @@ export class LayerEditSession {
   clearShapeSelection() {
     this.shapeSelectedIds.clear()
     this.clearShapeSelectLayer()
+  }
+
+  /** 多选集合变化回调（OnlineMap 据此同步底部提示条的计数/删除按钮） */
+  onShapeSelectionChange: ((items: CopiedFeature[]) => void) | null = null
+
+  /** 多选集合中的要素（按工作集顺序） */
+  private shapeSelectedFeatures(): any[] {
+    if (!this.layerId) return []
+    const ws = useLayerEditStore.getState().getWorkspace(this.layerId)
+    if (!ws) return []
+    return (ws.features as any[]).filter((f: any) => this.shapeSelectedIds.has(f.properties?._editId))
+  }
+
+  /** Shift+点击切换某要素的多选成员资格，并重画高亮、通知外部计数。 */
+  private toggleShapeSelected(editId: string) {
+    if (this.shapeSelectedIds.has(editId)) this.shapeSelectedIds.delete(editId)
+    else this.shapeSelectedIds.add(editId)
+    const hits = this.shapeSelectedFeatures()
+    this.showShapeSelectionHighlight(hits)
+    this.onShapeSelectionChange?.(hits.map((f: any) => ({ geometry: f.geometry, properties: f.properties || {} })))
+  }
+
+  /**
+   * "要素合并/拆分"的选区：多选集合（圈选 / Shift+点击）∪ 当前单选要素，按工作集顺序。
+   * 单选要素计入是为了"点选一个 + Shift 点选另一个"这类混用选法也能凑齐 2 个。
+   */
+  getSelectedEditIds(): string[] {
+    if (!this.layerId) return []
+    const ws = useLayerEditStore.getState().getWorkspace(this.layerId)
+    if (!ws) return []
+    const ids = new Set(this.shapeSelectedIds)
+    if (this.selectedEditId) ids.add(this.selectedEditId)
+    return (ws.features as any[])
+      .map((f: any) => f.properties?._editId as string)
+      .filter((id: string) => !!id && ids.has(id))
+  }
+
+  /**
+   * 风格配置入口：右键需命中"已选中集合中的要素"，选中≥1个即可，几何类型须一致。
+   * 混合类型拒绝（点样式套到面上无意义），由调用方给出提示。
+   * @returns 命中时返回 editIds + 代表要素（首个选中要素），否则 null
+   */
+  getBatchStyleSource(latLng: L.LatLng): { editIds: string[]; geometry: any; properties: Record<string, any> } | null {
+    const editIds = this.getSelectedEditIds()
+    if (editIds.length < 1) return null
+    // 右键必须落在已选中要素上（弱命中 border 也算，与点选口径一致）
+    const hitIds = new Set(
+      this.getFeaturesAtPoint(latLng).map((h) => h.properties?._editId).filter(Boolean),
+    )
+    if (!editIds.some((id) => hitIds.has(id))) return null
+    if (!this.layerId) return null
+    const ws = useLayerEditStore.getState().getWorkspace(this.layerId)
+    if (!ws) return null
+    const idSet = new Set(editIds)
+    const picked = (ws.features as any[]).filter((f: any) => idSet.has(f.properties?._editId))
+    const kinds = new Set(picked.map((f: any) => geomKind(f.geometry?.type || 'Point')))
+    if (kinds.size !== 1) return null
+    const first = picked[0]
+    return { editIds, geometry: first.geometry, properties: first.properties || {} }
+  }
+
+  /** 要素合并：选中要素拼成一个多部件要素。成功后清空选区与单选。 */
+  mergeSelectedFeatures(): FeatureMergeResult | null {
+    if (!this.layerId) return null
+    const r = useLayerEditStore.getState().mergeFeatures(this.layerId, this.getSelectedEditIds())
+    if (r.ok) this.afterMergeSplit()
+    return r
+  }
+
+  /** 要素拆分（合并的逆操作）：选中多部件要素按部件拆回独立要素。 */
+  splitSelectedFeatures(): FeatureSplitResult | null {
+    if (!this.layerId) return null
+    const r = useLayerEditStore.getState().splitFeatures(this.layerId, this.getSelectedEditIds())
+    if (r.ok) this.afterMergeSplit()
+    return r
+  }
+
+  /** 合并/拆分成功后的会话收尾：保留要素的 _editId 可能不在原选区，整体清空选中态。 */
+  private afterMergeSplit() {
+    this.deselect()
+    this.clearShapeSelection()
+    this.onShapeSelectionChange?.([])
+    // store 写入已触发一次 rebuild；此处再建一次保证选中样式/把手/高亮全部清除
+    this.rebuild()
   }
 
   /** 仅移除圈选高亮图层（保留选中集合）——showShapeSelectionHighlight 重画前用。 */

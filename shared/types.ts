@@ -72,6 +72,8 @@ export interface DesktopReleaseInfo {
   created_by?: string | null
   created_at: string
   updated_at?: string | null
+  /** 安装包文件的生成时间（mtime），用于列表“时间”列 */
+  file_time?: string | null
   /** 安装包文件已不在磁盘上（手工清理/迁移）→ 不可用于 OTA */
   file_missing?: boolean
 }
@@ -182,7 +184,7 @@ export interface DataItem {
   status: 'processing' | 'ready' | 'error'
   metadata?: Record<string, any>
   originalPath?: string
-  fileType?: 'full_params' | 'current_params' | 'target_cells' | 'tac_layer' | 'mapinfo_layer' | 'geo_data' | 'default'
+  fileType?: 'full_params' | 'current_params' | 'target_cells' | 'map_layer' | 'tac_layer' | 'mapinfo_layer' | 'geo_data' | 'default'
   geometryType?: 'point' | 'sector' | 'polygon'
   sourceType?: 'excel' | 'mapinfo'
   subType?: string
@@ -328,6 +330,8 @@ export interface NeighborResult {
   totalSectors: number
   totalNeighbors: number
   avgNeighbors: number
+  skippedCells?: SkippedCellInfo[]
+  skippedCount?: number
   results: SiteNeighborResult[]
   startTime: string
   endTime?: string
@@ -717,7 +721,7 @@ export interface LineDrawStyle {
    * 图形样式：'line' 直线 / 'curve' 曲线（绘制时按 Catmull-Rom 加密几何）
    */
   shape?: 'line' | 'curve'
-  /** 带方向线段的线：沿线渲染方向箭头（本软件渲染，TAB/MIF 内仍为普通线） */
+  /** 形状下拉的“方向线”：沿线渲染方向箭头（本软件渲染，TAB/MIF 内仍为普通线） */
   arrow?: boolean
 }
 export interface PolygonDrawStyle {

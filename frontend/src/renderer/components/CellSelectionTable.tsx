@@ -1,102 +1,133 @@
 /**
  * CellSelectionTable - 小区选择表格（虚拟滚动版）
  *
- * 优势：
- * - 仅渲染可视区域内的行（约25行+5行缓冲），而非全量渲染
- * - 支持搜索过滤、全选/取消全选
- * - 统一的样式和交互，与规划结果表格风格一致
+ * 列配置驱动表头/过滤行/数据行，保证三类行始终对齐；
+ * 列宽按当前小区列表的最长内容测算，避免固定宽度截断或错位。
  */
-
 import { useState, useRef, useCallback, useMemo, useEffect } from 'react'
 import { Search, Loader2, Check, Upload, Download, Play } from 'lucide-react'
 import { btn } from '../utils/buttonStyles'
 
 const ITEM_HEIGHT = 40
 const OVERSCAN = 5
+const CHECKBOX_WIDTH = 40
 
 export interface CellSector {
   id: string
+  cellId?: string
   siteId?: string
   name?: string
   frequency?: number
   pci?: number
+  operator?: string
+  secondGroup?: string
+  firstGroup?: string
   longitude?: number | null
   latitude?: number | null
 }
 
-/** 列过滤字段 → 取值文本（大小写不敏感的模糊匹配基础） */
-const COLUMN_ACCESSORS: Record<string, (sector: CellSector) => string> = {
-  siteId: s => s.siteId ?? '',
-  cellId: s => s.id,
-  cellFreq: s => s.frequency == null ? '' : String(s.frequency),
-  cellPci: s => s.pci == null ? '' : String(s.pci),
-  cellName: s => s.name ?? '',
-  cellLng: s => s.longitude == null ? '' : String(s.longitude),
-  cellLat: s => s.latitude == null ? '' : String(s.latitude),
+type ColumnKey = 'siteId' | 'cellId' | 'operator' | 'district' | 'vendor' |
+  'cellFreq' | 'cellPci' | 'cellName' | 'cellLng' | 'cellLat'
+
+interface ColumnDef {
+  key: ColumnKey
+  fallbackLabel: string
+  fullParam?: boolean
+  mono?: boolean
+  min: number
+  max: number
+  accessor: (sector: CellSector) => string
+  display?: (sector: CellSector) => string
 }
 
-/** 表头下方过滤行的列顺序与宽度，与表头保持一致 */
-const FILTER_COLUMNS: Array<{ key: string; width: string; fallbackLabel: string }> = [
-  { key: 'siteId', width: 'w-[80px] shrink-0', fallbackLabel: '基站ID' },
-  { key: 'cellId', width: 'w-[80px] shrink-0', fallbackLabel: '小区ID' },
-  { key: 'cellFreq', width: 'w-[90px] shrink-0', fallbackLabel: '频点' },
-  { key: 'cellPci', width: 'w-[70px] shrink-0', fallbackLabel: 'PCI' },
-  { key: 'cellName', width: 'flex-1 min-w-0', fallbackLabel: '小区名称' },
-  { key: 'cellLng', width: 'w-[95px] shrink-0', fallbackLabel: '经度' },
-  { key: 'cellLat', width: 'w-[85px] shrink-0', fallbackLabel: '纬度' },
+const formatCoord = (v?: number | null) =>
+  v != null && isFinite(v) ? v.toFixed(6) : '-'
+
+const COLUMNS: ColumnDef[] = [
+  { key: 'siteId', fallbackLabel: '基站ID', mono: true, min: 80, max: 220,
+    accessor: s => s.siteId ?? '', display: s => s.siteId || 'N/A' },
+  { key: 'cellId', fallbackLabel: '小区ID', mono: true, min: 80, max: 220,
+    accessor: s => s.cellId ?? s.id.split('_').pop() ?? '',
+    display: s => s.cellId ?? s.id.split('_').pop() ?? s.id },
+  { key: 'operator', fallbackLabel: '运营商', fullParam: true, min: 70, max: 220,
+    accessor: s => s.operator ?? '', display: s => s.operator || '-' },
+  { key: 'district', fallbackLabel: '区县', fullParam: true, min: 70, max: 220,
+    accessor: s => s.secondGroup ?? '', display: s => s.secondGroup || '-' },
+  { key: 'vendor', fallbackLabel: '厂家', fullParam: true, min: 90, max: 260,
+    accessor: s => s.firstGroup ?? '', display: s => s.firstGroup || '-' },
+  { key: 'cellFreq', fallbackLabel: '频点', mono: true, min: 90, max: 220,
+    accessor: s => s.frequency == null ? '' : String(s.frequency),
+    display: s => s.frequency == null ? '-' : String(s.frequency) },
+  { key: 'cellPci', fallbackLabel: 'PCI', mono: true, min: 70, max: 180,
+    accessor: s => s.pci == null ? '' : String(s.pci),
+    display: s => s.pci == null ? '-' : String(s.pci) },
+  { key: 'cellName', fallbackLabel: '小区名称', min: 160, max: 520,
+    accessor: s => s.name ?? '', display: s => s.name || '-' },
+  { key: 'cellLng', fallbackLabel: '经度', mono: true, min: 100, max: 220,
+    accessor: s => s.longitude == null ? '' : String(s.longitude),
+    display: s => formatCoord(s.longitude) },
+  { key: 'cellLat', fallbackLabel: '纬度', mono: true, min: 90, max: 220,
+    accessor: s => s.latitude == null ? '' : String(s.latitude),
+    display: s => formatCoord(s.latitude) },
 ]
 
+const DEFAULT_LABELS: Record<ColumnKey, string> = {
+  siteId: '基站ID',
+  cellId: '小区ID',
+  operator: '运营商',
+  district: '区县',
+  vendor: '厂家',
+  cellFreq: '频点',
+  cellPci: 'PCI',
+  cellName: '小区名称',
+  cellLng: '经度',
+  cellLat: '纬度',
+}
+
+let measureContext: CanvasRenderingContext2D | null | undefined
+function measureTextWidth(text: string): number {
+  if (measureContext === undefined) {
+    try {
+      measureContext = document.createElement('canvas').getContext('2d')
+      if (measureContext) measureContext.font = '12px sans-serif'
+    } catch {
+      measureContext = null
+    }
+  }
+  if (measureContext) return Math.ceil(measureContext.measureText(text).width)
+  // jsdom/无 canvas 环境按字符宽度估算：中文按 12px，其它按 7px
+  return Math.ceil([...text].reduce((sum, char) =>
+    sum + (/[\u4e00-\u9fa5]/.test(char) ? 12 : 7), 0))
+}
+
 export interface CellSelectionTableProps {
-  /** 当前网络类型的小区列表 */
   sectors: CellSector[]
-  /** 已选中小区ID的Set */
   selectedCellIds: Set<string>
-  /** 切换小区选中状态 */
   onToggleCell: (cellId: string) => void
-  /** 全选回调（传入当前搜索过滤后的小区ID列表） */
   onSelectAll: (filteredIds: string[]) => void
-  /** 清空选择回调 */
   onClearSelections: () => void
-  /** 选中数量展示文本（可选） */
   selectedCountText?: string
-  /** 搜索框占位文本（可选） */
   searchPlaceholder?: string
-  /** 是否启用「搜索」按钮 + 表头下方按列模糊过滤（默认关闭，保持其他页面原样） */
+  /** 是否启用「搜索」按钮 + 表头下方按列模糊过滤 */
   enableColumnSearch?: boolean
-  /** 加载状态 */
+  /** 是否展示全量工参扩展列：运营商 / 区县 / 厂家 */
+  showFullParamColumns?: boolean
   loading?: boolean
-  /** 列标题文本（可选，用于国际化） */
-  columnLabels?: {
-    siteId: string
-    cellId: string
-    cellName: string
-    cellFreq: string
-    cellPci: string
-    cellLng?: string
-    cellLat?: string
-    selectAll: string
-    clearSelections: string
+  columnLabels?: Partial<Record<ColumnKey, string>> & {
+    selectAll?: string
+    clearSelections?: string
     uploadCellFile?: string
     downloadCellTemplate?: string
     search?: string
   }
-  /** 上传待规划小区文件回调 */
   onUploadCellFile?: () => void
-  /** 下载待规划小区模板回调 */
   onDownloadCellTemplate?: () => void
-  /** 上传中状态 */
   uploading?: boolean
-  /** 执行按钮回调 */
   onExecute?: () => void
-  /** 执行按钮标签 */
   executeLabel?: string
-  /** 执行按钮是否禁用 */
   executeDisabled?: boolean
-  /** 任务是否正在执行中 */
   isExecuting?: boolean
-  /** 执行进度 (0-100) */
   executionProgress?: number
-  /** 禁用交互（执行中禁止勾选操作） */
   disabled?: boolean
 }
 
@@ -109,6 +140,7 @@ export const CellSelectionTable = ({
   selectedCountText,
   searchPlaceholder = '搜索基站ID、小区ID或名称...',
   enableColumnSearch = false,
+  showFullParamColumns = false,
   loading = false,
   columnLabels,
   onUploadCellFile,
@@ -127,32 +159,56 @@ export const CellSelectionTable = ({
   const [scrollTop, setScrollTop] = useState(0)
   const containerRef = useRef<HTMLDivElement>(null)
 
-  // 搜索过滤：全局关键字 + 按列模糊匹配
+  const columns = useMemo(
+    () => COLUMNS.filter(col => !col.fullParam || showFullParamColumns),
+    [showFullParamColumns]
+  )
+  const labelsKey = JSON.stringify(columnLabels || {})
+  const colLabels = useMemo(
+    () => ({ ...DEFAULT_LABELS, ...(columnLabels || {}) }),
+    // 页面通常内联传入 columnLabels；用内容键避免勾选行时重复测算 19k 小区列宽
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [labelsKey]
+  )
+  const labelOf = (col: ColumnDef) => colLabels[col.key] || col.fallbackLabel
+
+  // 列宽按表头 + 当前列表最长内容测算，三类行共用同一宽度
+  const columnWidths = useMemo(() => {
+    const widths: Record<string, number> = {}
+    for (const col of columns) {
+      let max = measureTextWidth(labelOf(col)) + 28
+      for (const sector of sectors) {
+        max = Math.max(max, measureTextWidth(col.display?.(sector) ?? col.accessor(sector)) + 28)
+      }
+      widths[col.key] = Math.min(Math.max(max, col.min), col.max)
+    }
+    return widths
+  }, [columns, sectors, colLabels])
+  const tableWidth = CHECKBOX_WIDTH + columns.reduce((sum, col) => sum + columnWidths[col.key], 0)
+  const cellStyle = (key: ColumnKey) => ({
+    width: columnWidths[key],
+    minWidth: columnWidths[key],
+    maxWidth: columnWidths[key],
+    flexShrink: 0,
+  })
+
   const filtered = useMemo(() => {
-    const globalQuery = searchValue.toLowerCase()
-    const activeColumns = Object.entries(columnFilters).filter(([, value]) => value.trim())
-    if (!globalQuery && activeColumns.length === 0) return sectors
+    const query = searchValue.toLowerCase()
+    const active = Object.entries(columnFilters).filter(([, value]) => value.trim())
+    if (!query && active.length === 0) return sectors
     return sectors.filter(s => {
-      if (globalQuery && !(
-        (s.siteId || '').toLowerCase().includes(globalQuery) ||
-        s.id.toLowerCase().includes(globalQuery) ||
-        (s.name || '').toLowerCase().includes(globalQuery)
-      )) return false
-      return activeColumns.every(([key, value]) =>
-        COLUMN_ACCESSORS[key](s).toLowerCase().includes(value.trim().toLowerCase())
+      if (query && !columns.some(col => col.accessor(s).toLowerCase().includes(query))) return false
+      return active.every(([key, value]) =>
+        (COLUMNS.find(col => col.key === key)?.accessor(s) ?? '').toLowerCase().includes(value.trim().toLowerCase())
       )
     })
-  }, [sectors, searchValue, columnFilters])
+  }, [sectors, searchValue, columnFilters, columns])
 
-  // 虚拟滚动计算 —— 当过滤后结果能完全显示时，直接渲染全部（无需滚动）
   const { visibleData, totalHeight, offsetY } = useMemo(() => {
     if (filtered.length === 0) return { visibleData: [] as CellSector[], totalHeight: 0, offsetY: 0 }
     const containerHeight = containerRef.current?.clientHeight || 600
     const totalH = filtered.length * ITEM_HEIGHT
-    // 内容高度 ≤ 容器高度：渲染全部，无需虚拟滚动
-    if (totalH <= containerHeight) {
-      return { visibleData: filtered, totalHeight: totalH, offsetY: 0 }
-    }
+    if (totalH <= containerHeight) return { visibleData: filtered, totalHeight: totalH, offsetY: 0 }
     const startIdx = Math.max(0, Math.floor(scrollTop / ITEM_HEIGHT) - OVERSCAN)
     const endIdx = Math.min(
       filtered.length,
@@ -161,11 +217,10 @@ export const CellSelectionTable = ({
     return {
       visibleData: filtered.slice(startIdx, endIdx),
       totalHeight: totalH,
-      offsetY: startIdx * ITEM_HEIGHT
+      offsetY: startIdx * ITEM_HEIGHT,
     }
   }, [filtered, scrollTop])
 
-  // 搜索时重置滚动位置
   useEffect(() => {
     setScrollTop(0)
     if (containerRef.current) containerRef.current.scrollTop = 0
@@ -174,22 +229,6 @@ export const CellSelectionTable = ({
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     setScrollTop(e.currentTarget.scrollTop)
   }, [])
-
-  const colLabels = columnLabels ?? {
-    siteId: '基站ID',
-    cellId: '小区ID',
-    cellName: '小区名称',
-    cellFreq: '频点',
-    cellPci: 'PCI',
-    cellLng: '经度',
-    cellLat: '纬度',
-    selectAll: '全选',
-    clearSelections: '清空选择'
-  }
-
-  // 经纬度格式化：6 位小数，无效值显示 '-'
-  const formatCoord = (v?: number | null) =>
-    v != null && isFinite(v) ? v.toFixed(6) : '-'
 
   if (loading) {
     return (
@@ -200,14 +239,12 @@ export const CellSelectionTable = ({
     )
   }
 
-  // 判断当前搜索过滤后的小区是否都已选中
   const allSelected = filtered.length > 0 && filtered.every(s => selectedCellIds.has(s.id))
   const someSelected = filtered.some(s => selectedCellIds.has(s.id))
   const noneSelected = !someSelected
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      {/* 操作栏：搜索 + 选中计数 */}
       <div className="flex items-center gap-2 mb-2 shrink-0">
         <div className="relative flex-1 min-w-0">
           <Search size={14} className="absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
@@ -226,7 +263,9 @@ export const CellSelectionTable = ({
               setColumnSearchEnabled(prev => !prev)
             }}
             className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs transition-colors shrink-0 ${
-              columnSearchEnabled ? 'bg-primary text-primary-foreground hover:bg-primary/90' : 'bg-card border border-border hover:bg-muted/80'
+              columnSearchEnabled
+                ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+                : 'bg-card border border-border hover:bg-muted/80'
             }`}
             title={columnLabels?.search || '搜索'}
           >
@@ -257,8 +296,6 @@ export const CellSelectionTable = ({
         <span className="text-xs text-muted-foreground shrink-0 whitespace-nowrap">
           {selectedCountText ?? `已选中 ${selectedCellIds.size} 个小区`}
         </span>
-
-        {/* 执行按钮 */}
         {onExecute && (
           <button
             onClick={onExecute}
@@ -280,8 +317,6 @@ export const CellSelectionTable = ({
         )}
       </div>
 
-
-      {/* 表格区域：无数据才整块占位，过滤无命中时保留表头与过滤行以便修改关键字 */}
       {sectors.length === 0 ? (
         <div className="flex-1 flex items-center justify-center text-muted-foreground">
           <p>暂无小区数据</p>
@@ -290,17 +325,18 @@ export const CellSelectionTable = ({
         <div
           ref={containerRef}
           onScroll={handleScroll}
-          data-npt-div-table
           className="overflow-y-auto overflow-x-auto rounded-lg border border-border flex-1 min-h-0"
         >
           <div
-            className="relative w-full"
-            style={{ height: totalHeight, minHeight: '100%' }}
+            className="relative"
+            style={{ height: totalHeight, minHeight: '100%', width: tableWidth, minWidth: '100%' }}
           >
-            {/* 固定表头，使用 sticky 定位 */}
             <div className="sticky top-0 z-10 bg-background border-b border-border shadow-sm">
-              <div className="npt-row flex text-[10px] font-medium" data-npt-header>
-                <div className="p-2 bg-muted border-r border-border w-10 shrink-0 flex items-center justify-center">
+              <div className="npt-row flex text-[10px] font-medium" style={{ width: tableWidth }}>
+                <div
+                  className="p-2 bg-muted border-r border-border flex items-center justify-center"
+                  style={{ width: CHECKBOX_WIDTH, minWidth: CHECKBOX_WIDTH }}
+                >
                   <button
                     onClick={() => !disabled && onSelectAll(filtered.map(s => s.id))}
                     disabled={disabled}
@@ -310,32 +346,40 @@ export const CellSelectionTable = ({
                       backgroundColor: noneSelected ? 'transparent' : 'hsl(var(--primary))',
                     }}
                   >
-                    {allSelected && (
-                      <Check size={12} className="text-white" />
-                    )}
+                    {allSelected && <Check size={12} className="text-white" />}
                     {someSelected && !allSelected && (
                       <div className="w-[6px] h-[6px] bg-white rounded-[1px]" />
                     )}
                   </button>
                 </div>
-                <div className="p-2 bg-muted border-r border-border w-[80px] shrink-0">{colLabels.siteId}</div>
-                <div className="p-2 bg-muted border-r border-border w-[80px] shrink-0">{colLabels.cellId}</div>
-                <div className="p-2 bg-muted border-r border-border w-[90px] shrink-0">{colLabels.cellFreq}</div>
-                <div className="p-2 bg-muted border-r border-border w-[70px] shrink-0">{colLabels.cellPci}</div>
-                <div className="p-2 bg-muted border-r border-border flex-1 min-w-0" data-npt-flex-col>{colLabels.cellName}</div>
-                <div className="p-2 bg-muted border-r border-border w-[95px] shrink-0">{colLabels.cellLng ?? '经度'}</div>
-                <div className="p-2 bg-muted w-[85px] shrink-0">{colLabels.cellLat ?? '纬度'}</div>
+                {columns.map((col, index) => (
+                  <div
+                    key={col.key}
+                    className={`p-2 bg-muted truncate ${index === columns.length - 1 ? '' : 'border-r border-border'}`}
+                    style={cellStyle(col.key)}
+                    title={labelOf(col)}
+                  >
+                    {labelOf(col)}
+                  </div>
+                ))}
               </div>
               {enableColumnSearch && columnSearchEnabled && (
-                <div className="npt-row flex text-[10px]">
-                  <div className="p-1 bg-card border-t border-r border-border w-10 shrink-0" />
-                  {FILTER_COLUMNS.map((column) => (
-                    <div key={column.key} className={`p-1 bg-card border-t border-r border-border ${column.width}`}>
+                <div className="npt-row flex text-[10px]" style={{ width: tableWidth }}>
+                  <div
+                    className="p-1 bg-card border-t border-r border-border"
+                    style={{ width: CHECKBOX_WIDTH, minWidth: CHECKBOX_WIDTH }}
+                  />
+                  {columns.map((col, index) => (
+                    <div
+                      key={col.key}
+                      className={`p-1 bg-card border-t ${index === columns.length - 1 ? '' : 'border-r border-border'}`}
+                      style={cellStyle(col.key)}
+                    >
                       <input
                         type="text"
-                        value={columnFilters[column.key] || ''}
-                        onChange={e => setColumnFilters(prev => ({ ...prev, [column.key]: e.target.value }))}
-                        aria-label={`${column.fallbackLabel}筛选`}
+                        value={columnFilters[col.key] || ''}
+                        onChange={e => setColumnFilters(prev => ({ ...prev, [col.key]: e.target.value }))}
+                        aria-label={`${col.fallbackLabel}筛选`}
                         className="w-full px-1 py-0.5 border border-border rounded text-[10px] text-foreground bg-input focus:outline-none focus:ring-1 focus:ring-primary"
                       />
                     </div>
@@ -344,16 +388,11 @@ export const CellSelectionTable = ({
               )}
             </div>
 
-            {/* 过滤无命中提示（表头保留可继续改关键字） */}
             {filtered.length === 0 && (
               <div className="p-4 text-center text-xs text-muted-foreground">无匹配小区</div>
             )}
 
-            {/* 虚拟滚动内容 */}
-            <div
-              className="w-full"
-              style={{ transform: `translateY(${offsetY}px)` }}
-            >
+            <div className="w-full" style={{ transform: `translateY(${offsetY}px)` }}>
               {visibleData.map(sector => (
                 <div
                   key={sector.id}
@@ -365,70 +404,35 @@ export const CellSelectionTable = ({
                       ? 'bg-primary/10'
                       : disabled ? 'bg-card' : 'bg-card hover:bg-muted/50'
                   }`}
-                  style={{ height: ITEM_HEIGHT }}
+                  style={{ height: ITEM_HEIGHT, width: tableWidth }}
                 >
-                  <div className="p-2 border-r border-border w-10 shrink-0 flex items-center">
+                  <div
+                    className="p-2 border-r border-border flex items-center"
+                    style={{ width: CHECKBOX_WIDTH, minWidth: CHECKBOX_WIDTH }}
+                  >
                     <div
                       className={`w-4 h-4 rounded-sm border flex items-center justify-center ${
-                        selectedCellIds.has(sector.id)
-                          ? 'bg-primary border-primary'
-                          : 'border-border'
+                        selectedCellIds.has(sector.id) ? 'bg-primary border-primary' : 'border-border'
                       }`}
                     >
-                      {selectedCellIds.has(sector.id) && (
-                        <Check size={12} className="text-white" />
-                      )}
+                      {selectedCellIds.has(sector.id) && <Check size={12} className="text-white" />}
                     </div>
                   </div>
-                  <div
-                    className="p-2 font-mono truncate border-r border-border w-[80px] shrink-0"
-                    title={sector.siteId || 'N/A'}
-                    style={{ lineHeight: `${ITEM_HEIGHT - 16}px` }}
-                  >
-                    {sector.siteId || 'N/A'}
-                  </div>
-                  <div
-                    className="p-2 font-mono truncate border-r border-border w-[80px] shrink-0"
-                    title={sector.id.split('_').pop() || sector.id}
-                    style={{ lineHeight: `${ITEM_HEIGHT - 16}px` }}
-                  >
-                    {sector.id.split('_').pop() || sector.id}
-                  </div>
-                  <div
-                    className="p-2 font-mono truncate border-r border-border w-[90px] shrink-0"
-                    title={sector.frequency != null ? String(sector.frequency) : '-'}
-                    style={{ lineHeight: `${ITEM_HEIGHT - 16}px` }}
-                  >
-                    {sector.frequency != null ? sector.frequency : '-'}
-                  </div>
-                  <div
-                    className="p-2 font-mono truncate border-r border-border w-[70px] shrink-0"
-                    title={sector.pci != null ? String(sector.pci) : '-'}
-                    style={{ lineHeight: `${ITEM_HEIGHT - 16}px` }}
-                  >
-                    {sector.pci != null ? sector.pci : '-'}
-                  </div>
-                  <div
-                    className="p-2 truncate border-r border-border flex-1 min-w-0"
-                    title={sector.name}
-                    style={{ lineHeight: `${ITEM_HEIGHT - 16}px` }}
-                  >
-                    {sector.name}
-                  </div>
-                  <div
-                    className="p-2 font-mono truncate border-r border-border w-[95px] shrink-0"
-                    title={formatCoord(sector.longitude)}
-                    style={{ lineHeight: `${ITEM_HEIGHT - 16}px` }}
-                  >
-                    {formatCoord(sector.longitude)}
-                  </div>
-                  <div
-                    className="p-2 font-mono truncate w-[85px] shrink-0"
-                    title={formatCoord(sector.latitude)}
-                    style={{ lineHeight: `${ITEM_HEIGHT - 16}px` }}
-                  >
-                    {formatCoord(sector.latitude)}
-                  </div>
+                  {columns.map((col, index) => {
+                    const text = col.display?.(sector) ?? col.accessor(sector)
+                    return (
+                      <div
+                        key={col.key}
+                        className={`p-2 truncate ${col.mono ? 'font-mono' : ''} ${
+                          index === columns.length - 1 ? '' : 'border-r border-border'
+                        }`}
+                        style={{ ...cellStyle(col.key), lineHeight: `${ITEM_HEIGHT - 16}px` }}
+                        title={text}
+                      >
+                        {text}
+                      </div>
+                    )
+                  })}
                 </div>
               ))}
             </div>

@@ -1,14 +1,33 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { View, TextInput, TouchableOpacity, Text, StyleSheet, FlatList, ActivityIndicator } from 'react-native';
-import { useMapStore } from '../../store/mapStore';
+import { useMapStore, SectorData } from '../../store/mapStore';
 export interface SearchResult {
   name: string;
   address: string;
   location: string;
   sectorId?: string;
+  /** 命中的完整小区对象,避免按可能重复的 id 回查到同站点第一个小区 */
+  sector?: SectorData;
 }
 
 type SearchMode = 'place' | 'parameter' | 'coordinate';
+
+/** 取扇形内代表点(WGS84):室外沿方位角前进 30m,室分用中心点;用于按小区几何命中 */
+function sectorAnchor(s: SectorData): [number, number] {
+  const lat = s.latitude;
+  const lng = s.longitude;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return [lng, lat];
+  const ct = s.cell_cover_type;
+  if (ct === 4 || ct === '室分' || ct === '室内') return [lng, lat];
+  const azRaw = s.azimuth == null ? 0 : Number(s.azimuth);
+  const rad = (Number.isFinite(azRaw) ? azRaw : 0) * Math.PI / 180;
+  const north = 30 * Math.cos(rad);
+  const east = 30 * Math.sin(rad);
+  return [
+    lng + east / (111320 * Math.cos(lat * Math.PI / 180)),
+    lat + north / 110540,
+  ];
+}
 
 interface SearchBarProps {
   onSearch: (keyword: string) => void;
@@ -88,12 +107,16 @@ export default function SearchBar({
             );
           })
           .slice(0, 30)
-          .map((s) => ({
-            name: s.name || '未命名小区',
-            address: `${s.networkType} | 基站: ${s.siteId || 'N/A'} | 小区ID: ${s.sectorId || 'N/A'} | PCI: ${s.pci ?? 'N/A'}`,
-            location: `${s.longitude},${s.latitude}`,
-            sectorId: s.id,
-          }));
+          .map((s) => {
+            const [lng, lat] = sectorAnchor(s);
+            return {
+              name: s.name || '未命名小区',
+              address: `${s.networkType} | 集中ID: ${s.siteId || 'N/A'} | 小区ID: ${s.sectorId || s.id || 'N/A'} | PCI: ${s.pci ?? 'N/A'}`,
+              location: `${lng},${lat}`,
+              sectorId: s.id,
+              sector: s,
+            };
+          });
       }
     } else if (mode === 'coordinate') {
       const coordMatch = kw.match(/^\s*(-?\d+\.?\d*)\s*[,，\s]\s*(-?\d+\.?\d*)\s*$/);

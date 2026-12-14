@@ -181,6 +181,8 @@ class UpdateParametersRequest(BaseModel):
     currentParamId: str
     # 默认只输出常用列；开启后输出全部列（含中兴内部引用列）
     outputAllColumns: bool = False
+    # 场景图层数据ID：未传(None)=自动匹配默认场景图层；空串=不加载；非空=用户指定图层
+    sceneLayerId: Optional[str] = None
 
 
 class MergeCurrentParamsZteRequest(BaseModel):
@@ -733,6 +735,48 @@ class PCICheckConfig(BaseModel):
     neighborAssoc: bool = Field(
         default=True,
         description="邻区关联开关：打开后冲突/混淆/模值邻区核查基于预规划同频邻区对",
+    )
+    selectedCellIds: Optional[List[str]] = Field(
+        default=None,
+        description="选中的小区ID列表（格式：siteId_sectorId）"
+    )
+
+
+# ============== 邻区核查相关 ==============
+class NeighborCheckConfig(BaseModel):
+    """邻区核查配置（邻区六规则 + 外部数据一致性）"""
+
+    networkType: NetworkType = Field(
+        default=NetworkType.LTE, description="网络类型: LTE 或 NR（一次任务只核查一个制式）"
+    )
+    maxNeighborDistanceM: float = Field(
+        default=3000.0,
+        ge=100.0,
+        le=50000.0,
+        description="过远邻区距离门限(米)，已配邻区距离超过即判过远，默认3000"
+    )
+    minNeighborCount: int = Field(
+        default=3,
+        ge=1,
+        le=64,
+        description="邻区过少门限：源邻区数小于该值(且>0)判过少，默认3"
+    )
+    maxNeighborCount: int = Field(
+        default=64,
+        ge=1,
+        le=256,
+        description="邻区过多门限：源邻区数大于该值判过多，默认64"
+    )
+    tooFarCheck: bool = Field(default=True, description="是否核查过远邻区")
+    missingCheck: bool = Field(
+        default=True, description="是否核查邻区漏配（应配参考集复用邻区规划V1算法）"
+    )
+    noneCheck: bool = Field(default=True, description="是否核查无邻区")
+    tooFewCheck: bool = Field(default=True, description="是否核查邻区过少")
+    oneWayCheck: bool = Field(default=True, description="是否核查单向邻区")
+    tooManyCheck: bool = Field(default=True, description="是否核查邻区过多")
+    externalCheck: bool = Field(
+        default=True, description="是否核查外部数据不一致（频点/TAC/PCI/带宽/PLMN，范围限勾选小区）"
     )
     selectedCellIds: Optional[List[str]] = Field(
         default=None,

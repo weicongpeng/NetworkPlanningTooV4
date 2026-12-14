@@ -10,6 +10,7 @@ from app.core.security import get_current_user
 import asyncio
 import logging
 import json
+import math
 import time
 import uuid
 import httpx
@@ -163,9 +164,7 @@ def _load_map_data_from_files(data_service, user=None) -> Dict[str, Any]:
             .all()
         )
 
-        # 构建扇区索引: {site_id_fk: [sector_dict, ...]}
-        # 同一 (站点, 小区) 只保留最新一行：历史覆盖上传曾追加写入，重复行会让
-        # 前端去重时取到旧值（地图上 PCI 与应用结果不一致）。
+        # 构建扇区索引: 同一物理小区 (站点, 小区) 只保留一行，不按 PLMN/MNC 拆分
         sectors_by_key: Dict[tuple, Dict] = {}
         for s in sectors_raw:
             if s.site_id_fk is None:
@@ -176,7 +175,8 @@ def _load_map_data_from_files(data_service, user=None) -> Dict[str, Any]:
                 "name": s.name or "",
                 "longitude": s.longitude or 0.0,
                 "latitude": s.latitude or 0.0,
-                "azimuth": s.azimuth or 0.0,
+                # 不把缺失方向角折叠成 0：0 度合法，缺失必须让小区选择阶段拦截
+                "azimuth": s.azimuth,
                 "beamwidth": s.beamwidth or 65.0,
                 "height": s.height or 30.0,
                 "pci": s.pci,
@@ -187,6 +187,9 @@ def _load_map_data_from_files(data_service, user=None) -> Dict[str, Any]:
                 "mnc": s.mnc,
                 "is_shared": s.is_shared,
                 "first_group": s.first_group,
+                "second_group": s.second_group,
+                "operator": s.operator,
+                "operator_name": s.operator_name,
             }
         sectors_by_site: Dict[int, List[Dict]] = {}
         for (site_pk, _sector_id), sec_dict in sectors_by_key.items():
@@ -294,9 +297,8 @@ async def get_cell_list(limit: int = 50000, current_user=Depends(get_current_use
 
             for sector in sectors:
                 cell_id = sector.get("id") or sector.get("cellId") or sector.get("sectorId") or ""
+                # 5G 小区选择只列物理小区，不按 PLMN/MNC 拆分；id 保持 基站ID_小区ID
                 unique_key = f"{site_id}_{cell_id}"
-
-                # 去重：同一站点下相同ID的扇区只保留一个
                 if unique_key in dedup_set:
                     continue
                 dedup_set.add(unique_key)
@@ -312,15 +314,32 @@ async def get_cell_list(limit: int = 50000, current_user=Depends(get_current_use
                 latitude = sector_lat if 0 < sector_lat < 90 else None
                 longitude = sector_lng if 0 < sector_lng < 180 else None
 
+                # 方向角同样回传原始有效性：缺失/非数字/越界统一为 None，0 度合法。
+                # 前端小区选择阶段据此拦截工参不合法的小区。
+                raw_azimuth = sector.get("azimuth")
+                try:
+                    azimuth = float(raw_azimuth) if not isinstance(raw_azimuth, bool) else None
+                except (TypeError, ValueError):
+                    azimuth = None
+                if azimuth is not None and (not math.isfinite(azimuth) or not 0 <= azimuth <= 360):
+                    azimuth = None
+
                 cell_item = {
                     "id": unique_key,
+                    "cellId": cell_id,
                     "name": sector_name,
                     "siteId": site_id,
                     "networkType": network_type,
                     "frequency": sector.get("frequency"),
                     "pci": sector.get("pci"),
+                    "mcc": sector.get("mcc"),
+                    "mnc": sector.get("mnc"),
+                    "operator": sector.get("operator_name") or sector.get("operator"),
+                    "secondGroup": sector.get("second_group"),
+                    "firstGroup": sector.get("first_group"),
                     "longitude": longitude,
-                    "latitude": latitude
+                    "latitude": latitude,
+                    "azimuth": azimuth,
                 }
 
                 if network_type == "LTE":

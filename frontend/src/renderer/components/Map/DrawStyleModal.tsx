@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { X, Palette } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useMapStore } from '../../store/mapStore'
+import { DIRECTION_LINE_SHAPE } from './lineArrows'
 import type { DrawGeometryType } from '@shared/types'
 
 const PRESET_COLORS = ['#ff6b6b', '#4dabf7', '#51cf66', '#fcc419', '#9775fa', '#ff922b', '#20c997', '#e64980']
@@ -184,12 +185,18 @@ export default function DrawStyleModal({ open, tab, onClose }: DrawStyleModalPro
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs text-muted-foreground">{t('map.lineShape') || '图形样式'}</span>
               <select
-                value={current.shape || 'line'}
-                onChange={(e) => update({ shape: e.target.value })}
+                value={current.arrow ? DIRECTION_LINE_SHAPE : current.shape || 'line'}
+                onChange={(e) => {
+                  const v = e.target.value
+                  update(v === DIRECTION_LINE_SHAPE
+                    ? { arrow: true, shape: 'line', dashArray: '' }
+                    : { arrow: false, shape: v })
+                }}
                 className="px-1.5 py-1 text-xs rounded border border-border bg-background text-foreground outline-none focus:border-primary"
               >
                 <option value="line">{t('map.lineStraight') || '直线'}</option>
                 <option value="curve">{t('map.lineCurve') || '曲线'}</option>
+                <option value={DIRECTION_LINE_SHAPE}>{t('map.lineArrow') || '方向线'}</option>
               </select>
             </div>
             <ColorRow label={t('map.lineColor') || '线颜色'} value={current.color} onChange={(v) => update({ color: v })} />
@@ -217,15 +224,6 @@ export default function DrawStyleModal({ open, tab, onClose }: DrawStyleModalPro
                 <option value="10,10">{t('map.lineLongDash') || '长虚线'}</option>
                 <option value="2,4">{t('map.lineDotted') || '点线'}</option>
               </select>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-muted-foreground">{t('map.lineArrow') || '带方向线段的线'}</span>
-              <input
-                type="checkbox"
-                checked={!!current.arrow}
-                onChange={(e) => update({ arrow: e.target.checked })}
-                className="layer-standard-checkbox"
-              />
             </div>
           </div>
         )}

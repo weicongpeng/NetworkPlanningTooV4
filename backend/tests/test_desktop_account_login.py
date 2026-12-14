@@ -491,6 +491,23 @@ def test_disable_revokes_session_and_blocks_relogin(login_env, mode):
     assert "禁用" in denied.json()["detail"]
 
 
+def test_disable_records_explicit_reason(login_env):
+    """禁用必须留下明确原因，终端轮询与管理页才能给出可操作的反馈。"""
+    data = _login(login_env.client, "alice", "alice-pwd", mode="shared").json()["data"]
+    assert login_env.client.post(
+        f"/api/v1/desktop-licenses/{data['license_id']}/disable"
+    ).status_code == 200
+
+    db = login_env.session_factory()
+    try:
+        record = db.query(DesktopLicense).filter(
+            DesktopLicense.id == data["license_id"]
+        ).first()
+        assert "禁用" in (record.review_note or "")
+    finally:
+        db.close()
+
+
 def test_license_check_reports_revocation(login_env):
     """无会话授权心跳：active 返回 valid=true，禁用后返回明确失效原因。"""
     ok = _login(login_env.client, "alice", "alice-pwd", mode="shared")

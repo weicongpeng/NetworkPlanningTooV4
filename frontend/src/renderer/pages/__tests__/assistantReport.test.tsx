@@ -1,0 +1,206 @@
+/** 诊断报告卡：固定槽位渲染与导出入口。 */
+import { describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { Document, Packer, Paragraph } from 'docx'
+import { strFromU8, unzipSync } from 'fflate'
+import { read as readWorkbook } from 'xlsx'
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}))
+vi.mock('../assistant/Charts', () => ({ ChartRenderer: () => null }))
+vi.mock('../assistant/MiniMap', () => ({ MiniMap: () => null }))
+vi.mock('../assistant/ReportExport', () => ({
+  captureReportSnapshots: vi.fn(async () => ({ chartUrls: [] })),
+  comparisonSymbol: (value: number, threshold: number, fallback = '') =>
+    value < threshold ? '<' : value > threshold ? '>' : fallback,
+  exportReportWord: vi.fn(), exportReportPdf: vi.fn(),
+}))
+
+import { ReportCard } from '../assistant/ReportCard'
+import type { DiagnosisReport } from '../../services/api'
+
+const report: DiagnosisReport = {
+  ok: true, report_id: 7, cell_name: 'A1', network_type: 'LTE',
+  window: { start: '2026-11-23', end: '2026-11-24' },
+  identity: { found: true, cell_name: 'A1', cell_id: 's1', pci: 100 },
+  params: {
+    found: true,
+    rows: [{ name: 'A3事件偏移', value: 3, anomaly: null }],
+    groups: [
+      { key: 'lte_freq_event', label: '4G同频/异频事件和切换门限', total_count: 1,
+        rows: [{ name: 'A3事件偏移', value: 3, anomaly: null }] },
+      { key: 'lte_to_nr', label: '4G到5G重定向/重选门限', total_count: 0,
+        rows: [], message: '未匹配到相关参数' },
+    ],
+  },
+  alarms: { available: true, cell_alarms: [{ alarm_name: 'DU小区退服', occur_time: '2026-11-23 10:00:00', severity_label: '主要', affects_service: true }], site_alarms: [] },
+  kpi: { rows: [{ metric_id: 'lte_erab_drop_rate', name: 'E-RAB掉话率', value: 5, unit: '%', aggregation: 'ratio' }], charts: [] },
+  planning: {
+    found: true, search_radius_km: 2, nearby_count: 12,
+    pci: { status: 'ok', target_pci: 100, conflicts: [], reuse_gate_m: 2000,
+      nearest_same_pci_distance_m: null, nearest_same_pci_cell: null, checked_neighbors: 12 },
+    tac: { status: 'hit', mode: 'geometric', target_tac: 1, layer_status: 'unmatched',
+      dominant_tac: 2, is_singularity: true, valid_neighbor_count: 8,
+      neighbor_tac_distribution: [{ tac: 2, count: 6 }] },
+    neighbor_relations: {
+      found: true, source: 'nms', count: 2, is_nr_source: true, nr_lte_count: 0,
+      rows: [{ source_key: 'S1_1', source_site_id: 'S1', source_cell_name: 'A1',
+        cell_name: 'N1', target_key: '100_1', relation_type: '邻接', is_external: false }],
+    },
+  },
+  findings: [{
+    id: 'F1', rule_id: 'lte_drop_high', scene: 'LTE 掉话率偏高', severity: 'high',
+    status: 'hit', status_label: '命中', threshold_status: 'draft', root_causes: [],
+    suggestions: ['核查告警'], references: [],
+    evidence: [{ id: 'K1', metric_id: 'lte_erab_drop_rate', label: 'E-RAB掉话率', value: 5, unit: '%', op: '>', threshold: 1 }],
+  }],
+  narrative: { conclusion: '命中 1 项异常', suggestions: [{ text: '核查告警', evidence: ['F1'] }] },
+}
+
+describe('ReportCard', () => {
+  it('renders all fixed slots with evidence and narrative', () => {
+    render(<ReportCard report={report} />)
+    expect(screen.getAllByText(/A1/).length).toBeGreaterThan(0)
+    expect(screen.getByText('assistant.reportIdentity')).toBeTruthy()
+    expect(screen.getByText('cell_id')).toBeTruthy()
+    expect(screen.getByText('assistant.reportParams')).toBeTruthy()
+    expect(screen.getByText('assistant.reportAlarms')).toBeTruthy()
+    expect(screen.getByText('assistant.reportKpi')).toBeTruthy()
+    // KPI 数值：百分比加 %、保留 2 位小数；组内基线列已移除
+    expect(screen.getByText('5.00%')).toBeTruthy()
+    expect(screen.queryByText('assistant.reportKpiBaseline')).toBeNull()
+    expect(screen.getByText('assistant.reportPlanning')).toBeTruthy()
+    expect(screen.getByText('assistant.planningPci')).toBeTruthy()
+    expect(screen.getByText('assistant.planningTac')).toBeTruthy()
+    expect(screen.getAllByText(/DU小区退服/).length).toBeGreaterThan(0)
+    expect(screen.getByText(/命中 1 项异常/)).toBeTruthy()
+    expect(screen.getAllByText(/K1/).length).toBeGreaterThan(0)
+  })
+
+  it('renders rule findings as a table and highlights hit titles', () => {
+    const { container } = render(<ReportCard report={report} />)
+    expect(container.querySelector('table')).toBeTruthy()
+    expect(screen.getByText('assistant.reportFindingScene')).toBeTruthy()
+    expect(screen.getByText('LTE 掉话率偏高').className).toContain('text-destructive')
+  })
+
+  it('splits conclusion into paragraphs and lists suggestions', () => {
+    const segmented: DiagnosisReport = {
+      ...report,
+      narrative: {
+        conclusion: '第一段结论。第二段结论！第三段结论？',
+        suggestions: [{ text: '核查告警', evidence: ['F1'] }, { text: '复核阈值', evidence: [] }],
+      },
+    }
+    const { container } = render(<ReportCard report={segmented} />)
+    const section = Array.from(container.querySelectorAll('details')).find(d =>
+      d.querySelector('summary')?.textContent?.includes('assistant.reportConclusion'))
+    expect(section).toBeTruthy()
+    expect(section!.querySelectorAll('p')).toHaveLength(3)
+    expect(section!.querySelectorAll('ol > li')).toHaveLength(2)
+  })
+
+  it('渲染关键参数场景匹配与已配邻区关系列表', () => {
+    render(<ReportCard report={report} />)
+    expect(screen.getByText('4G同频/异频事件和切换门限')).toBeTruthy()
+    expect(screen.getByText('4G到5G重定向/重选门限')).toBeTruthy()
+    expect(screen.getByText('assistant.paramGroupEmpty')).toBeTruthy()
+    expect(screen.getByText('assistant.planningNeighborRelations')).toBeTruthy()
+    expect(screen.getByText('assistant.planningTacLayerUnmatched')).toBeTruthy()
+    expect(screen.getByText('S1_1')).toBeTruthy()
+    expect(screen.getAllByText('A1').length).toBeGreaterThan(0)
+    expect(screen.getByText('100_1')).toBeTruthy()
+    expect(screen.getByText('邻接')).toBeTruthy()
+    expect(screen.getByText('assistant.planningNeighborSearch')).toBeTruthy()
+    expect(screen.queryByText('assistant.planningNeighborExternal')).toBeNull()
+
+    const noNeighbors: DiagnosisReport = {
+      ...report,
+      planning: { ...report.planning!, neighbor_relations: { found: false, message: '未导入邻区数据' } },
+    }
+    render(<ReportCard report={noNeighbors} />)
+    expect(screen.getAllByText('未导入邻区数据').length).toBeGreaterThan(0)
+  })
+
+  it('已配邻区关系列表支持逐列搜索过滤', () => {
+    render(<ReportCard report={report} />)
+    fireEvent.click(screen.getByText('assistant.planningNeighborSearch'))
+    fireEvent.change(screen.getByLabelText('assistant.planningNeighborSourceKey'), {
+      target: { value: '无匹配主键' },
+    })
+    expect(screen.getByText('assistant.planningNeighborNoMatch')).toBeTruthy()
+    expect(screen.queryByText('S1_1')).toBeNull()
+  })
+
+  it('已配邻区关系列表默认10条并可展开全部', () => {
+    const many: DiagnosisReport = {
+      ...report,
+      planning: {
+        ...report.planning!,
+        neighbor_relations: {
+          found: true, source: 'nms', count: 12,
+          rows: Array.from({ length: 12 }, (_, i) => ({
+            source_key: `K${i}`, source_cell_name: `S${i}`, cell_name: `N${i}`,
+            target_key: `T${i}`, relation_type: 'NR-NR',
+          })),
+        },
+      },
+    }
+    render(<ReportCard report={many} />)
+    expect(screen.queryByText('K11')).toBeNull()
+    fireEvent.click(screen.getByText('assistant.planningNeighborExpand'))
+    expect(screen.getByText('K11')).toBeTruthy()
+    fireEvent.click(screen.getByText('assistant.planningNeighborCollapse'))
+    expect(screen.queryByText('K11')).toBeNull()
+  })
+
+  it('迷你地图半径支持 5/10/20km 档位', async () => {
+    const miniMap = await vi.importActual<typeof import('../assistant/MiniMap')>(
+      '../assistant/MiniMap')
+    expect(miniMap.MINI_MAP_RADIUS_OPTIONS).toEqual([0.5, 1, 2, 3, 5, 10, 20])
+  })
+
+  it('导出内容包含报告表格与结论段落', async () => {
+    const actual = await vi.importActual<typeof import('../assistant/ReportExport')>(
+      '../assistant/ReportExport')
+    const content = actual.buildExportContent(report)
+    expect(content.tables.map(t => t.title)).toEqual(expect.arrayContaining([
+      '基础工参', '关键参数匹配', '关键性能指标', '规划参数核查',
+      '邻区关系列表', '规则命中', '证据',
+    ]))
+    const groupTable = content.tables.find(t => t.title === '关键参数匹配')!
+    expect(groupTable.rows.some(row => row[0] === '4G到5G重定向/重选门限'
+      && row[1] === '未匹配到相关参数')).toBe(true)
+    const relationTable = content.tables.find(t => t.title === '邻区关系列表')!
+    expect(relationTable.headers).toEqual([
+      '源小区主键', '源小区名称', '目标小区', '邻区主键', '关系类型', '厂家-源', '厂家-目标',
+    ])
+    expect(relationTable.rows[0][0]).toBe('S1_1')
+    expect(actual.comparisonSymbol(-117.432, -105, '>')).toBe('<')
+    const kpiTable = content.tables.find(t => t.title === '关键性能指标')!
+    expect(kpiTable.headers).not.toContain('单位')
+    expect(kpiTable.rows[0][1]).toBe('5.00%')
+    expect(content.paragraphs).toContain('命中 1 项异常')
+  })
+
+  it('Word 导出把邻区关系作为 XLSX 表格附件嵌入', async () => {
+    const actual = await vi.importActual<typeof import('../assistant/ReportExport')>(
+      '../assistant/ReportExport')
+    const packed = await Packer.toArrayBuffer(new Document({
+      sections: [{ children: [new Paragraph(actual.NEIGHBOR_ATTACHMENT_MARKER)] }],
+    }))
+    const output = actual.embedNeighborAttachment(packed, {
+      title: '邻区关系列表', headers: ['源小区主键', '目标小区'], rows: [['S1_1', 'N1']],
+    })
+    const files = unzipSync(output)
+    const embedded = files['word/embeddings/neighbor_relations.xlsx']
+    expect(embedded).toBeTruthy()
+    const workbook = readWorkbook(embedded, { type: 'array' })
+    expect(workbook.Sheets['邻区关系']?.A1?.v).toBe('源小区主键')
+    expect(workbook.Sheets['邻区关系']?.B2?.v).toBe('N1')
+    expect(strFromU8(files['word/document.xml'])).toContain('Excel.Sheet.12')
+    expect(strFromU8(files['word/_rels/document.xml.rels'])).toContain('neighbor_relations.xlsx')
+    expect(strFromU8(files['[Content_Types].xml'])).toContain('Extension="xlsx"')
+  })
+})

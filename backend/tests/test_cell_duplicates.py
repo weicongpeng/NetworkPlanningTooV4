@@ -350,8 +350,8 @@ def test_full_params_dup_report_nr_plmn_aware():
     data_service.full_params_dup_report = {}
     df = _fp_df([
         {"gNodeB标识": "300", "小区标识": "1", "移动网络码": "11", "小区名称": "T"},
-        {"gNodeB标识": "300", "小区标识": "1", "移动网络码": "01", "小区名称": "U"},   # 联通共享，非重复
-        {"gNodeB标识": "300", "小区标识": "1", "移动网络码": "11", "小区名称": "T重复"},  # 同 PLMN 重复
+        {"gNodeB标识": "300", "小区标识": "1", "移动网络码": "01", "小区名称": "T"},   # 联通共享，非重复（属性须一致）
+        {"gNodeB标识": "300", "小区标识": "1", "移动网络码": "11", "小区名称": "T"},  # 同 PLMN 重复（属性须一致）
     ])
     sites = data_service._parse_full_params_dataframe(df, "NR")
     # 去重后 300 站保留 2 个扇区（电信/联通两条 PLMN）

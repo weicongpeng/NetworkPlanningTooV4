@@ -59,6 +59,7 @@ This file provides guidance to the AI agent when working with code in this repos
 - 采用 GitHub Flow：main 为默认稳定分支；所有功能/修复分支均从 main 拉出并通过 PR 合并回 main；禁止直接提交到 main
 - Commit 遵循 Conventional Commits 规范：feat/fix/refactor/docs/test/chore
 - 保持原子提交，一个 Commit 只解决一个关注点
+- 提交前必须确认当前分支与改动主题一致：先用 `git status -sb` / `git branch --show-current` 核对；移动端改动提交到移动端分支（如 `fix/mobile-*`），桌面端改动提交到桌面分支。拿不准先问用户，禁止因为当前已 checkout 某分支就直接提交
 - 禁止向 main 分支强制推送（force push）
 
 注意：当用户指令不是最佳实践时，你需要及时提醒

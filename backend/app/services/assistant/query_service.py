@@ -9,6 +9,7 @@
 - get_cell_workparams: 某小区全量工参（坐标/PCI/TAC/频点/方位角）
 - analyze:         QueryPlan 驱动的聚合分析（跨表、TopN、趋势、对比）→ 行 + 图 + 取数配方
 - find_nearby_sites: 周边小区（bbox 预过滤 + haversine）
+- query_cell_alarms: 某小区时间窗内告警（小区级精确 + 站点级经工参网元关联）
 """
 import json
 import math
@@ -21,8 +22,10 @@ from app.models.database import (
 from app.services.data_group import group_sql_filter
 
 from . import catalog, chart_spec, compiler, executor, provenance
+from .alarm_query import alarm_coverage, query_cell_alarms  # noqa: F401  对话工具统一从本模块分发
 from .ingest_service import list_datasets
-from .query_plan import PlanError, validate_plan
+from .query_plan import MAX_METRICS_CHAT, PlanError, validate_plan
+from .semantic import metric_registry
 
 _MAX_ROWS = 200
 _MAX_ROWS_FOR_MODEL = 30
@@ -33,7 +36,7 @@ _MAX_ROWS_FOR_MODEL = 30
 def data_overview(user=None) -> Dict[str, Any]:
     """汇总模型可读的全部数据：数据集 + 全量工参 + 数据目录。"""
     with SessionLocal() as db:
-        q = db.query(Workbook).filter(Workbook.file_type == "full_params")
+        q = db.query(Workbook).filter(Workbook.file_type == "full_params", Workbook.deleted_at.is_(None))
         f = group_sql_filter(Workbook.city, Workbook.operator, user)
         if f is not None:
             q = q.filter(f)
@@ -62,9 +65,23 @@ def get_catalog(user=None) -> Dict[str, Any]:
 # ---------------------------------------------------------------- 小区检索
 
 def _cell_candidates(db, keyword: str, user=None, limit: int = 10) -> List[str]:
+    """候选小区名：先查全量工参扇区（有 idx_sectors_name 索引）。
+
+    工参已覆盖全部小区，精确/前缀命中即返回，不再对千万行指标/参数大表做
+    LIKE '%kw%' 全表扫（无法走索引，是检索慢的根因）。仅当工参完全无命中时，
+    才回退扫参数/指标表（此时结果集小，且按组+limit 限定）。
+    """
     names: List[str] = []
-    for model in (Sector, StationParamRow, StationMetricRow):
-        col = model.name if model is Sector else model.cell_name
+    sector_filter = group_sql_filter(Sector.city, Sector.operator, user)
+    sector_q = db.query(Sector.name).filter(Sector.name.like(f"%{keyword}%"))
+    if sector_filter is not None:
+        sector_q = sector_q.filter(sector_filter)
+    sector_names = sorted({n for (n,) in sector_q.distinct().limit(limit).all() if n})
+    if sector_names:
+        # 工参有命中（含精确/前缀/包含）：直接返回，不扫大表
+        return sector_names
+    for model in (StationParamRow, StationMetricRow):
+        col = model.cell_name
         q = db.query(col).filter(col.like(f"%{keyword}%"))
         f = group_sql_filter(model.city, model.operator, user)
         if f is not None:
@@ -178,6 +195,7 @@ def get_cell_workparams(cell_name: str, user=None) -> Dict[str, Any]:
         site = db.query(Site).filter_by(id=sec.site_id_fk).first() if sec.site_id_fk else None
         return {
             "cell_name": sec.name, "found": True,
+            "cell_id": sec.sector_id,
             # 制式在 sites 表上，sectors 无该列
             "network_type": site.network_type if site else None,
             "longitude": sec.longitude, "latitude": sec.latitude,
@@ -190,13 +208,15 @@ def get_cell_workparams(cell_name: str, user=None) -> Dict[str, Any]:
 
 # ---------------------------------------------------------------- 分析
 
-def analyze(plan_dict: Dict[str, Any], user=None) -> Dict[str, Any]:
+def analyze(plan_dict: Dict[str, Any], user=None,
+            timeout: float = executor.DEFAULT_TIMEOUT_SECONDS,
+            max_metrics: int = MAX_METRICS_CHAT) -> Dict[str, Any]:
     """按 QueryPlan 做聚合分析，返回可核对的数字 + 图表 + 取数配方。"""
     try:
-        plan = validate_plan(plan_dict)
+        plan = validate_plan(plan_dict, max_metrics=max_metrics)
         available = catalog.available_metric_ids(user)
         compiled = compiler.compile_plan(plan, user, available)
-        result = executor.execute(compiled.sql, compiled.params)
+        result = executor.execute(compiled.sql, compiled.params, timeout=timeout)
     except PlanError as exc:
         return {"ok": False, "error": str(exc),
                 "hint": "字段/图型/聚合方式须按数据目录（catalog）给出的名称填写"}
@@ -216,9 +236,13 @@ def analyze(plan_dict: Dict[str, Any], user=None) -> Dict[str, Any]:
     rows = _rename_rows(result["rows"], dim_labels, metric_labels)
     units = [m.get("unit", "") for m in compiled.metric_meta]
     is_time_dim = any(d.get("field") == "metric_time" for d in compiled.dimension_meta)
+    # 图表展示名用注册表中文名（tooltip/图例与界面语言一致），行键仍是 metric_id
+    display_names = [(metric_registry.get(m.get("metric_id")) or {}).get("name")
+                     or m.get("metric") for m in compiled.metric_meta]
     charts = chart_spec.build_charts(rows, dim_labels, metric_labels, units,
                                      is_time_dim=is_time_dim,
-                                     requested=plan.chart, note=note)
+                                     requested=plan.chart, note=note,
+                                     display_names=display_names)
     truncated = len(rows) > _MAX_ROWS_FOR_MODEL
     columns = dim_labels + metric_labels
 
@@ -350,3 +374,165 @@ def find_nearby_sites(site_name: str, radius_km: float = 1.0,
         },
         "sites": out[:_MAX_ROWS],
     }
+
+
+# 地图渲染的最大扇区数（超过按距离分层抽样，保证大半径仍能看出范围）
+_MAX_MAP_SECTORS = 600
+
+
+def _map_site_key(sector: Dict[str, Any]) -> str:
+    """同一基站的扇区归为一组：优先站名，缺失时按坐标归并。"""
+    name = sector.get("site_name")
+    if name:
+        return f"name:{name}"
+    lon = round(float(sector.get("longitude") or 0), 5)
+    lat = round(float(sector.get("latitude") or 0), 5)
+    return f"coord:{lon}:{lat}"
+
+
+def _sample_map_sectors(sectors: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+    """按基站整站抽样：近处保留密度，远端均匀抽站，避免同站只剩单个扇区。"""
+    if len(sectors) <= limit:
+        return sectors
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for sector in sectors:
+        groups.setdefault(_map_site_key(sector), []).append(sector)
+    group_list = sorted(groups.values(),
+                        key=lambda group: min(s["distance_km"] for s in group))
+    target_groups = [g for g in group_list if any(s.get("is_target") for s in g)]
+    other_groups = [g for g in group_list if not any(s.get("is_target") for s in g)]
+
+    picked = list(target_groups)
+    used = sum(len(g) for g in picked)
+    near_budget = max(0, limit // 2 - used)
+    near_used, rest_start = 0, 0
+    for index, group in enumerate(other_groups):
+        if near_used >= near_budget:
+            rest_start = index
+            break
+        picked.append(group)
+        used += len(group)
+        near_used += len(group)
+    else:
+        rest_start = len(other_groups)
+
+    rest = other_groups[rest_start:]
+    budget = max(0, limit - used)
+    if rest and budget:
+        avg_group_size = max(1, sum(len(g) for g in rest) / len(rest))
+        max_groups = min(len(rest), max(1, int(budget // avg_group_size)))
+        step = max(1, len(rest) / max_groups)
+        for index in range(max_groups):
+            group = rest[min(int(index * step), len(rest) - 1)]
+            if group in picked:
+                continue
+            picked.append(group)
+            used += len(group)
+            if used >= limit:
+                break
+
+    return sorted((s for group in picked for s in group),
+                  key=lambda s: s["distance_km"])
+
+
+def find_nearby_sectors_map(cell_name: str, radius_km: float = 1.0,
+                            user=None) -> Dict[str, Any]:
+    """诊断迷你地图数据：中心小区 + 周边 4G/5G 扇区的完整工参（含 PCI/TAC/频点/方位角）。
+
+    与 find_nearby_sites 的区别：不限制式、带规划核查所需全部字段，并按逻辑小区自然键
+    去重（工参表存在多工作簿重复导入）。
+    """
+    with SessionLocal() as db:
+        resolved, candidates = _resolve_cell_name(db, cell_name, user)
+        if not resolved:
+            return {"cell_name": cell_name, "found": False, "candidates": candidates,
+                    "message": (f"未唯一确定「{cell_name}」，请用候选中的精确名称"
+                                if candidates else f"全量工参中未找到「{cell_name}」的坐标")}
+        cq = db.query(Sector).filter(Sector.name == resolved,
+                                     Sector.longitude.isnot(None),
+                                     Sector.latitude.isnot(None))
+        cf = group_sql_filter(Sector.city, Sector.operator, user)
+        if cf is not None:
+            cq = cq.filter(cf)
+        center = cq.first()
+        if not center:
+            return {"cell_name": resolved, "found": False,
+                    "message": f"「{resolved}」没有经纬度，无法渲染地图"}
+
+        lat_delta = radius_km / 111.32
+        lon_delta = radius_km / max(111.32 * math.cos(math.radians(center.latitude)), 1e-6)
+        tq = (db.query(Sector, Site.network_type, Site.name.label("site_name"),
+                       Site.site_id.label("site_code"))
+              .outerjoin(Site, Site.id == Sector.site_id_fk)
+              .filter(
+                  Sector.longitude.isnot(None), Sector.latitude.isnot(None),
+                  Sector.latitude.between(center.latitude - lat_delta,
+                                          center.latitude + lat_delta),
+                  Sector.longitude.between(center.longitude - lon_delta,
+                                           center.longitude + lon_delta)))
+        tf = group_sql_filter(Sector.city, Sector.operator, user)
+        if tf is not None:
+            tq = tq.filter(tf)
+        rows = tq.all()
+
+    def _nat(sec):
+        return (
+            (sec.name or "").strip(),
+            round(float(sec.longitude), 7), round(float(sec.latitude), 7),
+            _safe_int(sec.pci), _safe_float(sec.azimuth),
+            round(_safe_float(sec.frequency), 3) if _safe_float(sec.frequency) is not None else None,
+        )
+
+    target_key = _nat(center)
+    deduped: Dict[tuple, Dict[str, Any]] = {}
+    for sec, net, site_name, site_code in rows:
+        dist = _haversine_km(center.longitude, center.latitude, sec.longitude, sec.latitude)
+        if dist > radius_km:
+            continue
+        key = _nat(sec)
+        is_target = key == target_key
+        if key in deduped:
+            deduped[key]["is_target"] = deduped[key]["is_target"] or is_target
+            continue
+        deduped[key] = {
+            "cell_name": sec.name,
+            "site_name": site_name,
+            "site_code": site_code,
+            "network_type": net,
+            "longitude": sec.longitude,
+            "latitude": sec.latitude,
+            "azimuth": _safe_float(sec.azimuth),
+            "beamwidth": _safe_float(sec.beamwidth),
+            "height": _safe_float(sec.height),
+            "pci": _safe_int(sec.pci),
+            "tac": _safe_int(sec.tac),
+            "frequency": _safe_float(sec.frequency),
+            "cell_cover_type": _safe_int(sec.cell_cover_type),
+            "distance_km": round(dist, 3),
+            "is_target": is_target,
+        }
+
+    sectors = sorted(deduped.values(), key=lambda x: x["distance_km"])
+    truncated = len(sectors) > _MAX_MAP_SECTORS
+    return {
+        "cell_name": center.name, "found": True,
+        "center": [center.longitude, center.latitude],
+        "radius_km": radius_km,
+        "count": len(sectors),
+        "truncated": truncated,
+        "sectors": _sample_map_sectors(sectors, _MAX_MAP_SECTORS),
+    }
+
+
+def _safe_int(value):
+    try:
+        return int(float(value)) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_float(value):
+    try:
+        return float(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None

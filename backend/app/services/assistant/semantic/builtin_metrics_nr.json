@@ -1,0 +1,1285 @@
+{
+  "_comment": "NR 指标口径（内置）：别名取自生产 5G 指标文件真实表头；比率类的分子/分母指向同一文件内真实计数列。",
+  "metrics": [
+    {
+      "metric_id": "nr_ue_drop_num",
+      "name": "UE上下文掉线分子",
+      "aliases": [
+        "深爱优-UE上下文掉线率-分子"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "drop",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_ue_drop_den",
+      "name": "UE上下文掉线分母",
+      "aliases": [
+        "深爱优-UE上下文掉线率-分母"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "drop",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_ue_drop_rate",
+      "name": "UE上下文掉线率",
+      "aliases": [
+        "UE上下文掉线率_20220118",
+        "UE上下文掉线率",
+        "掉线率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "nr_ue_drop_num"
+      },
+      "denominator": {
+        "metric_id": "nr_ue_drop_den"
+      },
+      "category": "drop",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "nr_rrc_setup_rate",
+      "name": "5G RRC连接建立成功率",
+      "aliases": [
+        "RRC连接建立成功率-5GR"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "rrc_conn_setup_success"
+      },
+      "denominator": {
+        "metric_id": "rrc_conn_setup_attempt"
+      },
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列（请求/成功次数列同文件）"
+    },
+    {
+      "metric_id": "nr_ng_attempt",
+      "name": "NG信令连接建立尝试次数",
+      "aliases": [
+        "NG信令连接建立尝试次数-5GR"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_ng_success",
+      "name": "NG信令连接建立成功次数",
+      "aliases": [
+        "NG信令连接建立成功次数-5GR"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_ng_setup_rate",
+      "name": "NG信令连接建立成功率",
+      "aliases": [
+        "NG信令连接建立成功率-5GR"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "nr_ng_success"
+      },
+      "denominator": {
+        "metric_id": "nr_ng_attempt"
+      },
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "nr_qosflow_attempt",
+      "name": "初始QosFlow建立请求数",
+      "aliases": [
+        "初始QosFlow建立请求数-5GR"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_qosflow_success",
+      "name": "初始QosFlow建立成功数",
+      "aliases": [
+        "初始QosFlow建立成功数-5GR"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_qosflow_setup_rate",
+      "name": "初始QosFlow建立成功率",
+      "aliases": [
+        "初始QosFlow建立成功率-5GR"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "nr_qosflow_success"
+      },
+      "denominator": {
+        "metric_id": "nr_qosflow_attempt"
+      },
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "nr_wireless_access",
+      "name": "5G无线接入成功率",
+      "aliases": [
+        "无线接入成功率-5GR"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列；无分子分母列，按区间均值",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_availability",
+      "name": "5G小区可用率",
+      "aliases": [
+        "小区可用率匠心-sjq"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "availability",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_mac_dl_bler",
+      "name": "MAC层下行误块率",
+      "aliases": [
+        "MAC层下行误块率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_mac_ul_bler",
+      "name": "MAC层上行误块率",
+      "aliases": [
+        "MAC层上行误块率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_ul_prb",
+      "name": "上行共享信道PRB利用率",
+      "aliases": [
+        "上行共享信道PRB利用率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "capacity",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_dl_prb",
+      "name": "下行共享信道PRB利用率",
+      "aliases": [
+        "下行共享信道PRB利用率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "capacity",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_max_users",
+      "name": "5G最大RRC连接用户数",
+      "aliases": [
+        "最大RRC连接用户数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "max",
+      "category": "capacity",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_avg_users",
+      "name": "5G平均RRC连接用户数",
+      "aliases": [
+        "平均RRC连接用户数_1743146428816"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "avg",
+      "category": "capacity",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_ul_harq",
+      "name": "上行HARQ重传比率",
+      "aliases": [
+        "上行HARQ重传比率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_dl_harq",
+      "name": "下行HARQ重传比率",
+      "aliases": [
+        "下行HARQ重传比率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_cce_fail",
+      "name": "CCE分配失败率",
+      "aliases": [
+        "CCE分配失败率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "capacity",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_cudu_loss",
+      "name": "下行CUDU丢包率",
+      "aliases": [
+        "下行CUDU丢包率"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_dl_bler",
+      "name": "小区下行BLER",
+      "aliases": [
+        "小区下行BLER"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_ul_bler",
+      "name": "小区上行BLER",
+      "aliases": [
+        "小区上行BLER"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_ul_interference",
+      "name": "小区上行平均干扰电平",
+      "aliases": [
+        "小区上行平均干扰电平"
+      ],
+      "unit": "dBm",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "uplink",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列；干扰门限待省公司口径确认"
+    },
+    {
+      "metric_id": "nr_cqi_good",
+      "name": "5G CQI优良率",
+      "aliases": [
+        "CQI优良率(%)"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_traffic",
+      "name": "5G侧流量",
+      "aliases": [
+        "5G 侧流量GB"
+      ],
+      "unit": "GB",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "traffic",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列；单位以源文件为准"
+    },
+    {
+      "metric_id": "nr_ta_mean",
+      "name": "5G平均接入TA",
+      "aliases": [
+        "平均接入TA"
+      ],
+      "unit": "m",
+      "direction": "none",
+      "aggregation": "avg",
+      "category": "coverage",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_ctx_release_air",
+      "name": "GNB空口失败引发Context释放次数",
+      "aliases": [
+        "Context释放，GNB空口失败引发释放次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "drop",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_ctx_release_ho",
+      "name": "GNB切换失败引发Context释放次数",
+      "aliases": [
+        "Context释放，GNB切换失败引发释放次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_ctx_release_rlf",
+      "name": "GNB RLF引发Context释放次数",
+      "aliases": [
+        "Context释放，GNB由于RLF引发释放"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "drop",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_ctx_release_power",
+      "name": "GNB节能引发Context释放次数",
+      "aliases": [
+        "Context释放次数，GNB由于节能导致"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "availability",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_ctx_release_other",
+      "name": "GNB其他原因Context释放次数",
+      "aliases": [
+        "Context释放，GNB由于其它原因引发释放次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "drop",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_rebuild_req_reconf",
+      "name": "重建请求次数-重配置失败",
+      "aliases": [
+        "普通分重建原因RRC连接重建请求次数reconfigurationFailure"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_rebuild_req_ho",
+      "name": "重建请求次数-切换失败",
+      "aliases": [
+        "普通分重建原因RRC连接重建请求次数handoverFailure"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_rebuild_req_other",
+      "name": "重建请求次数-其他失败",
+      "aliases": [
+        "普通分重建原因RRC连接重建请求次数otherFailure"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_rebuild_req_spare",
+      "name": "重建请求次数-备用原因",
+      "aliases": [
+        "普通分重建原因RRC连接重建请求次数spare"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_rebuild_succ_reconf",
+      "name": "重建成功次数-重配置失败",
+      "aliases": [
+        "普通分重建原因的RRC连接重建成功次数reconfigurationFailure"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_rebuild_succ_ho",
+      "name": "重建成功次数-切换失败",
+      "aliases": [
+        "普通分重建原因的RRC连接重建成功次数handoverFailure"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_rebuild_succ_other",
+      "name": "重建成功次数-其他失败",
+      "aliases": [
+        "普通分重建原因的RRC连接重建成功次数otherFailure"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_rebuild_succ_spare",
+      "name": "重建成功次数-备用原因",
+      "aliases": [
+        "普通分重建原因的RRC连接重建成功次数spare"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_rrc_rebuild_ratio",
+      "name": "5G RRC连接重建比例",
+      "aliases": [
+        "RRC连接重建比例"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "nr_rrc_ratio_num"
+      },
+      "denominator": {
+        "metric_id": "nr_rrc_ratio_den"
+      },
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "nr_rrc_ratio_num",
+      "name": "5G RRC重建比例分子",
+      "aliases": [
+        "RRC连接重建比例分子_cmf"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_rrc_ratio_den",
+      "name": "5G RRC重建比例分母",
+      "aliases": [
+        "RRC连接重建比例分母_cmf"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_ul_throughput",
+      "name": "小区上行UE吞吐速率",
+      "aliases": [
+        "(PI)小区上行UE Throughput速率分布_汇总"
+      ],
+      "unit": "Mbps",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_dl_throughput",
+      "name": "小区下行UE吞吐速率",
+      "aliases": [
+        "(PI)小区下行UE Throughput速率分布_汇总"
+      ],
+      "unit": "Mbps",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_ul_perceived_rate",
+      "name": "5G用户上行平均感知速率",
+      "aliases": [
+        "5G用户上行平均感知速率"
+      ],
+      "unit": "Mbps",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_dl_perceived_rate",
+      "name": "5G用户下行平均感知速率",
+      "aliases": [
+        "5G用户下行平均感知速率"
+      ],
+      "unit": "Mbps",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_rrc_rebuild_rate",
+      "name": "5G RRC连接重建成功率",
+      "aliases": [
+        "RRC连接重建成功率"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "nr_rebuild_succ_num"
+      },
+      "denominator": {
+        "metric_id": "nr_rebuild_succ_den"
+      },
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "nr_rebuild_succ_num",
+      "name": "5G RRC重建成功分子",
+      "aliases": [
+        "RRC重建成功率分子"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_rebuild_succ_den",
+      "name": "5G RRC重建成功分母",
+      "aliases": [
+        "RRC重建成功率分母"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "access",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_to_lte_num",
+      "name": "NR切换到LTE成功率分子",
+      "aliases": [
+        "NR切换到LTE成功率分子_1606972084667"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_to_lte_den",
+      "name": "NR切换到LTE成功率分母",
+      "aliases": [
+        "NR切换到LTE成功率分母_1606972084693"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_dl_64qam",
+      "name": "下行64QAM编码比例",
+      "aliases": [
+        "下行64QAM编码比例"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_dl_256qam",
+      "name": "下行256QAM编码比例",
+      "aliases": [
+        "下行256QAM编码比例"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_dl_mcs",
+      "name": "下行平均MCS",
+      "aliases": [
+        "下行平均MCS"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_ul_mcs",
+      "name": "上行平均MCS",
+      "aliases": [
+        "上行平均MCS"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "avg",
+      "category": "quality",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_vonr_rate",
+      "name": "VONR向VOLTE切换成功率",
+      "aliases": [
+        "VONR语音向VOLTE切换成功率"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "nr_vonr_num"
+      },
+      "denominator": {
+        "metric_id": "nr_vonr_den"
+      },
+      "category": "voice",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "nr_vonr_num",
+      "name": "VONR向VOLTE切换成功分子",
+      "aliases": [
+        "VONR语音向VOLTE切换成功率-分子"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "voice",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_vonr_den",
+      "name": "VONR向VOLTE切换成功分母",
+      "aliases": [
+        "VONR语音向VOLTE切换成功率分母"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "voice",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_ho_success_rate",
+      "name": "5G系统内切换成功率",
+      "aliases": [
+        "系统内切换成功率_1616641364247"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列；无分子分母列，按区间均值",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_sinr_low",
+      "name": "PUSCH SINR小于等于2占比",
+      "aliases": [
+        "普通PUSCH SINR小于等于2占比"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "avg",
+      "category": "uplink",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_mr_coverage",
+      "name": "5G MR覆盖率(-108)",
+      "aliases": [
+        "MR覆盖率(-108)_SJ"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "avg",
+      "category": "coverage",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列",
+      "value_scale": "0~1"
+    },
+    {
+      "metric_id": "nr_overlap_rate",
+      "name": "5G重叠覆盖率",
+      "aliases": [
+        "重叠覆盖率%"
+      ],
+      "unit": "percent",
+      "direction": "lower_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "nr_overlap_num"
+      },
+      "denominator": {
+        "metric_id": "nr_overlap_den"
+      },
+      "category": "coverage",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "nr_overlap_num",
+      "name": "5G重叠覆盖分子",
+      "aliases": [
+        "重叠覆盖率-分子"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "coverage",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_overlap_den",
+      "name": "5G重叠覆盖分母",
+      "aliases": [
+        "重叠覆盖率-分母"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "coverage",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_interfreq_rate",
+      "name": "5G异频切换成功率",
+      "aliases": [
+        "5G异频切换成功率"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "nr_interfreq_num"
+      },
+      "denominator": {
+        "metric_id": "nr_interfreq_den"
+      },
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "nr_interfreq_num",
+      "name": "5G异频切换成功分子",
+      "aliases": [
+        "5G异频切换成功率-分子"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_interfreq_den",
+      "name": "5G异频切换成功分母",
+      "aliases": [
+        "5G异频切换成功率-分母"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_to_lte_rate",
+      "name": "NR切换到LTE成功率",
+      "aliases": [
+        "NR切换到LTE成功率(%)"
+      ],
+      "unit": "percent",
+      "direction": "higher_better",
+      "aggregation": "ratio",
+      "numerator": {
+        "metric_id": "nr_to_lte_num"
+      },
+      "denominator": {
+        "metric_id": "nr_to_lte_den"
+      },
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列（分子/分母列同文件）"
+    },
+    {
+      "metric_id": "nr_to_lte_prep_fail_lte",
+      "name": "NR→LTE准备失败次数-LTE侧",
+      "aliases": [
+        "NR切换到LTE准备失败次数，LTE侧准备失败"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_to_lte_prep_attempt",
+      "name": "NR→LTE准备请求次数",
+      "aliases": [
+        "NR切换到LTE准备请求次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_to_lte_prep_success",
+      "name": "NR→LTE准备成功次数",
+      "aliases": [
+        "NR切换到LTE准备成功次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_to_lte_exec_success",
+      "name": "NR→LTE执行成功次数",
+      "aliases": [
+        "NR切换到LTE执行成功次数"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_to_lte_prep_fail_nr",
+      "name": "NR→LTE准备失败次数-NR侧重建立",
+      "aliases": [
+        "NR切换到LTE准备失败次数，NR侧发生重建立"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_to_lte_exec_fail_nr",
+      "name": "NR→LTE执行失败次数-NR侧重建立",
+      "aliases": [
+        "NR切换到LTE执行失败次数，NR侧发生重建立"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_to_lte_exec_fail_timeout",
+      "name": "NR→LTE执行失败次数-等待Context Release超时",
+      "aliases": [
+        "NR切换到LTE执行失败次数，等待UE Context Release Command消息超时"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_to_lte_exec_fail_other",
+      "name": "NR→LTE执行失败次数-其他原因",
+      "aliases": [
+        "NR切换到LTE执行失败次数，其它原因"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_to_lte_prep_fail_other",
+      "name": "NR→LTE准备失败次数-其他原因",
+      "aliases": [
+        "NR切换到LTE准备失败次数，其它原因"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    },
+    {
+      "metric_id": "nr_to_lte_prep_fail_timeout",
+      "name": "NR→LTE准备失败次数-等待Handover Command超时",
+      "aliases": [
+        "NR切换到LTE准备失败次数，等待Handover Command消息超时"
+      ],
+      "unit": "count",
+      "direction": "none",
+      "aggregation": "sum",
+      "category": "handover",
+      "network_types": [
+        "NR"
+      ],
+      "source": "中兴 5G 指标导出列"
+    }
+  ]
+}

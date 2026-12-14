@@ -20,7 +20,10 @@ vi.mock('react-i18next', () => ({
 }))
 
 vi.mock('../../../services/api', () => ({
-  IM_CHUNK_SIZE: 512 * 1024,
+  IM_CHUNK_SIZE: 2 * 1024 * 1024,
+  desktopLoginApi: {
+    imStorageState: vi.fn().mockResolvedValue({ success: true, data: {} }),
+  },
   imApi: {
     conversations: vi.fn(), contacts: vi.fn(), messages: vi.fn(), send: vi.fn(),
     markRead: vi.fn(), createConversation: vi.fn(), createGroup: vi.fn(),
@@ -80,6 +83,14 @@ describe('沟通助手窗口', () => {
     expect(screen.getByText('消息')).toBeTruthy()
     expect(screen.getByText('通讯录')).toBeTruthy()
     expect(screen.getByText('选择一个会话开始协作')).toBeTruthy()
+  })
+
+  it('标题栏背景使用随主题变化的语义色，不写死浅色', () => {
+    render(<ImWindow userId={1} desktopMode={false} onClose={vi.fn()} />)
+    const header = screen.getByRole('dialog', { name: '沟通助手' })
+      .querySelector('header') as HTMLElement
+    expect(header.className).toMatch(/bg-card(?:\/\d+)?/)
+    expect(header.className).not.toContain('bg-[#')
   })
 
   it('标题栏不显示「协」徽标图标', () => {

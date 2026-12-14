@@ -2,6 +2,7 @@
 认证服务
 处理用户注册、登录、密码管理、JWT令牌、会话管理
 """
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Tuple
@@ -9,15 +10,21 @@ from typing import Optional, List, Tuple
 from passlib.context import CryptContext
 from jose import jwt, JWTError
 from sqlalchemy import or_
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.database import User, UserSession, UserSettings
 
+logger = logging.getLogger(__name__)
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 # 哨兵：区分「调用方没传全局期限（自己去查）」与「明确传 None（全局无限期）」
 _UNSET = object()
+
+# 每个已认证请求都写 last_activity 会放大 SQLite 写锁竞争；空闲阈值以小时计，分钟级足够
+_ACTIVITY_WRITE_INTERVAL = timedelta(seconds=60)
+_last_activity_write: dict[str, datetime] = {}
 
 
 class AuthService:
@@ -423,12 +430,22 @@ class AuthService:
         return True
 
     def update_session_activity(self, db: Session, token_jti: str) -> bool:
-        """更新会话最后活动时间"""
+        """更新会话最后活动时间；分钟级去重，锁冲突不阻断业务请求。"""
+        now = datetime.now(timezone.utc)
+        last = _last_activity_write.get(token_jti)
+        if last is not None and now - last < _ACTIVITY_WRITE_INTERVAL:
+            return True
         session = db.query(UserSession).filter(UserSession.token_jti == token_jti).first()
         if not session:
             return False
-        session.last_activity = datetime.now(timezone.utc)
-        db.commit()
+        session.last_activity = now
+        try:
+            db.commit()
+        except OperationalError as exc:
+            db.rollback()
+            logger.warning("更新会话活动时间失败（不影响业务）: %s", exc)
+            return False
+        _last_activity_write[token_jti] = now
         return True
 
     def is_token_revoked(self, db: Session, token_jti: str) -> bool:

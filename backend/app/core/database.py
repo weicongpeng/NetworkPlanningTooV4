@@ -14,7 +14,12 @@ OLD_DATABASE_URL = f"sqlite:///{(settings.DATA_DIR / 'users.db').as_posix()}"
 
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False},
+    # 批量入库与桌面同步会并发写 SQLite；默认 5 秒锁等待过短，直接报 database is locked
+    connect_args={"check_same_thread": False, "timeout": 60},
+    # 长轮询与后台清理会让连接占用时间变长，扩大池避免 QueuePool 耗尽（默认 5+10）
+    pool_size=10,
+    max_overflow=20,
+    pool_timeout=60,
     echo=False,
 )
 
@@ -26,6 +31,9 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 def _set_sqlite_pragma(dbapi_connection, connection_record):
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
+    # WAL 下 NORMAL 只把事务写进 WAL、checkpoint 时才 fsync：断电最多丢最后一个
+    # checkpoint 之后的事务，不会损坏库；换来百万行批量入库时 commit 不再逐次 fsync。
+    cursor.execute("PRAGMA synchronous=NORMAL")
     cursor.execute("PRAGMA foreign_keys=ON")
     cursor.close()
 
@@ -86,6 +94,56 @@ def _has_grouped_admin() -> bool:
         return False
 
 
+def _rebuild_table_nullable(conn, table: str, info, target_col: str, decl: str) -> None:
+    """把某列的 NOT NULL 约束放宽为可空（SQLite 标准重建法）。
+
+    info: PRAGMA table_info 行列表。建新表（目标列改可空）→拷数据→删旧表→换名→
+    重建索引。在 init_db 的事务连接内执行，调用方负责 commit。
+    """
+    cols = []
+    for r in info:
+        name, ctype, notnull, dflt, pk = r[1], r[2], r[3], r[4], r[5]
+        if name == target_col:
+            cols.append(f"{name} {decl}")
+            continue
+        piece = f"{name} {ctype}"
+        if pk:
+            piece += " PRIMARY KEY"
+            if ctype.upper() == "INTEGER":
+                piece += " AUTOINCREMENT"
+        if notnull and not pk:
+            piece += " NOT NULL"
+        if dflt is not None:
+            piece += f" DEFAULT {dflt}"
+        cols.append(piece)
+    col_names = [r[1] for r in info]
+    tmp = f"{table}__rebuild"
+    conn.exec_driver_sql(f"DROP TABLE IF EXISTS {tmp}")
+    conn.exec_driver_sql(f"CREATE TABLE {tmp} ({', '.join(cols)})")
+    conn.exec_driver_sql(
+        f"INSERT INTO {tmp} ({', '.join(col_names)}) "
+        f"SELECT {', '.join(col_names)} FROM {table}")
+    # 保留旧表索引定义，换名后重建
+    idx_rows = conn.exec_driver_sql(
+        f"PRAGMA index_list({table})").fetchall()
+    idx_sqls = []
+    for idx in idx_rows:
+        idx_name = idx[1]
+        if idx_name.startswith("sqlite_autoindex"):
+            continue
+        row = conn.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND name=?",
+            (idx_name,)).fetchone()
+        if row and row[0]:
+            # RENAME TO 会自动把索引定义里的表名改回新表名，这里保持原表名即可
+            idx_sqls.append(row[0])
+    conn.exec_driver_sql(f"DROP TABLE {table}")
+    conn.exec_driver_sql(f"ALTER TABLE {tmp} RENAME TO {table}")
+    for sql in idx_sqls:
+        # 索引名全局唯一，旧索引随旧表删除后可原名重建
+        conn.exec_driver_sql(sql)
+
+
 def init_db():
     """初始化数据库表结构（含迁移逻辑）"""
     # 迁移 users.db → data.db
@@ -95,7 +153,9 @@ def init_db():
         User, UserSession, Workbook, Site, Sector, GeoFile, Layer, UserSettings, TaskResult,
         TaskResultRow, TaskResultSourceGroup, DatasetRevision, SystemSetting,
         ImConversation, ImConversationMember, ImAttachment, ImMessage, ImMessageMention,
-        ImMessageHidden, ImGroupMeta,
+        ImMessageHidden, ImGroupMeta, ImUserRemark, StationParamRow, StationMetricRow,
+        StationAlarmRow, StationNeighborRow, StationExternalRow,
+        AssistantReport, AssistantCallLog,
     )  # noqa: F401
     Base.metadata.create_all(bind=engine)
 
@@ -118,6 +178,7 @@ def init_db():
             ("avatar", "ALTER TABLE users ADD COLUMN avatar TEXT"),
             ("nickname", "ALTER TABLE users ADD COLUMN nickname VARCHAR(64)"),
             ("im_user_id", "ALTER TABLE users ADD COLUMN im_user_id INTEGER"),
+            ("license_expiry_source", "ALTER TABLE users ADD COLUMN license_expiry_source VARCHAR(16)"),
             ("usage_accounted_at", "ALTER TABLE user_sessions ADD COLUMN usage_accounted_at DATETIME"),
         ]
         for col_name, sql in migrations:
@@ -130,6 +191,19 @@ def init_db():
         wb_cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(workbooks)").fetchall()]
         if "remark" not in wb_cols:
             conn.exec_driver_sql("ALTER TABLE workbooks ADD COLUMN remark TEXT")
+        # 迁移：软删除标记（大表行数据改为后台分批清理）
+        if "deleted_at" not in wb_cols:
+            conn.exec_driver_sql("ALTER TABLE workbooks ADD COLUMN deleted_at VARCHAR(30)")
+
+        # 迁移：删掉被复合索引前缀覆盖的冗余单列索引（大表删除时少维护一个索引）
+        conn.exec_driver_sql("DROP INDEX IF EXISTS ix_station_metric_rows_user_id")
+
+        # 迁移：存量库补建指标表的 workbook_id 索引。模型已声明 index=True，但老库
+        # 建表时缺该索引，导致按数据集批量删除时全表扫描 1792 万行、单次耗时 66 秒。
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS ix_station_metric_rows_workbook_id "
+            "ON station_metric_rows(workbook_id)"
+        )
 
         # 迁移：geo_files 表添加导入提醒列（NULL=存量未检查，回填后写 JSON 数组）
         gf_cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(geo_files)").fetchall()]
@@ -206,6 +280,48 @@ def init_db():
         if tr_cols and "rows_ready" not in tr_cols:
             conn.exec_driver_sql("ALTER TABLE task_results ADD COLUMN rows_ready INTEGER NOT NULL DEFAULT 0")
 
+        # 迁移：小区选择表格新增「区县」（全量工参第二分组）
+        sec_cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sectors)").fetchall()]
+        if sec_cols and "second_group" not in sec_cols:
+            conn.exec_driver_sql("ALTER TABLE sectors ADD COLUMN second_group VARCHAR(100)")
+        if sec_cols and "operator_name" not in sec_cols:
+            conn.exec_driver_sql("ALTER TABLE sectors ADD COLUMN operator_name VARCHAR(50)")
+
+        # 迁移：外部小区表新增源基站列（外部邻区是「源基站 → 目标外部小区」定义）
+        ext_cols = [row[1] for row in conn.exec_driver_sql(
+            "PRAGMA table_info(station_external_rows)").fetchall()]
+        if ext_cols:
+            for col_name, col_type in (
+                ("source_enb_id", "VARCHAR(100)"), ("source_gnb_id", "VARCHAR(100)"),
+                ("source_mcc", "VARCHAR(10)"), ("source_mnc", "VARCHAR(10)"),
+            ):
+                if col_name not in ext_cols:
+                    conn.exec_driver_sql(
+                        f"ALTER TABLE station_external_rows ADD COLUMN {col_name} {col_type}")
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS idx_external_rows_source_lte "
+                "ON station_external_rows(city, operator, source_enb_id)")
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS idx_external_rows_source_nr "
+                "ON station_external_rows(city, operator, source_gnb_id)")
+
+        # 迁移：邻区核查结果表新增搜索列（覆盖之前无法过滤的覆盖类型/外部规则等）
+        trr_cols = [row[1] for row in conn.exec_driver_sql(
+            "PRAGMA table_info(task_result_rows)").fetchall()]
+        if trr_cols:
+            for col_name, col_type in (
+                ("a_site_name", "VARCHAR(255)"), ("b_site_name", "VARCHAR(255)"),
+                ("a_vendor", "VARCHAR(100)"), ("b_vendor", "VARCHAR(100)"),
+                ("a_coverage_type", "VARCHAR(40)"), ("b_coverage_type", "VARCHAR(40)"),
+                ("neighbor_count", "VARCHAR(40)"), ("rule", "VARCHAR(100)"),
+                ("cell_key", "VARCHAR(100)"), ("field", "VARCHAR(100)"),
+                ("external_value", "VARCHAR(100)"), ("workparams_value", "VARCHAR(100)"),
+                ("source_file", "VARCHAR(255)"), ("reason", "VARCHAR(500)"),
+            ):
+                if col_name not in trr_cols:
+                    conn.exec_driver_sql(
+                        f"ALTER TABLE task_result_rows ADD COLUMN {col_name} {col_type}")
+
         # 迁移：网优助手指标表添加口径 ID 列（关联指标注册表，比率按分子分母聚合）
         sm_cols = [row[1] for row in conn.exec_driver_sql(
             "PRAGMA table_info(station_metric_rows)").fetchall()]
@@ -215,6 +331,106 @@ def init_db():
             conn.exec_driver_sql(
                 "CREATE INDEX IF NOT EXISTS idx_metric_rows_group_metric "
                 "ON station_metric_rows(city, operator, metric_id)")
+            # 迁移：制式快照列 + 单小区/同制式覆盖索引（诊断 KPI 超时修复）。
+            # 大库首次建索引耗时较长，属一次性在线 DDL（WAL 下不阻塞读）。
+            if "network_type" not in sm_cols:
+                conn.exec_driver_sql(
+                    "ALTER TABLE station_metric_rows ADD COLUMN network_type VARCHAR(10)")
+            # 覆盖索引：尾部带 metric_id/metric_value，聚合纯索引扫描不回表；
+            # 淘汰上一版不含指标列的窗口索引（保留会白占空间且优化器可能误选）
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS idx_metric_rows_cell_cov "
+                "ON station_metric_rows(city, operator, cell_name, granularity, "
+                "metric_time, metric_id, metric_value)")
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS idx_metric_rows_nt_cov "
+                "ON station_metric_rows(city, operator, network_type, granularity, "
+                "metric_time, metric_id, metric_value)")
+            conn.exec_driver_sql("DROP INDEX IF EXISTS idx_metric_rows_cell_window")
+            conn.exec_driver_sql("DROP INDEX IF EXISTS idx_metric_rows_nt_window")
+
+        # 迁移：网优助手统一主键列（RANCM 真实导出按 ID 对齐工参，新列全 nullable 兼容存量）
+        _assistant_key_migrations = {
+            "station_param_rows": [
+                ("enb_id", "VARCHAR(100)"), ("gnb_id", "VARCHAR(100)"),
+                ("mcc", "VARCHAR(10)"), ("mnc", "VARCHAR(10)"),
+                ("ne_type", "VARCHAR(20)"), ("ldn", "TEXT"),
+            ],
+            "station_metric_rows": [
+                ("enb_id", "VARCHAR(100)"), ("gnb_id", "VARCHAR(100)"),
+                ("mcc", "VARCHAR(10)"), ("mnc", "VARCHAR(10)"),
+            ],
+            "station_neighbor_rows": [
+                ("source_enb_id", "VARCHAR(100)"), ("source_gnb_id", "VARCHAR(100)"),
+                ("source_mcc", "VARCHAR(10)"), ("source_mnc", "VARCHAR(10)"),
+                ("target_enb_id", "VARCHAR(100)"), ("target_gnb_id", "VARCHAR(100)"),
+                ("target_mcc", "VARCHAR(10)"), ("target_mnc", "VARCHAR(10)"),
+                ("relation_sheet", "VARCHAR(64)"), ("is_external", "INTEGER DEFAULT 0"),
+            ],
+        }
+        for table, cols in _assistant_key_migrations.items():
+            existing = [row[1] for row in conn.exec_driver_sql(
+                f"PRAGMA table_info({table})").fetchall()]
+            if not existing:
+                continue
+            for col, decl in cols:
+                if col not in existing:
+                    conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+        # 迁移：工参侧外部核查字段（上行载频/上下行带宽/SSB频点，源列当前可能为空）
+        sec_cols = [row[1] for row in conn.exec_driver_sql(
+            "PRAGMA table_info(sectors)").fetchall()]
+        if sec_cols:
+            for col, decl in (("ul_frequency", "FLOAT"), ("ul_bandwidth", "VARCHAR(32)"),
+                              ("dl_bandwidth", "VARCHAR(32)"), ("ssb_frequency", "FLOAT")):
+                if col not in sec_cols:
+                    conn.exec_driver_sql(f"ALTER TABLE sectors ADD COLUMN {col} {decl}")
+
+        # 迁移：RANCM 真实导出按 ID 主键入库，小区名降为可选别名（命中工参才回填）。
+        # 旧库 cell_name/source_cell_name/target_cell_name 是 NOT NULL，须放宽为可空，
+        # 否则未命中工参的参数/邻区行插入报 NOT NULL constraint failed。
+        # SQLite 无法直接 ALTER 列约束，用「建新表→拷数据→换名」标准重建法（保留索引）。
+        _nullable_rebuild = {
+            "station_param_rows": ("cell_name", "VARCHAR(255)"),
+            "station_neighbor_rows": ("source_cell_name", "VARCHAR(255)"),
+        }
+        for table, (col, decl) in _nullable_rebuild.items():
+            info = conn.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()
+            if not info:
+                continue
+            col_row = next((r for r in info if r[1] == col), None)
+            if col_row is None or not col_row[3]:  # 已可空则跳过
+                continue
+            _rebuild_table_nullable(conn, table, info, col, decl)
+        # 邻区目标小区名同样放宽（外部目标小区不在工参时为空）
+        info = conn.exec_driver_sql("PRAGMA table_info(station_neighbor_rows)").fetchall()
+        tcol = next((r for r in info if r[1] == "target_cell_name"), None)
+        if tcol is not None and tcol[3]:
+            _rebuild_table_nullable(conn, "station_neighbor_rows", info,
+                                    "target_cell_name", "VARCHAR(255)")
+
+        # 主键查找索引（组内 ID 对齐）
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_param_rows_lte_key "
+            "ON station_param_rows(city, operator, enb_id, cell_id)")
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_param_rows_nr_key "
+            "ON station_param_rows(city, operator, mcc, mnc, gnb_id, cell_id)")
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_neighbor_rows_src_lte "
+            "ON station_neighbor_rows(city, operator, source_enb_id, source_cell_id)")
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_neighbor_rows_src_nr "
+            "ON station_neighbor_rows(city, operator, source_mcc, source_mnc, "
+            "source_gnb_id, source_cell_id)")
+        # 反向邻区索引（单向核查/反向计数按目标主键查）：存量库补建，
+        # 大库首次建索引耗时较长，属一次性在线 DDL（WAL 下不阻塞读）
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_neighbor_rows_tgt_lte "
+            "ON station_neighbor_rows(city, operator, target_enb_id, target_cell_id)")
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_neighbor_rows_tgt_nr "
+            "ON station_neighbor_rows(city, operator, target_gnb_id, target_cell_id)")
 
         # 迁移：user_settings 表添加 created_at 列（如从旧表结构升级）
         us_cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(user_settings)").fetchall() if row[0] >= 0]
@@ -248,7 +464,7 @@ def init_db():
         # 存量行保持 NULL = 仅管理员可见；新数据写入时由上传者/工参所属组盖章
         for table in (
             "workbooks", "sites", "sectors", "geo_files", "layers",
-            "station_param_rows", "station_metric_rows", "task_results",
+            "station_param_rows", "station_metric_rows", "station_alarm_rows", "task_results",
         ):
             table_cols = [row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()]
             if not table_cols:
@@ -267,6 +483,8 @@ def init_db():
             conn.exec_driver_sql(
                 "ALTER TABLE im_messages ADD COLUMN mention_all BOOLEAN NOT NULL DEFAULT 0"
             )
+        if im_msg_cols and "recalled_at" not in im_msg_cols:
+            conn.exec_driver_sql("ALTER TABLE im_messages ADD COLUMN recalled_at VARCHAR(30)")
         # 迁移：自建群头像（存量库补列），与 users.avatar 同为裁剪后的 base64 data URL
         im_conv_cols = [
             row[1] for row in conn.exec_driver_sql("PRAGMA table_info(im_conversations)").fetchall()
@@ -364,7 +582,7 @@ def _migrate_legacy_data_groups():
         with engine.begin() as conn:
             for table in (
                 "workbooks", "sites", "sectors", "geo_files", "layers",
-                "station_param_rows", "station_metric_rows", "task_results",
+                "station_param_rows", "station_metric_rows", "station_alarm_rows", "task_results",
             ):
                 result = conn.exec_driver_sql(
                     f"UPDATE {table} SET city = ?, operator = ? WHERE city IS NULL",

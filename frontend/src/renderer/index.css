@@ -72,6 +72,27 @@
   @apply bg-muted-foreground/50;
 }
 
+/* 沟通助手会话列表/消息流：由 useImScrollbarHover 按光标坐标切换显隐；
+   轨道与滑块保持占位，避免显隐前后内容宽度跳动。 */
+[data-im-window] .im-scroll-on-hover::-webkit-scrollbar,
+[data-im-window] .im-scroll-on-hover::-webkit-scrollbar-track,
+[data-im-window] .im-scroll-on-hover::-webkit-scrollbar-thumb,
+[data-im-window] .im-scroll-on-hover::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+[data-im-window] .im-scroll-on-hover.im-scrollbar-visible::-webkit-scrollbar-track {
+  background: hsl(var(--secondary));
+}
+
+[data-im-window] .im-scroll-on-hover.im-scrollbar-visible::-webkit-scrollbar-thumb {
+  background: hsl(var(--muted-foreground) / 0.3);
+}
+
+[data-im-window] .im-scroll-on-hover.im-scrollbar-visible::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.5);
+}
+
 /* Leaflet地图样式覆盖 */
 .leaflet-container {
   background: hsl(var(--muted));
@@ -204,6 +225,22 @@
 
 .group:hover .group-hover\:bounce-subtle {
   animation: bounce-subtle 1s ease-in-out infinite;
+}
+
+/* 沟通助手窄窗口：通讯录点人后切到聊天区的入场过渡（原来是无过渡硬切） */
+@keyframes im-pane-in {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.im-pane-in {
+  animation: im-pane-in 140ms ease-out;
 }
 
 /* 扇区鼠标悬停提示框样式 - 紧凑灰色框 */
@@ -431,44 +468,10 @@ table.npt-resizable > tbody > tr > td {
   text-overflow: ellipsis;
 }
 
-/* div 模拟表格（小区选择表）：列宽由容器 CSS 变量统一驱动，
-   虚拟滚动后新渲染的数据行也会自动套用，无需逐行同步。
-   第 6 列（小区名称）保持 flex-1 弹性，随其它列宽变化自动吸收剩余空间。 */
+/* div 模拟表格（小区选择表）：列宽由 CellSelectionTable 按内容统一计算，
+   并通过 inline style 同步到表头/过滤行/数据行；这里只统一网格线颜色。 */
 [data-npt-div-table] :is(.npt-row, .npt-row > *) {
   border-color: hsl(var(--muted-foreground) / 0.45) !important;
-}
-
-[data-npt-div-table] .npt-row > :nth-child(1) { width: var(--npt-col-0, 40px); }
-[data-npt-div-table] .npt-row > :nth-child(2) { width: var(--npt-col-1, 80px); }
-[data-npt-div-table] .npt-row > :nth-child(3) { width: var(--npt-col-2, 80px); }
-[data-npt-div-table] .npt-row > :nth-child(4) { width: var(--npt-col-3, 90px); }
-[data-npt-div-table] .npt-row > :nth-child(5) { width: var(--npt-col-4, 70px); }
-/* 弹性列默认吸收剩余空间，拖拽后切换为固定宽度 */
-[data-npt-div-table] .npt-row > :nth-child(6) {
-  flex: var(--npt-col-5-flex, 1 1 auto);
-  width: var(--npt-col-5-width, auto);
-  min-width: 0;
-}
-[data-npt-div-table] .npt-row > :nth-child(7) { width: var(--npt-col-6, 95px); }
-[data-npt-div-table] .npt-row > :nth-child(8) { width: var(--npt-col-7, 85px); }
-
-[data-npt-header] > * {
-  position: relative;
-}
-
-[data-npt-header] > *::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  right: -3px;
-  bottom: 0;
-  width: 7px;
-  cursor: col-resize;
-  z-index: 2;
-}
-
-[data-npt-header] > *:hover::after {
-  background: hsl(var(--primary) / 0.45);
 }
 
 /* 所有原生复选框的选中色统一跟随当前主题 */

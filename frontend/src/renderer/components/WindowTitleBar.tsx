@@ -40,12 +40,12 @@ type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
  * 顶边压在自绘标题栏上，故 z 略高，标题栏内部其余区域仍可拖窗/点按钮。
  */
 const RESIZE_HANDLES: Array<{ dir: ResizeDir; className: string }> = [
-  { dir: 'n', className: 'fixed top-0 right-[10px] left-[10px] z-[9998] h-[5px] cursor-ns-resize' },
+  { dir: 'n', className: 'fixed top-0 right-[10px] left-[10px] z-[10001] h-[5px] cursor-ns-resize' },
   { dir: 's', className: 'fixed right-[10px] bottom-0 left-[10px] z-[9997] h-[5px] cursor-ns-resize' },
   { dir: 'e', className: 'fixed top-8 right-0 bottom-[10px] z-[9997] w-[5px] cursor-ew-resize' },
   { dir: 'w', className: 'fixed top-8 bottom-[10px] left-0 z-[9997] w-[5px] cursor-ew-resize' },
-  { dir: 'nw', className: 'fixed top-0 left-0 z-[9998] h-[10px] w-[10px] cursor-nwse-resize' },
-  { dir: 'ne', className: 'fixed top-0 right-0 z-[9998] h-[10px] w-[10px] cursor-nesw-resize' },
+  { dir: 'nw', className: 'fixed top-0 left-0 z-[10001] h-[10px] w-[10px] cursor-nwse-resize' },
+  { dir: 'ne', className: 'fixed top-0 right-0 z-[10001] h-[10px] w-[10px] cursor-nesw-resize' },
   { dir: 'sw', className: 'fixed bottom-0 left-0 z-[9997] h-[10px] w-[10px] cursor-nesw-resize' },
   { dir: 'se', className: 'fixed right-0 bottom-0 z-[9997] h-[10px] w-[10px] cursor-nwse-resize' },
 ]
@@ -59,6 +59,7 @@ export function WindowTitleBar() {
   const { t } = useTranslation()
   const desktopMode = useAuthStore((s) => s.desktopMode)
   const desktopRunMode = useAuthStore((s) => s.desktopRunMode)
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
   const unreadTotal = useImStore((s) => s.unreadTotal)
   // 单机模式没有跨用户通信能力，与 ImHost 保持同一判定，按钮禁用并给出提示
   const standalone = desktopMode && desktopRunMode === 'standalone'
@@ -175,13 +176,16 @@ export function WindowTitleBar() {
 
   if (!desktopMode) return null
 
-  const title = desktopStatus?.title || t('common.appName', '网优引擎')
+  // 登录页尚未选定运行模式，状态后缀只会显示「离线模式」；登录后仍保留实时状态
+  const title = isAuthenticated
+    ? (desktopStatus?.title || t('common.appName', '网优引擎'))
+    : t('common.appName', '网优引擎')
 
   return (
     <>
       <div
         data-app-titlebar
-        className="relative z-[9998] flex h-8 flex-shrink-0 items-center border-b border-border/60 bg-background select-none"
+        className="relative z-[10001] flex h-8 flex-shrink-0 items-center border-b border-border/60 bg-background select-none"
       >
         {/* 拖拽区：交互交给壳层的原生标题栏拖动（见 onDragMouseDown） */}
         <div

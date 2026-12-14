@@ -17,6 +17,7 @@ const SOURCE_FILES = [
   'components/Im/ImHost.tsx',
   'components/Im/ImWindow.tsx',
   'components/Im/ImSidebar.tsx',
+  'components/Im/ImContactRemarkMenu.tsx',
   'components/Im/ImChatPanel.tsx',
   'components/Im/ImComposer.tsx',
   'components/Im/ImMessageItem.tsx',

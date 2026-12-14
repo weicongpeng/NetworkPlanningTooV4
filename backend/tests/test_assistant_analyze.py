@@ -66,6 +66,8 @@ def seeded(assistant_db):
         base = dict(workbook_id="w1", user_id=1, city=CITY, operator=OPERATOR,
                     cell_name=cell, granularity="day",
                     metric_time=datetime.strptime(day, "%Y-%m-%d"),
+                    # 与新入库语义一致：制式快照落在指标行，基线/分组不再关联 sectors
+                    network_type=_net,
                     created_at="2026-08-03T00:00:00")
         metric_rows.append({**base, "metric_name": "RRC异常释放次数",
                             "metric_id": "rrc_abnormal_release_times", "metric_value": num})

@@ -2,11 +2,11 @@
  * APK 下载服务
  *
  * 优化策略：
- *  - 优先走 Tailscale 地址（https://armbian.tail362392.ts.net）绕过 Cloudflare Tunnel 单连接限速
+ *  - 优先使用当前生效后端地址，避免不可达的备用域名造成长超时
+ *  - Tailscale 地址（https://armbian.tail362392.ts.net）仅作为兜底
  *  - 使用 createDownloadResumable 流式下载到磁盘，避免大文件 OOM
  *  - 提供进度回调，UI 可实时显示下载百分比
- *  - Tailscale 不可达时自动回退到原始 URL，保证可用性
- *  - 下载完成后通过 expo-sharing 调起系统 APK 安装器
+ *  - 下载完成后通过 ACTION_VIEW 调起系统 APK 安装器
  *
  * 注：未采用「Range 请求分块并行下载」方案，原因：
  *  1. expo-file-system 不支持二进制文件原生拼接，base64 拼接对大 APK 会 OOM
@@ -15,8 +15,20 @@
  */
 
 import * as FileSystem from 'expo-file-system';
-import * as Sharing from 'expo-sharing';
 import { Platform, Linking, Alert } from 'react-native';
+
+/** ACTION_VIEW + content:// 时需要授予目标应用临时读取权限 */
+const FLAG_GRANT_READ_URI_PERMISSION = 1;
+const APK_MIME_TYPE = 'application/vnd.android.package-archive';
+
+/** 惰性加载：旧安装包可能未打入该原生模块，避免启动时直接崩溃 */
+function getIntentLauncher(): typeof import('expo-intent-launcher') | null {
+  try {
+    return require('expo-intent-launcher');
+  } catch {
+    return null;
+  }
+}
 
 /** Tailscale 直连地址（绕过 Cloudflare Tunnel） */
 const TAILSCALE_BASE = 'https://armbian.tail362392.ts.net';
@@ -24,7 +36,6 @@ const TAILSCALE_BASE = 'https://armbian.tail362392.ts.net';
 /** 已知的服务器域名，用于 URL 替换 */
 const KNOWN_HOSTS = [
   'https://app.pengwc.asia',
-  'https://apk.pengwc.asia',
 ];
 
 /** 下载进度信息 */
@@ -57,29 +68,14 @@ export function buildTailscaleUrl(downloadUrl: string): string | null {
 
 /**
  * 构造下载候选 URL 列表
- * 顺序：Tailscale 优先 → 原始 URL 兜底
+ * 顺序：当前生效后端（下载 URL 本身）→ Tailscale 兜底
  */
-function buildCandidateUrls(downloadUrl: string, currentBaseUrl: string): string[] {
-  const urls: string[] = [];
+function buildCandidateUrls(downloadUrl: string, _currentBaseUrl: string): string[] {
+  const urls: string[] = [downloadUrl];
 
-  // 1) 优先 Tailscale
   const tailscaleUrl = buildTailscaleUrl(downloadUrl);
-  if (tailscaleUrl && tailscaleUrl !== downloadUrl) {
+  if (tailscaleUrl && tailscaleUrl !== downloadUrl && !urls.includes(tailscaleUrl)) {
     urls.push(tailscaleUrl);
-  }
-
-  // 2) 若下载 URL 基于当前 baseUrl，且当前 baseUrl 非 Tailscale，也尝试 Tailscale + 当前路径
-  if (currentBaseUrl && downloadUrl.startsWith(currentBaseUrl)) {
-    const path = downloadUrl.substring(currentBaseUrl.length);
-    const tsViaCurrent = TAILSCALE_BASE + path;
-    if (!urls.includes(tsViaCurrent)) {
-      urls.push(tsViaCurrent);
-    }
-  }
-
-  // 3) 原始 URL 兜底
-  if (!urls.includes(downloadUrl)) {
-    urls.push(downloadUrl);
   }
 
   return urls;
@@ -200,14 +196,17 @@ export async function installApk(fileUri: string): Promise<void> {
     throw new Error('仅支持 Android 平台');
   }
 
-  const available = await Sharing.isAvailableAsync();
-  if (!available) {
-    throw new Error('系统不支持分享，无法安装');
+  const launcher = getIntentLauncher();
+  if (!launcher) {
+    throw new Error('当前安装包不支持应用内安装，请更新安装包');
   }
 
-  await Sharing.shareAsync(fileUri, {
-    mimeType: 'application/vnd.android.package-archive',
-    dialogTitle: '安装网优伴侣更新',
+  // Android 7+ 禁止把 file:// 交给外部应用，统一转成 FileProvider 的 content:// URI
+  const contentUri = await FileSystem.getContentUriAsync(fileUri);
+  await launcher.startActivityAsync('android.intent.action.VIEW', {
+    data: contentUri,
+    type: APK_MIME_TYPE,
+    flags: FLAG_GRANT_READ_URI_PERMISSION,
   });
 }
 

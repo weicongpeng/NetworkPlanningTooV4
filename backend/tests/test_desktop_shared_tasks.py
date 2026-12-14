@@ -792,10 +792,10 @@ def test_backfill_applied_flags_marks_matching_results(temp_db, monkeypatch):
     """存量回填：结果与当前工参一致 → 置 1；不一致 / 无可比值的类型 → 不动。"""
     db = temp_db()
     try:
-        db.add(TaskResult(**_task_row(task_id="t-ok", result_json=json.dumps({
+        db.add(TaskResult(**_task_row(task_id="t-ok", task_type="tac_planning", result_json=json.dumps({
             "results": [{"siteId": "S1", "sectorId": "1", "tac": 100}],
         }))))
-        db.add(TaskResult(**_task_row(task_id="t-diff", result_json=json.dumps({
+        db.add(TaskResult(**_task_row(task_id="t-diff", task_type="tac_planning", result_json=json.dumps({
             "results": [{"siteId": "S1", "sectorId": "1", "tac": 999}],
         }))))
         # neighbor 类型不在回填范围（结果不含 PCI/TAC 值，误判会把全部邻区任务标成已应用）
@@ -891,7 +891,7 @@ def test_backfill_ignores_cells_absent_from_work_params(temp_db, monkeypatch):
     """存量回填与列表同口径：规划结果里不在工参的小区剔除后再判定。"""
     db = temp_db()
     try:
-        db.add(TaskResult(**_task_row(task_id="t-mixed", result_json=json.dumps({
+        db.add(TaskResult(**_task_row(task_id="t-mixed", task_type="tac_planning", result_json=json.dumps({
             "results": [
                 {"siteId": "S1", "sectorId": "1", "tac": 100},
                 {"siteId": "S9", "sectorId": "99", "tac": 777},   # 不在工参内 → 剔除
@@ -914,3 +914,74 @@ def test_backfill_ignores_cells_absent_from_work_params(temp_db, monkeypatch):
     finally:
         db.close()
     assert flags == {"t-mixed": 1}
+
+
+def _completed_pci_task():
+    """构造一个已完成的 PCI 任务（含结果、组快照），用于落库测试。"""
+    from datetime import datetime
+
+    from app.models.schemas import TaskStatus
+    from app.services.task_manager import Task, TaskType
+
+    task = Task(TaskType.PCI, {}, task_name="任务",
+                user_name="alice", city="河源", operator="电信")
+    task.status = TaskStatus.COMPLETED
+    task.progress = 100.0
+    task.result = {"status": "completed", "totalSectors": 3, "results": []}
+    task.completed_at = datetime.now()
+    return task
+
+
+def test_save_task_result_triggers_immediate_sync(temp_db, monkeypatch):
+    """任务落库后立即触发上行，不等 sync_loop 的 1 分钟兜底轮询。
+
+    场景：桌面端 A 规划完成 → 本机库写好 → 若只靠 sync_loop，网页端同组用户
+    最长要等 1 分钟才看到任务。这里要求 schedule_sync(0) 被立即调用。
+    """
+    calls = []
+    monkeypatch.setattr(
+        "app.services.desktop_sync_service.schedule_sync",
+        lambda delay=None: calls.append(delay),
+    )
+    task = _completed_pci_task()
+    task_manager._save_task_result_to_db(task)
+
+    assert calls == [0]
+
+    db = temp_db()
+    try:
+        row = db.query(TaskResult).filter(TaskResult.task_id == task.task_id).one()
+        assert row.status == "completed" and row.result_json
+    finally:
+        db.close()
+
+
+def test_save_task_result_no_result_skips_sync(temp_db, monkeypatch):
+    """失败任务（无结果）不应触发上行——云端上行要求 result_json 非空。"""
+    calls = []
+    monkeypatch.setattr(
+        "app.services.desktop_sync_service.schedule_sync",
+        lambda delay=None: calls.append(delay),
+    )
+    task = _completed_pci_task()
+    task.result = None
+    task_manager._save_task_result_to_db(task)
+
+    assert calls == []
+
+
+def test_save_task_result_sync_failure_does_not_break_persistence(temp_db, monkeypatch):
+    """同步调度异常不得影响任务落库（旁路调用，绝不能吞掉结果）。"""
+    def boom(delay=None):
+        raise RuntimeError("sync down")
+
+    monkeypatch.setattr("app.services.desktop_sync_service.schedule_sync", boom)
+    task = _completed_pci_task()
+    task_manager._save_task_result_to_db(task)  # 不抛异常
+
+    db = temp_db()
+    try:
+        row = db.query(TaskResult).filter(TaskResult.task_id == task.task_id).one()
+        assert row.status == "completed" and row.result_json
+    finally:
+        db.close()
