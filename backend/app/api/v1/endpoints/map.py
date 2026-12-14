@@ -124,37 +124,45 @@ def _load_map_data_from_files(data_service, user=None) -> Dict[str, Any]:
         # 组过滤条件（管理员返回 None = 不加过滤）
         group_filter = group_sql_filter(Workbook.city, Workbook.operator, user)
 
-        # 只取该组最新的 full_params 工作簿
-        wb_query = db.query(Workbook).filter(
-            Workbook.file_type == "full_params",
-            Workbook.status == "ready"
-        )
+        # 只取该组最新的 full_params 工作簿。必须排除软删条目：删除只写 deleted_at
+        # 并清掉 Site/Sector，Workbook.status 仍是 ready，若不过滤会选中这份空工参，
+        # 地图整片空白（"列表已导入但地图不渲染"的根因之一）。
+        base_filter = [Workbook.file_type == "full_params", Workbook.deleted_at.is_(None)]
+        wb_query = db.query(Workbook).filter(*base_filter, Workbook.status == "ready")
         if group_filter is not None:
             wb_query = wb_query.filter(group_filter)
-        wb = wb_query.order_by(Workbook.created_at.desc()).first()
+        candidates = wb_query.order_by(Workbook.created_at.desc()).all()
 
-        if not wb:
-            wb_query2 = db.query(Workbook).filter(
-                Workbook.file_type == "full_params"
-            )
+        if not candidates:
+            # 兼容存量无 status 的旧工参
+            wb_query2 = db.query(Workbook).filter(*base_filter)
             if group_filter is not None:
                 wb_query2 = wb_query2.filter(group_filter)
-            wb = wb_query2.order_by(Workbook.created_at.desc()).first()
+            candidates = wb_query2.order_by(Workbook.created_at.desc()).all()
 
-        if not wb:
+        if not candidates:
             return {"sites": [], "bounds": _default_bounds(), "center": _default_center()}
 
-        data_id = wb.id
-
-        # 批量加载站点（同一 site_id 可能有重复行：历史覆盖上传曾追加写入，
-        # 保留主键最大的一行即最新一次导入的副本，避免地图重复渲染/取到旧小区）。
-        # site_id 为空的行走独立键，不能被合并成一个站点。
+        # 选中"最新且有站点行"的工参：刚导入/解析中的空壳不能压过上一份可用数据。
+        data_id: Optional[str] = None
         sites_by_id: Dict[str, Any] = {}
-        for site in db.query(Site).filter(Site.workbook_id == data_id).order_by(Site.id).all():
-            sites_by_id[site.site_id or f"__pk_{site.id}"] = site
-        sites_raw = list(sites_by_id.values())
-        if not sites_raw:
+        for wb in candidates:
+            by_id: Dict[str, Any] = {}
+            # 批量加载站点（同一 site_id 可能有重复行：历史覆盖上传曾追加写入，
+            # 保留主键最大的一行即最新一次导入的副本，避免地图重复渲染/取到旧小区）。
+            # site_id 为空的行走独立键，不能被合并成一个站点。
+            for site in db.query(Site).filter(
+                Site.workbook_id == wb.id).order_by(Site.id).all():
+                by_id[site.site_id or f"__pk_{site.id}"] = site
+            if not by_id:
+                continue
+            data_id = wb.id
+            sites_by_id = by_id
+            break
+
+        if data_id is None or not sites_by_id:
             return {"sites": [], "bounds": _default_bounds(), "center": _default_center()}
+        sites_raw = list(sites_by_id.values())
 
         # 批量加载扇区（按主键升序：同一小区有重复行时后写入的覆盖先写入的）
         sectors_raw = (

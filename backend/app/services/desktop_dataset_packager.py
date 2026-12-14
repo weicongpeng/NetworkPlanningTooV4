@@ -342,6 +342,11 @@ def install_package(
         #    备份用 rename、staging 就位也用 rename：整个替换窗口只有两次原子操作。
         if data_id in data_service.index:
             backup = _backup_dataset(data_id)
+            # delete_data 会排队一个后台清理线程按 workbook_id 删行；下面是「删除后
+            # 立即按原 id 重新导入」，必须取消，否则后台线程会晚于新导入完成、把刚
+            # 写好的 Site/Sector 行删掉——表现为列表 ready 但地图没有扇区（全量工参
+            # 走普通 Excel 分支，之前只对 station 分支做了取消，漏掉了这里）。
+            data_service.cancel_workbook_delete(data_id)
             data_service.delete_data(data_id, force=True)
         shutil.rmtree(settings.DATA_DIR / data_id, ignore_errors=True)
         for ext in (".xlsx", ".xls", ".xlsm", ".zip", ".csv", ".txt"):
@@ -415,9 +420,6 @@ def install_package(
                 from app.services.assistant import ingest_service
 
                 if staging_rows is not None:
-                    # delete_data 排队的后台清理会按 workbook_id 删行：
-                    # 快速路径同 id 重建必须先取消，否则新装载的行会被清掉。
-                    data_service.cancel_workbook_delete(data_id)
                     # 行快照可用 → 直接装载；校验失败/装载异常则回退源文件重解析
                     try:
                         ingest_service.restore_dataset_from_rows(
