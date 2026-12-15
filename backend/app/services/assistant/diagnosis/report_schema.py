@@ -121,6 +121,21 @@ def _alarms(collected: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _busy_interval(hour_text: Any) -> Optional[str]:
+    """由数据自带的「YYYY-MM-DD HH:00」小时桶得出时段，避免编造固定忙时。"""
+    text = str(hour_text or "")
+    if len(text) < 16 or text[13:16] != ":00":
+        return None
+    try:
+        start = int(text[11:13])
+    except ValueError:
+        return None
+    if not 0 <= start <= 23:
+        return None
+    end = (start + 1) % 24
+    return f"{start:02d}:00-{end:02d}:00"
+
+
 def _kpi(collected: Dict[str, Any]) -> Dict[str, Any]:
     src = collected.get("kpi") or {}
     rows = []
@@ -140,12 +155,18 @@ def _kpi(collected: Dict[str, Any]) -> Dict[str, Any]:
             "value_scale": definition.get("value_scale"),
             "source": definition.get("source") or "",
         })
+    trend = (src.get("trend") or {}).get("rows") or []
+    if src.get("granularity") == "busy_hour":
+        for row in trend:
+            interval = _busy_interval(row.get("时间(小时)"))
+            if interval:
+                row["忙时时段"] = interval
     return {
         "rows": rows,
         # 与规则阈值同口径的采集粒度（None 表示源数据缺该粒度，已降级全粒度）
         "granularity": src.get("granularity"),
         "granularity_label": _GRANULARITY_LABELS.get(src.get("granularity"), "全粒度"),
-        "trend": (src.get("trend") or {}).get("rows") or [],
+        "trend": trend,
         "charts": src.get("charts") or [],
         "recipes": src.get("recipes") or [],
         "notes": src.get("notes") or [],

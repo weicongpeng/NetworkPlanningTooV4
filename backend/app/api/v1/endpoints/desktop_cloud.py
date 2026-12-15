@@ -1471,6 +1471,38 @@ def _relay_user_id(db: Session, record) -> int:
     raise HTTPException(status_code=403, detail="IM_RELAY_NO_USER")
 
 
+# 桌面 IM relay 即活跃证明；分钟级节流，避免 1.5s 轮询反复写库和广播 presence
+_relay_activity_writes: Dict[int, datetime] = {}
+
+
+def _touch_relay_session_activity(db: Session, user_id: int) -> None:
+    """保持桌面会话活跃，否则通讯录按 5 分钟窗口把已登录的桌面端判为离线。
+
+    离线登录 / 重启恢复 token 时本机可能没有 session_jti，session_guard_loop
+    不会刷新云端会话；IM relay 通讯录轮询（20s）是最稳定的兜底心跳。
+    """
+    from app.models.database import UserSession
+
+    now = datetime.now(timezone.utc)
+    last = _relay_activity_writes.get(user_id)
+    if last is not None and (now - last).total_seconds() < 60:
+        return
+    updated = db.query(UserSession).filter(
+        UserSession.user_id == user_id,
+        UserSession.logout_time.is_(None),
+        UserSession.client_type == "desktop",
+    ).update({UserSession.last_activity: now}, synchronize_session=False)
+    if updated:
+        db.commit()
+        _relay_activity_writes[user_id] = now
+        try:
+            from app.services.websocket_manager import websocket_manager
+
+            websocket_manager.notify_im_presence({"user_id": user_id, "online": True})
+        except Exception:  # noqa: BLE001 - presence 广播失败不影响 relay 业务
+            pass
+
+
 @router.post("/im/relay")
 def im_relay(payload: ImRelayRequest, request: Request,
              db: Session = Depends(get_db)):
@@ -1485,6 +1517,7 @@ def im_relay(payload: ImRelayRequest, request: Request,
     _rate_limit(f"im-relay-ip:{client_ip}", limit=1800, window=60)
     record, _ = _verify_license(payload.license_file, payload.machine_code, db)
     user_id = _relay_user_id(db, record)
+    _touch_relay_session_activity(db, user_id)
     from app.services import im_ops
 
     data = im_ops.run_local_op(db, user_id, payload.op, payload.args)

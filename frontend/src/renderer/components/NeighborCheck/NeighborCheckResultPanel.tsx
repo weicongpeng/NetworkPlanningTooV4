@@ -147,7 +147,15 @@ export function NeighborCheckResultPanel(props: NeighborCheckResultPanelProps) {
             </div>
           )}
 
-          {totalRowCount(result) === 0 ? (
+          {preparing || (pagedLoading && pagedTotal === 0) ? (
+            <LoadingSpinner
+              variant="spinner"
+              size={36}
+              text={preparing
+                ? (t('neighborCheck.preparingRows') || '明细索引构建中，稍后自动加载…')
+                : (t('common.loadingResult') || '正在加载核查结果...')}
+            />
+          ) : totalRowCount(result) === 0 ? (
             <>
               <div className="flex items-center mb-3 border-b border-border shrink-0">
                 {categoryTabs}

@@ -3,7 +3,7 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { FileText, Table2, BellRing, Activity, ListChecks, Download, MapPin } from 'lucide-react'
+import { FileText, Table2, BellRing, Activity, ListChecks, Download, MapPin, ChevronDown, Loader2 } from 'lucide-react'
 import { assistantApi, type DiagnosisReport } from '../../services/api'
 import { ChartRenderer } from './Charts'
 import { MiniMap } from './MiniMap'
@@ -50,8 +50,12 @@ function kpiDailyTable(kpi: DiagnosisReport['kpi'], t: (key: string) => string) 
     }
   }
   const byDate = new Map(trend.map(row => [String(row['时间(日)']), row]))
+  const dateHeaders = dates.map(date => {
+    const interval = byDate.get(date)?.['忙时时段']
+    return interval ? `${date} ${String(interval)}` : date
+  })
   return {
-    headers: [t('assistant.reportKpiMetric'), ...dates, valueHeader],
+    headers: [t('assistant.reportKpiMetric'), ...dateHeaders, valueHeader],
     rows: metrics.map(row => [
       row.name,
       ...dates.map(date => formatKpiValue({
@@ -105,6 +109,8 @@ export function ReportCard({ report }: { report: DiagnosisReport }) {
   const { t } = useTranslation()
   const rootRef = useRef<HTMLDivElement>(null)
   const [exporting, setExporting] = useState(false)
+  const [exportMenuOpen, setExportMenuOpen] = useState(false)
+  const exportMenuRef = useRef<HTMLDivElement>(null)
   const [granularity, setGranularity] = useState<'busy_hour' | 'day'>(
     report.kpi?.granularity === 'day' ? 'day' : 'busy_hour')
   const [kpiOverride, setKpiOverride] = useState<DiagnosisReport['kpi']>()
@@ -117,6 +123,15 @@ export function ReportCard({ report }: { report: DiagnosisReport }) {
   const kpi = kpiOverride ?? report.kpi ?? {}
   const findings = report.findings || []
   const hits = findings.filter(f => f.status === 'hit')
+
+  useEffect(() => {
+    if (!exportMenuOpen) return
+    const handler = (e: MouseEvent) => {
+      if (!exportMenuRef.current?.contains(e.target as Node)) setExportMenuOpen(false)
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [exportMenuOpen])
 
   useEffect(() => {
     setGranularity(report.kpi?.granularity === 'day' ? 'day' : 'busy_hour')
@@ -163,15 +178,24 @@ export function ReportCard({ report }: { report: DiagnosisReport }) {
         <div className="text-sm font-medium text-foreground">
           {t('assistant.reportTitle')}：{report.cell_name}
         </div>
-        <div className="flex gap-1.5">
-          <button onClick={() => doExport('word')} disabled={exporting}
+        <div className="relative" ref={exportMenuRef}>
+          <button onClick={() => setExportMenuOpen(open => !open)} disabled={exporting}
             className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary disabled:opacity-50">
-            <Download size={12} /> {t('assistant.exportWord')}
+            {exporting ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
+            {t('assistant.export')} <ChevronDown size={12} />
           </button>
-          <button onClick={() => doExport('pdf')} disabled={exporting}
-            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary disabled:opacity-50">
-            <Download size={12} /> {t('assistant.exportPdf')}
-          </button>
+          {exportMenuOpen && (
+            <div className="absolute right-0 top-full z-30 mt-1 min-w-[132px] rounded-lg border border-border bg-background py-1 shadow-lg">
+              <button onClick={() => { setExportMenuOpen(false); void doExport('word') }}
+                className="block w-full px-3 py-1.5 text-left text-xs text-foreground hover:bg-muted">
+                {t('assistant.exportWord')}
+              </button>
+              <button onClick={() => { setExportMenuOpen(false); void doExport('pdf') }}
+                className="block w-full px-3 py-1.5 text-left text-xs text-foreground hover:bg-muted">
+                {t('assistant.exportPdf')}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 

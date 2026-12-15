@@ -99,6 +99,11 @@ def test_report_has_all_fixed_slots_and_numbers_match_tools(diag_db):
     assert row["value"] == pytest.approx(expected)
     assert report["alarms"]["available"] is False   # 未导入告警，显式占位
     assert report["params"]["found"] is False
+    # 忙时口径：时段取自数据自带的小时桶，不编造固定窗口
+    assert report["kpi"]["granularity"] == "busy_hour"
+    trend_row = report["kpi"]["trend"][0]
+    assert trend_row["时间(小时)"].endswith("00:00")
+    assert trend_row["忙时时段"] == "00:00-01:00"
 
 
 def test_rules_hit_and_threshold_status_draft(diag_db):

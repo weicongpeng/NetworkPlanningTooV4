@@ -1,6 +1,6 @@
 /** 诊断报告卡：固定槽位渲染与导出入口。 */
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -118,6 +118,7 @@ describe('ReportCard', () => {
     expect(screen.getByText('100_1')).toBeTruthy()
     expect(screen.getByText('邻接')).toBeTruthy()
     expect(screen.getByText('assistant.planningNeighborSearch')).toBeTruthy()
+    expect(screen.getByText('assistant.exportNeighborExcel')).toBeTruthy()
     expect(screen.queryByText('assistant.planningNeighborExternal')).toBeNull()
 
     const noNeighbors: DiagnosisReport = {
@@ -153,6 +154,8 @@ describe('ReportCard', () => {
       },
     }
     render(<ReportCard report={many} />)
+    expect(screen.getByText('K9')).toBeTruthy()
+    expect(screen.queryByText('K10')).toBeNull()
     expect(screen.queryByText('K11')).toBeNull()
     fireEvent.click(screen.getByText('assistant.planningNeighborExpand'))
     expect(screen.getByText('K11')).toBeTruthy()
@@ -196,11 +199,25 @@ describe('ReportCard', () => {
     expect('NEIGHBOR_ATTACHMENT_MARKER' in actual).toBe(false)
   })
 
-  it('邻区列表默认收起，点击展开后显示完整表格', () => {
+  it('邻区列表默认展示前 10 条，点击展开后显示完整表格', () => {
     render(<ReportCard report={report} />)
-    expect(screen.queryByText('S1_1')).toBeNull()
+    expect(screen.getByText('S1_1')).toBeTruthy()
     fireEvent.click(screen.getByText('assistant.planningNeighborExpand'))
     expect(screen.getByText('S1_1')).toBeTruthy()
+    expect(screen.getByText('assistant.planningNeighborCollapse')).toBeTruthy()
+  })
+
+  it('导出入口合并为下拉，可选 Word 或 PDF', async () => {
+    const exportModule = await import('../assistant/ReportExport')
+    vi.mocked(exportModule.exportReportWord).mockClear()
+    render(<ReportCard report={report} />)
+    expect(screen.queryByText('assistant.exportWord')).toBeNull()
+    fireEvent.click(screen.getByText('assistant.export'))
+    expect(screen.getByText('assistant.exportWord')).toBeTruthy()
+    expect(screen.getByText('assistant.exportPdf')).toBeTruthy()
+    fireEvent.click(screen.getByText('assistant.exportWord'))
+    await waitFor(() => expect(exportModule.exportReportWord).toHaveBeenCalled())
+    expect(screen.queryByText('assistant.exportWord')).toBeNull()
   })
 
   it('关键性能指标按天横向列出且标题不显示报告编号', () => {
@@ -211,5 +228,27 @@ describe('ReportCard', () => {
     expect(screen.getByText('4.00%')).toBeTruthy()
     expect(screen.getByText('6.00%')).toBeTruthy()
     expect(screen.getByText('5.00%')).toBeTruthy()
+  })
+
+  it('忙时口径在日期列表头追加数据自带的忙时段，全天口径不变', () => {
+    const busy: DiagnosisReport = {
+      ...report,
+      kpi: {
+        ...report.kpi!,
+        granularity: 'busy_hour',
+        trend: (report.kpi!.trend || []).map((row) => ({
+          ...row,
+          '时间(小时)': `${row['时间(日)']} 18:00`,
+          '忙时时段': '18:00-19:00',
+        })),
+      },
+    }
+    render(<ReportCard report={busy} />)
+    expect(screen.getByRole('columnheader', { name: '2026-11-23 18:00-19:00' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '2026-11-24 18:00-19:00' })).toBeTruthy()
+
+    const day: DiagnosisReport = { ...report, kpi: { ...report.kpi!, granularity: 'day' } }
+    render(<ReportCard report={day} />)
+    expect(screen.getAllByRole('columnheader', { name: '2026-11-23' }).length).toBeGreaterThan(0)
   })
 })

@@ -155,6 +155,17 @@ function NeighborRelationsBlock({ relations }: { relations?: PlanningNeighborRel
   const rows = relations?.rows || []
   const visibleRows = rows.filter((row) => NEIGHBOR_COLUMNS.every((column, index) =>
     column.value(row).toLowerCase().includes((filters[index] || '').trim().toLowerCase())))
+  const displayRows = expanded ? visibleRows : visibleRows.slice(0, 10)
+  const exportExcel = async () => {
+    const XLSX = await import('xlsx')
+    const aoa = [
+      NEIGHBOR_COLUMNS.map(column => t(`assistant.${column.header}`)),
+      ...rows.map(row => NEIGHBOR_COLUMNS.map(column => column.value(row))),
+    ]
+    const book = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(aoa), '邻区关系列表')
+    XLSX.writeFile(book, '邻区关系列表.xlsx')
+  }
   return (
     <div className="rounded border border-border p-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -183,6 +194,13 @@ function NeighborRelationsBlock({ relations }: { relations?: PlanningNeighborRel
               >
                 {t(expanded ? 'assistant.planningNeighborCollapse' : 'assistant.planningNeighborExpand')}
               </button>
+              <button
+                type="button"
+                onClick={exportExcel}
+                className="rounded border border-border px-2 py-0.5 text-xs"
+              >
+                {t('assistant.exportNeighborExcel')}
+              </button>
             </>
           )}
         </div>
@@ -191,7 +209,7 @@ function NeighborRelationsBlock({ relations }: { relations?: PlanningNeighborRel
         <div className="pt-1">
           {relations?.message || t('assistant.planningNeighborNoData')}
         </div>
-      ) : !expanded ? null : (
+      ) : (
         <div className="overflow-x-auto pt-1">
           <table className="w-full border-collapse text-left">
             <thead>
@@ -224,7 +242,7 @@ function NeighborRelationsBlock({ relations }: { relations?: PlanningNeighborRel
                     {t('assistant.planningNeighborNoMatch')}
                   </td>
                 </tr>
-              ) : visibleRows.map((neighbor, i) => (
+              ) : displayRows.map((neighbor, i) => (
                 <tr key={`${neighbor.target_key}-${i}`} className="border-b border-border/60">
                   {NEIGHBOR_COLUMNS.map((column) => (
                     <td key={column.header} className="px-2 py-1 text-foreground whitespace-nowrap">

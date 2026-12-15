@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
-import { Bot, Send, Database, AlertTriangle, Loader2, ArrowRight, Table2, Receipt, History, X, SlidersHorizontal } from 'lucide-react'
+import { Bot, Send, Database, AlertTriangle, Loader2, ArrowRight, Table2, Receipt, History, X, SlidersHorizontal, CalendarDays } from 'lucide-react'
 import { assistantApi, type AssistantArtifact, type AssistantProvenance, type DiagnosisReport } from '../services/api'
 import type { CellSearchItem } from '@shared/types'
 import { ChartRenderer } from './assistant/Charts'
@@ -17,6 +17,47 @@ import { ReportsHistory } from './assistant/ReportsHistory'
 import { RuleManager } from './assistant/RuleManager'
 
 type Msg = { role: 'user' | 'assistant'; content: string; artifacts?: AssistantArtifact[] }
+
+/** 文本框 + 原生取日期器：占位与显示格式不依赖 WebView2/浏览器 locale。 */
+function DiagnosisDateField({ value, onChange, placeholder }: {
+  value: string
+  onChange: (value: string) => void
+  placeholder: string
+}) {
+  const nativeRef = useRef<HTMLInputElement>(null)
+  const normalize = (text: string) => text
+    .replace(/[年月.\s]/g, '-').replace(/日/g, '').replace(/\//g, '-')
+  return (
+    <div className="relative flex items-center">
+      <input
+        type="text"
+        inputMode="numeric"
+        value={value.replace(/-/g, '/')}
+        placeholder={placeholder}
+        onChange={(e) => onChange(normalize(e.target.value))}
+        onBlur={() => { if (value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) onChange('') }}
+        className="w-[112px] rounded border border-border bg-background text-foreground px-2 py-1.5 pr-7 text-xs"
+      />
+      <button type="button" title={placeholder}
+        onClick={() => {
+          const input = nativeRef.current
+          if (!input) return
+          try {
+            if (typeof input.showPicker === 'function') input.showPicker()
+            else input.click()
+          } catch {
+            input.click()
+          }
+        }}
+        className="absolute right-1 p-0.5 text-muted-foreground hover:text-foreground">
+        <CalendarDays size={12} />
+      </button>
+      <input ref={nativeRef} type="date" value={value} tabIndex={-1}
+        onChange={(e) => onChange(e.target.value)}
+        className="pointer-events-none absolute inset-0 h-full w-full opacity-0" />
+    </div>
+  )
+}
 
 export function AssistantPage() {
   const { t } = useTranslation()
@@ -180,13 +221,14 @@ export function AssistantPage() {
               </div>
             )}
           </div>
-          {/* lang 显式指定：原生 date 框的占位分段随浏览器语言渲染，桌面 WebView2 默认随系统语言 */}
-          <input type="date" lang="zh-CN" value={diagnoseStart}
-            onChange={(e) => setDiagnoseStart(e.target.value)}
-            className="rounded border border-border bg-background text-foreground px-2 py-1.5 text-xs" />
-          <input type="date" lang="zh-CN" value={diagnoseEnd}
-            onChange={(e) => setDiagnoseEnd(e.target.value)}
-            className="rounded border border-border bg-background text-foreground px-2 py-1.5 text-xs" />
+          <button onClick={runDiagnose} disabled={!diagnoseCell.trim() || diagnosing}
+            className="rounded bg-primary text-primary-foreground px-3 py-1.5 text-xs hover:opacity-90 disabled:opacity-50">
+            {diagnosing ? t('assistant.loading') : t('assistant.diagnoseButton')}
+          </button>
+          <DiagnosisDateField value={diagnoseStart} onChange={setDiagnoseStart}
+            placeholder={t('assistant.datePlaceholder')} />
+          <DiagnosisDateField value={diagnoseEnd} onChange={setDiagnoseEnd}
+            placeholder={t('assistant.datePlaceholder')} />
           <button onClick={() => setShowRuleManager(true)}
             className="inline-flex items-center gap-1 rounded border border-border px-2 py-1.5 text-xs text-muted-foreground hover:border-primary hover:text-primary">
             <SlidersHorizontal size={12} /> {t('assistant.ruleManagerEntry')}
@@ -194,10 +236,6 @@ export function AssistantPage() {
           <button ref={historyButtonRef} onClick={() => setShowHistory(v => !v)}
             className="inline-flex items-center gap-1 rounded border border-border px-2 py-1.5 text-xs text-muted-foreground hover:border-primary hover:text-primary">
             <History size={12} /> {t('assistant.reportHistory')}
-          </button>
-          <button onClick={runDiagnose} disabled={!diagnoseCell.trim() || diagnosing}
-            className="rounded bg-primary text-primary-foreground px-3 py-1.5 text-xs hover:opacity-90 disabled:opacity-50">
-            {diagnosing ? t('assistant.loading') : t('assistant.diagnoseButton')}
           </button>
         </div>
         {showHistory && (

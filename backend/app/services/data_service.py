@@ -5922,6 +5922,10 @@ class DataService:
                 _existing_wb.file_type = file_type
                 _existing_wb.network_types = json.dumps(network_types) if network_types else None
                 _existing_wb.status = "ready"
+                # 桌面同步复用源端 data_id：install_package 先 delete_data 打上软删标记，
+                # 后台清理又被 cancel_workbook_delete 取消；这里不复位就会留下
+                # status=ready 但 deleted_at 非空的行，地图/助手按软删过滤后全部看不到。
+                _existing_wb.deleted_at = None
                 _existing_wb.size = file_path.stat().st_size if file_path.exists() else None
                 _existing_wb.original_path = original_path
                 _existing_wb.metadata_json = json.dumps(metadata, ensure_ascii=False) if metadata else None

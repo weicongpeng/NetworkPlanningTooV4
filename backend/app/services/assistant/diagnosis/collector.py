@@ -103,10 +103,15 @@ def _kpi_block(cell: str, network_type: Optional[str], metrics: List[str],
     gran = granularity or _preferred_granularity(network_type)
 
     def _jobs(g: Optional[str]):
+        # 忙时数据每行自带其真实小时（同一小区每天仅一行）：趋势多带一个小时维度，
+        # 报告即可展示该日的具体忙时段，而不是凭空假定 18:00-19:00 之类的固定窗口。
+        trend_dims = [{"field": "metric_time", "bucket": "day"}]
+        if g == "busy_hour":
+            trend_dims.append({"field": "metric_time", "bucket": "hour"})
         return (
             ("summary", _plan(metrics, cell=cell, start=start, end=end, granularity=g)),
             ("trend", _plan(metrics, cell=cell, start=start, end=end, granularity=g,
-                            dimensions=[{"field": "metric_time", "bucket": "day"}])),
+                            dimensions=trend_dims)),
             ("baseline", _plan(metrics, network_type=network_type,
                                start=start, end=end, granularity=g)),
         )

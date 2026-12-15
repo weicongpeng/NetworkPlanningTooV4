@@ -110,3 +110,38 @@ def test_save_to_sqlite_replaces_rows_on_reimport(temp_db, tmp_path, monkeypatch
         assert len(sectors) == 1 and sectors[0].pci == 486
     finally:
         db.close()
+
+
+def test_reimport_clears_soft_delete_marker(temp_db, tmp_path):
+    """桌面同步删除后立即按原 id 重导入，不得留下 deleted_at（地图会因此看不到扇区）。"""
+    data_id = "wb-resync-soft-delete"
+    file_path = tmp_path / f"{data_id}.xlsx"
+    file_path.write_bytes(b"placeholder")
+    parsed = {
+        "LTE": [{
+            "id": "S1", "name": "站点S1", "longitude": 114.0, "latitude": 23.0,
+            "sectors": [{"id": "32", "name": "小区32", "pci": 486, "tac": "33807"}],
+        }]
+    }
+    save = lambda: data_service._save_to_sqlite(  # noqa: E731
+        data_id=data_id, filename="工参.xlsx", file_type="full_params", user_id=1,
+        parsed_data=parsed, metadata={}, file_path=file_path,
+        city="河源", operator="联通",
+    )
+    save()
+    db = temp_db()
+    try:
+        wb = db.query(Workbook).filter(Workbook.id == data_id).first()
+        wb.deleted_at = "2026-12-15T00:00:00"
+        db.commit()
+    finally:
+        db.close()
+    save()
+
+    db = temp_db()
+    try:
+        wb = db.query(Workbook).filter(Workbook.id == data_id).first()
+        assert wb.status == "ready" and wb.deleted_at is None
+        assert db.query(Site).filter(Site.workbook_id == data_id).count() == 1
+    finally:
+        db.close()
