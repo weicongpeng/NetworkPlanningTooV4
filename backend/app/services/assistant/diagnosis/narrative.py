@@ -59,6 +59,8 @@ def _allowed_numbers(findings: List[Dict[str, Any]],
     allowed = {str(len([f for f in findings if f.get("status") == "hit"]))}
     for finding in findings:
         for evidence in finding.get("evidence") or []:
+            if evidence.get("hit") is not True:
+                continue
             for key in ("value", "threshold", "baseline"):
                 value = evidence.get(key)
                 if value is None:
@@ -126,7 +128,7 @@ def _validate(texts: List[str], findings: List[Dict[str, Any]],
                 if evidence.get("hit") is not False:
                     continue
                 variants: set = set()
-                for key in ("value", "threshold"):
+                for key in ("value", "threshold", "baseline"):
                     value = evidence.get(key)
                     if value is None:
                         continue
@@ -229,17 +231,28 @@ def _fallback(findings: List[Dict[str, Any]], reason: str = "",
 def compose(report: Dict[str, Any], findings: List[Dict[str, Any]],
             model: Optional[str] = None) -> Dict[str, Any]:
     """生成结论段；任何校验失败都回退模板，保证报告可用且不含编造数字。"""
+    hits = [f for f in findings if f.get("status") == "hit"]
     if not llm_client.is_configured():
         return _fallback(findings, "大模型未配置", report)
+    # 无命中时结论只能是"未命中预设异常规则"；不给 LLM 机会拿正常指标的
+    # 值/基线自行比较后编造"命中"，否则会与规则命中表自相矛盾。
+    if not hits:
+        return _fallback(findings, "无规则命中", report)
     summary = [{
         "id": f["id"], "scene": f["scene"], "status": f["status"],
         "severity": f["severity"], "evidence": f["evidence"],
         "root_causes": f["root_causes"], "suggestions": f["suggestions"],
-    } for f in findings if f["status"] == "hit"]
+    } for f in hits]
+    # 基线/方向仅用于人工对照：一旦喂给 LLM，它会拿"高于基线"自行判命中，
+    # 与规则卡的硬阈值判定不一致。这里只保留值/单位，不暴露基线与方向。
+    kpi_rows = [
+        {k: row.get(k) for k in ("metric_id", "name", "value", "unit")}
+        for row in ((report.get("kpi") or {}).get("rows") or [])
+    ]
     payload = json.dumps({
         "cell_name": report.get("cell_name"), "network_type": report.get("network_type"),
         "window": report.get("window"), "findings": summary,
-        "kpi_rows": (report.get("kpi") or {}).get("rows") or [],
+        "kpi_rows": kpi_rows,
         "planning_checks": _planning_summary(report),
     }, ensure_ascii=False, default=str)
     messages = [

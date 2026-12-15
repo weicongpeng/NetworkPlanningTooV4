@@ -1,9 +1,6 @@
 /** 诊断报告卡：固定槽位渲染与导出入口。 */
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
-import { Document, Packer, Paragraph } from 'docx'
-import { strFromU8, unzipSync } from 'fflate'
-import { read as readWorkbook } from 'xlsx'
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -35,7 +32,14 @@ const report: DiagnosisReport = {
     ],
   },
   alarms: { available: true, cell_alarms: [{ alarm_name: 'DU小区退服', occur_time: '2026-11-23 10:00:00', severity_label: '主要', affects_service: true }], site_alarms: [] },
-  kpi: { rows: [{ metric_id: 'lte_erab_drop_rate', name: 'E-RAB掉话率', value: 5, unit: '%', aggregation: 'ratio' }], charts: [] },
+  kpi: {
+    rows: [{ metric_id: 'lte_erab_drop_rate', name: 'E-RAB掉话率', value: 5, unit: '%', aggregation: 'ratio' }],
+    trend: [
+      { '时间(日)': '2026-11-23', lte_erab_drop_rate: 4 },
+      { '时间(日)': '2026-11-24', lte_erab_drop_rate: 6 },
+    ],
+    charts: [],
+  },
   planning: {
     found: true, search_radius_km: 2, nearby_count: 12,
     pci: { status: 'ok', target_pci: 100, conflicts: [], reuse_gate_m: 2000,
@@ -108,6 +112,7 @@ describe('ReportCard', () => {
     expect(screen.getByText('assistant.paramGroupEmpty')).toBeTruthy()
     expect(screen.getByText('assistant.planningNeighborRelations')).toBeTruthy()
     expect(screen.getByText('assistant.planningTacLayerUnmatched')).toBeTruthy()
+    fireEvent.click(screen.getByText('assistant.planningNeighborExpand'))
     expect(screen.getByText('S1_1')).toBeTruthy()
     expect(screen.getAllByText('A1').length).toBeGreaterThan(0)
     expect(screen.getByText('100_1')).toBeTruthy()
@@ -184,23 +189,27 @@ describe('ReportCard', () => {
     expect(content.paragraphs).toContain('命中 1 项异常')
   })
 
-  it('Word 导出把邻区关系作为 XLSX 表格附件嵌入', async () => {
+  it('邻区列表不再导出为 OLE 附件', async () => {
     const actual = await vi.importActual<typeof import('../assistant/ReportExport')>(
       '../assistant/ReportExport')
-    const packed = await Packer.toArrayBuffer(new Document({
-      sections: [{ children: [new Paragraph(actual.NEIGHBOR_ATTACHMENT_MARKER)] }],
-    }))
-    const output = actual.embedNeighborAttachment(packed, {
-      title: '邻区关系列表', headers: ['源小区主键', '目标小区'], rows: [['S1_1', 'N1']],
-    })
-    const files = unzipSync(output)
-    const embedded = files['word/embeddings/neighbor_relations.xlsx']
-    expect(embedded).toBeTruthy()
-    const workbook = readWorkbook(embedded, { type: 'array' })
-    expect(workbook.Sheets['邻区关系']?.A1?.v).toBe('源小区主键')
-    expect(workbook.Sheets['邻区关系']?.B2?.v).toBe('N1')
-    expect(strFromU8(files['word/document.xml'])).toContain('Excel.Sheet.12')
-    expect(strFromU8(files['word/_rels/document.xml.rels'])).toContain('neighbor_relations.xlsx')
-    expect(strFromU8(files['[Content_Types].xml'])).toContain('Extension="xlsx"')
+    expect('embedNeighborAttachment' in actual).toBe(false)
+    expect('NEIGHBOR_ATTACHMENT_MARKER' in actual).toBe(false)
+  })
+
+  it('邻区列表默认收起，点击展开后显示完整表格', () => {
+    render(<ReportCard report={report} />)
+    expect(screen.queryByText('S1_1')).toBeNull()
+    fireEvent.click(screen.getByText('assistant.planningNeighborExpand'))
+    expect(screen.getByText('S1_1')).toBeTruthy()
+  })
+
+  it('关键性能指标按天横向列出且标题不显示报告编号', () => {
+    render(<ReportCard report={report} />)
+    expect(screen.queryByText('#7')).toBeNull()
+    expect(screen.getByRole('columnheader', { name: '2026-11-23' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '2026-11-24' })).toBeTruthy()
+    expect(screen.getByText('4.00%')).toBeTruthy()
+    expect(screen.getByText('6.00%')).toBeTruthy()
+    expect(screen.getByText('5.00%')).toBeTruthy()
   })
 })

@@ -26,7 +26,8 @@ function Section({ title, icon, children, defaultOpen = false }: {
 }
 
 /** KPI 数值展示：百分比加 %、计数去单位，统一保留 2 位小数 */
-function formatKpiValue(row: { value: number; unit?: string }): string {
+function formatKpiValue(row: { value: number | null | undefined; unit?: string }): string {
+  if (row.value === null || row.value === undefined) return '—'
   const v = Number(row.value)
   if (!Number.isFinite(v)) return String(row.value)
   const text = v.toFixed(2)
@@ -34,6 +35,32 @@ function formatKpiValue(row: { value: number; unit?: string }): string {
   if (unit === 'percent' || unit === '%') return `${text}%`
   if (['count', '个', '条', '次'].includes(unit) || !unit) return text
   return `${text}${row.unit}`
+}
+
+/** 关键性能指标按日横向展开：行=指标，列=日期，末列=窗口汇总 */
+function kpiDailyTable(kpi: DiagnosisReport['kpi'], t: (key: string) => string) {
+  const metrics = kpi?.rows || []
+  const trend = kpi?.trend || []
+  const dates = trend.map(row => String(row?.['时间(日)'] ?? '')).filter(Boolean)
+  const valueHeader = t('assistant.reportKpiValue')
+  if (!dates.length) {
+    return {
+      headers: [t('assistant.reportKpiMetric'), valueHeader],
+      rows: metrics.map(row => [row.name, formatKpiValue(row)]),
+    }
+  }
+  const byDate = new Map(trend.map(row => [String(row['时间(日)']), row]))
+  return {
+    headers: [t('assistant.reportKpiMetric'), ...dates, valueHeader],
+    rows: metrics.map(row => [
+      row.name,
+      ...dates.map(date => formatKpiValue({
+        value: byDate.get(date)?.[row.metric_id] as number | undefined,
+        unit: row.unit,
+      })),
+      formatKpiValue(row),
+    ]),
+  }
 }
 
 /** 结论按句末标点/换行拆段，避免长句挤成一整块 */
@@ -134,8 +161,7 @@ export function ReportCard({ report }: { report: DiagnosisReport }) {
     <div ref={rootRef} className="mt-2 space-y-2 rounded-lg border border-primary/30 bg-background/40 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
         <div className="text-sm font-medium text-foreground">
-          {t('assistant.reportTitle')}：{report.cell_name} · {window.start || '—'} ~ {window.end || '—'}
-          {report.report_id ? <span className="ml-2 opacity-60">#{report.report_id}</span> : null}
+          {t('assistant.reportTitle')}：{report.cell_name}
         </div>
         <div className="flex gap-1.5">
           <button onClick={() => doExport('word')} disabled={exporting}
@@ -236,12 +262,7 @@ export function ReportCard({ report }: { report: DiagnosisReport }) {
         {granularity === 'day' && (
           <div className="pb-1 text-warning-foreground">{t('assistant.kpiGranularityNote')}</div>
         )}
-        {(kpi.rows || []).length > 0 && (
-          <DataTable
-            headers={[t('assistant.reportKpiMetric'), t('assistant.reportKpiValue')]}
-            rows={(kpi.rows || []).map(row => [row.name, formatKpiValue(row)])}
-          />
-        )}
+        {(kpi.rows || []).length > 0 && <DataTable {...kpiDailyTable(kpi, t)} />}
         {(kpi.charts || []).slice(0, 6).map((chart, i) => <ChartRenderer key={i} chart={chart} />)}
         {(kpi.notes || []).map((note, i) => <div key={i} className="text-warning-foreground">{note}</div>)}
       </Section>

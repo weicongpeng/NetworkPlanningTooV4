@@ -110,6 +110,9 @@ def _bootstrap_environment() -> Path:
     os.environ.setdefault("NPT_MAX_WORKERS", "1")
     os.environ.setdefault("NPT_HOST", "127.0.0.1")
     os.environ.setdefault("NPT_RELOAD", "false")
+    # WebView2 默认跟随 Windows 系统语言，原生 <input type="date"> 的占位分段会显示
+    # yyyy/mm/日 这类混合格式；与网页端（zh-CN）统一为 zh-CN。用户可自行覆盖该变量。
+    os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--lang=zh-CN")
     # 在线授权与 OTA：服务器地址（可在系统环境变量覆盖）
     os.environ.setdefault("NPT_SERVER_URL", "https://app.pengwc.asia")
     os.environ.setdefault("NPT_DESKTOP_CHANNEL", "stable")

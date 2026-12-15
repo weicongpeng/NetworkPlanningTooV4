@@ -4062,6 +4062,14 @@ class DataService:
                 "mnc": "移动网络码",
                 "longitude": "经度",
                 "latitude": "纬度",
+                "cpSpeRefSigPwr": "小区参考信号功率",
+                # 现网只有一个 bandWidth，需同时写入下行/上行两个目标列
+                "bandWidth": ("小区下行系统频域带宽", "小区上行系统频域带宽"),
+                "rootSequenceIndex": "根序列索引",
+                "cpTransPwr": "小区实际传输功率",
+                "maxCPTransPwr": "小区最大传输功率",
+                "antMapDlSeq": "基站发射天线端口数",
+                "antMapUlSeq": "基站接收天线端口数",
             }
         else:  # NR
             key_cols = ["移动国家码", "移动网络码", "gNodeB标识", "小区标识"]
@@ -4084,6 +4092,10 @@ class DataService:
                 "mnc": "移动网络码",
                 "longitude": "经度",
                 "latitude": "纬度",
+                "l839": "根序列索引",
+                "prachRootSequenceIndex": "逻辑根索引长度",
+                "carrierBandwidth": "下行bandwidth标识",
+                "frequency": "下行CarrierFrequency",
                 # 注意：coverageType 不在 field_map 中，而是单独处理
             }
 
@@ -4467,11 +4479,13 @@ class DataService:
 
         # 按目标列分组源字段（字典的迭代顺序在 Python 3.7+ 中是有序的）
         # 对于每个目标列，按源字段顺序检查，第一个非空值生效
+        # field_map 的值可以是单个目标列名，也可以是多个（一个源字段写入多列）
         target_cols_map = {}
-        for src_field, target_col in field_map.items():
-            if target_col not in target_cols_map:
-                target_cols_map[target_col] = []
-            target_cols_map[target_col].append(src_field)
+        for src_field, targets in field_map.items():
+            for target_col in (targets,) if isinstance(targets, str) else targets:
+                if target_col not in target_cols_map:
+                    target_cols_map[target_col] = []
+                target_cols_map[target_col].append(src_field)
 
         # 对每个目标列，按优先级顺序查找第一个非空值
         for target_col, src_fields in target_cols_map.items():
@@ -4612,27 +4626,28 @@ class DataService:
         max_col = max(col_map.values()) if col_map else 0
         new_row = [None] * max_col
 
-        # 填充映射字段
-        for src_field, target_col in field_map.items():
-            if src_field in data and target_col in col_map:
-                col_idx = col_map[target_col] - 1
-                val = data[src_field]
+        # 填充映射字段（一个源字段可映射到多个目标列）
+        for src_field, targets in field_map.items():
+            for target_col in (targets,) if isinstance(targets, str) else targets:
+                if src_field in data and target_col in col_map:
+                    col_idx = col_map[target_col] - 1
+                    val = data[src_field]
 
-                # 检查是否为空值
-                if (
-                    pd.isna(val)
-                    or val is None
-                    or (isinstance(val, float) and np.isnan(val))
-                ):
-                    continue  # 跳过空值
+                    # 检查是否为空值
+                    if (
+                        pd.isna(val)
+                        or val is None
+                        or (isinstance(val, float) and np.isnan(val))
+                    ):
+                        continue  # 跳过空值
 
-                # 转换为Python原生类型（处理numpy类型）
-                if hasattr(val, "item"):  # numpy scalar
-                    val = val.item()
-                elif isinstance(val, str):
-                    val = val.strip()
+                    # 转换为Python原生类型（处理numpy类型）
+                    if hasattr(val, "item"):  # numpy scalar
+                        val = val.item()
+                    elif isinstance(val, str):
+                        val = val.strip()
 
-                new_row[col_idx] = val
+                    new_row[col_idx] = val
 
         # 特殊处理：NR coverageType 映射到小区覆盖类型
         # 只有NR网络类型才处理，且只在现网工参中有coverageType值时才更新

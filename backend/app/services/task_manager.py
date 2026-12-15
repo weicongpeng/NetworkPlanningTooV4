@@ -4119,9 +4119,13 @@ class TaskManager:
                 )
                 .first()
             )
-            if row is None or not row.result_json:
+            if row is None:
                 return None
-            return json.loads(row.result_json)
+            if row.result_json:
+                return json.loads(row.result_json)
+            # 邻区/TAC/邻区核查等索引型任务只把完整结果写 sidecar（result_json 留空），
+            # 桌面共享端按需拉结果就是走这里；不回退读文件会永远拿不到结果。
+            return self._read_result_sidecar(task_id)
         finally:
             db.close()
 

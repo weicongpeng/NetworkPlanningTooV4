@@ -49,6 +49,22 @@ export function RuleManager({ onClose }: { onClose: () => void }) {
   const [savingId, setSavingId] = useState('')
   const [error, setError] = useState('')
   const [hint, setHint] = useState('')
+  const [planCfg, setPlanCfg] = useState<AssistantPlanningConfig | null>(null)
+  const [planGate, setPlanGate] = useState('')
+  const [planSaving, setPlanSaving] = useState(false)
+  const [planMsg, setPlanMsg] = useState('')
+
+  const loadPlanCfg = useCallback(async () => {
+    setPlanMsg('')
+    try {
+      const res = await assistantApi.getPlanningConfig()
+      setPlanCfg(res.data)
+      setPlanGate(String(res.data.pci_reuse_distance_macro_m))
+    } catch (e: any) {
+      setPlanCfg(null)
+      setPlanMsg(e?.response?.data?.detail || e?.message || t('assistant.unknownError'))
+    }
+  }, [t])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -60,10 +76,10 @@ export function RuleManager({ onClose }: { onClose: () => void }) {
       setDrafts(Object.fromEntries(list.map(r => [r.rule_id, toDraft(r)])))
     } catch (e: any) {
       setError(e?.response?.data?.detail || e.message || t('assistant.unknownError'))
-    } finally {
-      setLoading(false)
     }
-  }, [t])
+    await loadPlanCfg()
+    setLoading(false)
+  }, [loadPlanCfg, t])
 
   useEffect(() => { load() }, [load])
 
@@ -126,22 +142,6 @@ export function RuleManager({ onClose }: { onClose: () => void }) {
         : [...d.network_types, net]
     })
   }
-
-  // ---- 规划核查参数（宏站 PCI 最小复用距离门限） ----
-  const [planCfg, setPlanCfg] = useState<AssistantPlanningConfig | null>(null)
-  const [planGate, setPlanGate] = useState('')
-  const [planSaving, setPlanSaving] = useState(false)
-  const [planMsg, setPlanMsg] = useState('')
-
-  useEffect(() => {
-    if (!open) return
-    assistantApi.getPlanningConfig()
-      .then((res) => {
-        setPlanCfg(res.data)
-        setPlanGate(String(res.data.pci_reuse_distance_macro_m))
-      })
-      .catch(() => setPlanCfg(null))
-  }, [open])
 
   const savePlanCfg = async () => {
     const value = Number(planGate)
@@ -229,7 +229,7 @@ export function RuleManager({ onClose }: { onClose: () => void }) {
               </label>
               <button onClick={savePlanCfg} disabled={planSaving}
                 className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 text-xs text-foreground hover:border-primary hover:text-primary disabled:opacity-50">
-                <Save size={12} /> {t('assistant.save')}
+                <Save size={12} /> {t('assistant.ruleSave')}
               </button>
               <button onClick={resetPlanCfg} disabled={planSaving}
                 className="inline-flex items-center gap-1 rounded border border-border px-2.5 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary disabled:opacity-50">

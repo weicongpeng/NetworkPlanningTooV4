@@ -34,6 +34,33 @@ def _vendor_by_cell_name(db, cell_names: set, user=None) -> Dict[str, str]:
     return vendors
 
 
+def _fill_vendors_with_db(db, rows: List[Dict[str, Any]], user=None) -> None:
+    """按当前全量工参把厂家（第一分组）写回源/目标小区名缺失的邻区行。"""
+    names = {name for row in rows for name in (
+        row.get("source_cell_name"), row.get("target_cell_name") or row.get("cell_name"))
+        if name}
+    if not names:
+        return
+    vendors = _vendor_by_cell_name(db, names, user)
+    for row in rows:
+        if not row.get("source_vendor"):
+            row["source_vendor"] = vendors.get(row.get("source_cell_name"))
+        target = row.get("target_cell_name") or row.get("cell_name")
+        if not row.get("target_vendor"):
+            row["target_vendor"] = vendors.get(target)
+
+
+def fill_report_vendors(report: Dict[str, Any], user=None) -> None:
+    """历史报告的邻区厂家快照可能为空，读取时按当前工参回填。"""
+    relations = (report or {}).get("planning") or {}
+    relations = relations.get("neighbor_relations") or {}
+    rows = relations.get("rows") or []
+    if not rows:
+        return
+    with _session_factory()() as db:
+        _fill_vendors_with_db(db, rows, user)
+
+
 def _session_factory():
     """运行时取当前 SessionLocal（测试会 monkeypatch 引擎到 tmp 库）。"""
     from app.core import database as _db
@@ -98,9 +125,6 @@ def query_cell_neighbors(cell_name: str, user=None,
                 )
                 rows, total = _limited(key_q).all(), key_q.count()
                 matched_by = "nr_key"
-        cell_names = {name for r in rows
-                      for name in (r.source_cell_name, r.target_cell_name) if name}
-        vendors = _vendor_by_cell_name(db, cell_names, user)
         out: List[Dict[str, Any]] = []
         relation_counts: Dict[str, int] = {}
         external_count = 0
@@ -130,9 +154,8 @@ def query_cell_neighbors(cell_name: str, user=None,
                 "target_pci": r.target_pci,
                 "is_external": bool(r.is_external),
                 "relation_sheet": r.relation_sheet,
-                "source_vendor": vendors.get(r.source_cell_name),
-                "target_vendor": vendors.get(r.target_cell_name),
             })
+        _fill_vendors_with_db(db, out, user)
         # 反向邻区数（该小区作为目标被配置的次数）：单向配置核查用
         reverse_q = base.filter(StationNeighborRow.target_cell_name == cell_name)
         reverse_count = reverse_q.count()

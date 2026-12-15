@@ -159,6 +159,8 @@ export interface DiagnosisReport {
   };
   kpi?: {
     rows?: { metric_id: string; name: string; value: number; unit?: string }[];
+    /** 按日趋势行：键含「时间(日)」与各 metric_id */
+    trend?: Record<string, unknown>[];
     granularity?: string | null;
     granularity_label?: string;
     charts?: AssistantChart[];

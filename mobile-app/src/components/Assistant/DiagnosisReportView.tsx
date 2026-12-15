@@ -21,7 +21,8 @@ function asText(value: any): string {
   return String(value);
 }
 
-function formatKpiValue(row: { value: number; unit?: string }): string {
+function formatKpiValue(row: { value: number | null | undefined; unit?: string }): string {
+  if (row.value === null || row.value === undefined) return '—';
   const v = Number(row.value);
   if (!Number.isFinite(v)) return asText(row.value);
   const text = v.toFixed(2);
@@ -29,6 +30,31 @@ function formatKpiValue(row: { value: number; unit?: string }): string {
   if (unit === 'percent' || unit === '%') return `${text}%`;
   if (['count', '个', '条', '次'].includes(unit) || !unit) return text;
   return `${text}${row.unit}`;
+}
+
+/** 关键性能指标按日横向展开：行=指标，列=日期，末列=窗口汇总 */
+function kpiDailyTable(kpi: DiagnosisReport['kpi']) {
+  const metrics = kpi?.rows || [];
+  const trend = kpi?.trend || [];
+  const dates = trend.map(row => String(row?.['时间(日)'] ?? '')).filter(Boolean);
+  if (!dates.length) {
+    return {
+      headers: ['指标', '值'],
+      rows: metrics.map(row => [row.name, formatKpiValue(row)]),
+    };
+  }
+  const byDate = new Map(trend.map(row => [String(row['时间(日)']), row]));
+  return {
+    headers: ['指标', ...dates, '值'],
+    rows: metrics.map((row) => [
+      row.name,
+      ...dates.map(date => formatKpiValue({
+        value: byDate.get(date)?.[row.metric_id] as number | undefined,
+        unit: row.unit,
+      })),
+      formatKpiValue(row),
+    ]),
+  };
 }
 
 function formatTime(value?: string | null): string {
@@ -279,6 +305,7 @@ function KpiSection({ kpi, cellName, timeWindow, colors }: {
 
   if (!kpi) return <PlainText text="未导入数据" colors={colors} muted />;
   const activeKpi = override ?? kpi;
+  const kpiTable = kpiDailyTable(activeKpi);
   return (
     <>
       <View style={styles.granularityRow}>
@@ -294,10 +321,10 @@ function KpiSection({ kpi, cellName, timeWindow, colors }: {
       {activeKpi.granularity === null && <PlainText text="全粒度" colors={colors} muted />}
       {(activeKpi.rows || []).length > 0 && (
         <DataTable
-          headers={['指标', '值']}
-          rows={(activeKpi.rows || []).map(row => [row.name, formatKpiValue(row)])}
+          headers={kpiTable.headers}
+          rows={kpiTable.rows}
           colors={colors}
-          flexWeights={[2, 1]}
+          flexWeights={kpiTable.headers.map((_, i) => i === 0 ? 2 : 1)}
         />
       )}
       {(activeKpi.charts || []).slice(0, 6).map((chart, i) => (
@@ -395,10 +422,6 @@ export default function DiagnosisReportView({ report, onMapInteractionChange,
       <View style={[styles.meta, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
         <Text style={[styles.metaTitle, { color: colors.textPrimary }]}>
           诊断报告 · {report.cell_name || '—'}
-        </Text>
-        <Text style={[styles.metaSub, { color: colors.textMuted }]}>
-          {formatTime(report.window?.start)} ~ {formatTime(report.window?.end)}
-          {report.report_id ? ` · #${report.report_id}` : ''}
         </Text>
         <Text style={[styles.metaSub, { color: colors.textMuted }]}>
           {formatTime(report.created_at)} · {report.network_type || '—'} · 命中 {hits.length} 项

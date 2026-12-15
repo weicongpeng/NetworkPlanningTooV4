@@ -114,7 +114,21 @@ export function NeighborCheckPage() {
       if (viewedTaskIdRef.current !== targetTaskId) return
       try {
         const metaResponse = await neighborCheckApi.getResultMeta(targetTaskId)
-        if (metaResponse?.data?.rowsReady) {
+        const meta = metaResponse?.data
+        if (meta?.rowsReady) {
+          // 桌面镜像任务首次进结果页时摘要还没落地：索引就绪后补上，否则统计恒为 0
+          if (meta.summary) {
+            setLocalTaskResult(prev => ({
+              ...(prev || {}), ...meta.summary, taskId: targetTaskId, status: 'completed',
+            }) as NeighborCheckResultData)
+            const firstCategory = CHECK_TYPES.find(
+              c => (meta.summary?.summary?.[c.key] ?? 0) > 0)?.key
+            if (firstCategory && firstCategory !== activeCategoryRef.current) {
+              activeCategoryRef.current = firstCategory
+              activeFiltersRef.current = {}
+              setActiveCategory(firstCategory)
+            }
+          }
           const ready = await fetchPagedRows(targetTaskId, activeCategoryRef.current, 1, activeFiltersRef.current)
           if (!ready) schedulePagedPollRef.current(targetTaskId)
         } else {

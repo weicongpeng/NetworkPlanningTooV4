@@ -205,7 +205,11 @@ async def external_check(payload: Dict[str, Any] = None,
 @router.get("/rules")
 async def list_rules(current_user=Depends(require_assistant)) -> Dict[str, Any]:
     """诊断规则卡列表（内置 + 用户覆盖，含启停态与改动标记）。"""
-    return {"success": True, "data": rule_admin.list_rules()}
+    if im_desktop_proxy.is_shared_desktop():
+        data = await run_in_threadpool(im_desktop_proxy.forward, "assistant_rules_list", {})
+    else:
+        data = rule_admin.list_rules()
+    return {"success": True, "data": data}
 
 
 @router.put("/rules/{rule_id}")
@@ -213,7 +217,12 @@ async def update_rule(rule_id: str, payload: Dict[str, Any],
                       current_user=Depends(require_assistant)) -> Dict[str, Any]:
     """保存规则卡覆盖：阈值/运算符/逻辑/严重度/制式/启停，写用户目录并热重载。"""
     try:
-        rules = rule_admin.update_rule(rule_id, payload)
+        if im_desktop_proxy.is_shared_desktop():
+            rules = await run_in_threadpool(
+                im_desktop_proxy.forward, "assistant_rule_update",
+                {"rule_id": rule_id, "patch": payload})
+        else:
+            rules = rule_admin.update_rule(rule_id, payload)
     except KeyError:
         raise HTTPException(status_code=404, detail="规则不存在，仅支持调整内置规则")
     except ValueError as e:
@@ -224,13 +233,23 @@ async def update_rule(rule_id: str, payload: Dict[str, Any],
 @router.post("/rules/{rule_id}/reset")
 async def reset_rule(rule_id: str, current_user=Depends(require_assistant)) -> Dict[str, Any]:
     """恢复单条规则的内置默认（删除该条用户覆盖）。"""
-    return {"success": True, "data": rule_admin.reset_rule(rule_id)}
+    if im_desktop_proxy.is_shared_desktop():
+        data = await run_in_threadpool(
+            im_desktop_proxy.forward, "assistant_rule_reset", {"rule_id": rule_id})
+    else:
+        data = rule_admin.reset_rule(rule_id)
+    return {"success": True, "data": data}
 
 
 @router.get("/planning-config")
 async def get_planning_config(current_user=Depends(require_assistant)) -> Dict[str, Any]:
     """规划核查参数（当前为宏站 PCI 最小复用距离门限）。"""
-    return {"success": True, "data": planning_config.get_config()}
+    if im_desktop_proxy.is_shared_desktop():
+        data = await run_in_threadpool(
+            im_desktop_proxy.forward, "assistant_planning_config_get", {})
+    else:
+        data = planning_config.get_config()
+    return {"success": True, "data": data}
 
 
 @router.put("/planning-config")
@@ -238,7 +257,12 @@ async def update_planning_config(payload: Dict[str, Any],
                                  current_user=Depends(require_assistant)) -> Dict[str, Any]:
     """保存规划核查参数覆盖，写用户目录，下次诊断立即生效。"""
     try:
-        config = planning_config.update_config(payload)
+        if im_desktop_proxy.is_shared_desktop():
+            config = await run_in_threadpool(
+                im_desktop_proxy.forward, "assistant_planning_config_update",
+                {"patch": payload})
+        else:
+            config = planning_config.update_config(payload)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"success": True, "data": config}
@@ -247,7 +271,12 @@ async def update_planning_config(payload: Dict[str, Any],
 @router.post("/planning-config/reset")
 async def reset_planning_config(current_user=Depends(require_assistant)) -> Dict[str, Any]:
     """规划核查参数恢复内置默认。"""
-    return {"success": True, "data": planning_config.reset_config()}
+    if im_desktop_proxy.is_shared_desktop():
+        data = await run_in_threadpool(
+            im_desktop_proxy.forward, "assistant_planning_config_reset", {})
+    else:
+        data = planning_config.reset_config()
+    return {"success": True, "data": data}
 
 
 @router.get("/cells/search")
@@ -287,9 +316,16 @@ async def diagnose(payload: Dict[str, Any], current_user=Depends(require_assista
     if not cell_name:
         raise HTTPException(status_code=400, detail="缺少小区名称")
     try:
-        report = await run_in_threadpool(
-            diagnosis.service.build_report, cell_name, current_user,
-            payload.get("start"), payload.get("end"))
+        if im_desktop_proxy.is_shared_desktop():
+            # 共享模式本机库不保证有指标/工参口径：回服务器按真实用户组取数，与网页端一致。
+            report = await run_in_threadpool(
+                im_desktop_proxy.forward, "assistant_diagnose",
+                {"cell_name": cell_name, "start": payload.get("start"),
+                 "end": payload.get("end")}, 60.0)
+        else:
+            report = await run_in_threadpool(
+                diagnosis.service.build_report, cell_name, current_user,
+                payload.get("start"), payload.get("end"))
     except Exception as e:
         logger.exception("assistant diagnose failed")
         raise HTTPException(status_code=500, detail=str(e))
@@ -307,9 +343,15 @@ async def recompute_kpi(payload: Dict[str, Any],
     if granularity not in ("busy_hour", "day"):
         raise HTTPException(status_code=400, detail="指标口径仅支持 busy_hour 或 day")
     try:
-        kpi = await run_in_threadpool(
-            diagnosis.service.recompute_kpi, cell_name, granularity, current_user,
-            payload.get("start"), payload.get("end"))
+        if im_desktop_proxy.is_shared_desktop():
+            kpi = await run_in_threadpool(
+                im_desktop_proxy.forward, "assistant_kpi",
+                {"cell_name": cell_name, "granularity": granularity,
+                 "start": payload.get("start"), "end": payload.get("end")}, 60.0)
+        else:
+            kpi = await run_in_threadpool(
+                diagnosis.service.recompute_kpi, cell_name, granularity, current_user,
+                payload.get("start"), payload.get("end"))
     except Exception as e:
         logger.exception("assistant kpi recompute failed")
         raise HTTPException(status_code=500, detail=str(e))
@@ -319,17 +361,22 @@ async def recompute_kpi(payload: Dict[str, Any],
 @router.get("/reports")
 async def list_reports(cell_name: str | None = None,
                        current_user=Depends(require_assistant)) -> Dict[str, Any]:
-    items = diagnosis.service.list_reports(current_user, cell_name)
+    if im_desktop_proxy.is_shared_desktop():
+        items = await run_in_threadpool(
+            im_desktop_proxy.forward, "assistant_reports_list",
+            {"cell_name": cell_name, "limit": 50})
+    else:
+        items = diagnosis.service.list_reports(current_user, cell_name)
     return {"success": True, "data": items, "total": len(items)}
 
 
 @router.get("/reports/{report_id}")
 async def get_report(report_id: int, from_im: int = 0,
                      current_user=Depends(require_assistant)) -> Dict[str, Any]:
-    # IM 卡片里的 report_id 来自服务器库（手机端生成）；桌面共享模式本机库
-    # 不同步 assistant_reports，需经 IM relay 回服务器按真实用户和数据组读取。
-    # from_im 只用于区分来源，避免本机历史报告被同号代理到服务器。
-    if from_im and im_desktop_proxy.is_shared_desktop():
+    # 桌面共享模式本机库不同步 assistant_reports（IM 分享的报告、本机代理生成的
+    # 报告都只在服务器库），一律经 relay 回服务器按真实用户和数据组读取；
+    # 单机模式没有服务器可回源，仍查本机库。
+    if im_desktop_proxy.is_shared_desktop():
         report = im_desktop_proxy.forward("assistant_report_get", {"report_id": report_id})
     else:
         report = diagnosis.service.get_report(report_id, current_user)

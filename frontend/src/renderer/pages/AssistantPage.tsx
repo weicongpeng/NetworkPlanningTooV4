@@ -37,6 +37,20 @@ export function AssistantPage() {
   const [showRuleManager, setShowRuleManager] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const skipSearchRef = useRef(false)
+  const historyButtonRef = useRef<HTMLButtonElement>(null)
+  const historyPanelRef = useRef<HTMLDivElement>(null)
+
+  // 历史报告面板：点面板/按钮以外区域即收起（mousedown 先于 click，toggle 按钮不受影响）
+  useEffect(() => {
+    if (!showHistory) return
+    const handler = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (historyButtonRef.current?.contains(target) || historyPanelRef.current?.contains(target)) return
+      setShowHistory(false)
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [showHistory])
 
   // 诊断小区名模糊检索：输入 ≥2 字符后防抖拉取下拉候选
   useEffect(() => {
@@ -132,19 +146,7 @@ export function AssistantPage() {
 
       {/* 诊断报告直连入口：无需先让模型路由，按组隔离由后端保证 */}
       <div className="rounded-lg border border-border bg-card px-3 py-2.5 space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-medium text-foreground">{t('assistant.diagnoseTitle')}</span>
-          <div className="flex items-center gap-2">
-            <button onClick={() => setShowRuleManager(true)}
-              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary">
-              <SlidersHorizontal size={12} /> {t('assistant.ruleManagerEntry')}
-            </button>
-            <button onClick={() => setShowHistory(v => !v)}
-              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary">
-              <History size={12} /> {t('assistant.reportHistory')}
-            </button>
-          </div>
-        </div>
+        <div className="text-sm font-medium text-foreground">{t('assistant.diagnoseTitle')}</div>
         <div className="flex flex-wrap gap-2">
           <div className="relative flex-1 min-w-[180px]">
             <input value={diagnoseCell} onChange={(e) => setDiagnoseCell(e.target.value)}
@@ -178,16 +180,31 @@ export function AssistantPage() {
               </div>
             )}
           </div>
-          <input type="date" value={diagnoseStart} onChange={(e) => setDiagnoseStart(e.target.value)}
+          {/* lang 显式指定：原生 date 框的占位分段随浏览器语言渲染，桌面 WebView2 默认随系统语言 */}
+          <input type="date" lang="zh-CN" value={diagnoseStart}
+            onChange={(e) => setDiagnoseStart(e.target.value)}
             className="rounded border border-border bg-background text-foreground px-2 py-1.5 text-xs" />
-          <input type="date" value={diagnoseEnd} onChange={(e) => setDiagnoseEnd(e.target.value)}
+          <input type="date" lang="zh-CN" value={diagnoseEnd}
+            onChange={(e) => setDiagnoseEnd(e.target.value)}
             className="rounded border border-border bg-background text-foreground px-2 py-1.5 text-xs" />
+          <button onClick={() => setShowRuleManager(true)}
+            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1.5 text-xs text-muted-foreground hover:border-primary hover:text-primary">
+            <SlidersHorizontal size={12} /> {t('assistant.ruleManagerEntry')}
+          </button>
+          <button ref={historyButtonRef} onClick={() => setShowHistory(v => !v)}
+            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1.5 text-xs text-muted-foreground hover:border-primary hover:text-primary">
+            <History size={12} /> {t('assistant.reportHistory')}
+          </button>
           <button onClick={runDiagnose} disabled={!diagnoseCell.trim() || diagnosing}
             className="rounded bg-primary text-primary-foreground px-3 py-1.5 text-xs hover:opacity-90 disabled:opacity-50">
             {diagnosing ? t('assistant.loading') : t('assistant.diagnoseButton')}
           </button>
         </div>
-        {showHistory && <ReportsHistory onSelect={(r) => setDirectReport(r)} />}
+        {showHistory && (
+          <div ref={historyPanelRef}>
+            <ReportsHistory onSelect={(r) => { setDirectReport(r); setShowHistory(false) }} />
+          </div>
+        )}
       </div>
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto rounded-lg border border-border bg-card p-4 space-y-4">

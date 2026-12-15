@@ -3006,7 +3006,7 @@
     "severity_low": "低",
     "searching": "搜索中…",
     "reportKpiMetric": "指标",
-    "reportKpiValue": "数值",
+    "reportKpiValue": "均值",
     "reportIdentityField": "字段",
     "reportIdentityValue": "值",
     "planningParamsTitle": "规划核查参数",

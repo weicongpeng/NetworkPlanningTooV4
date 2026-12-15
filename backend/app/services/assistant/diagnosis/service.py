@@ -180,4 +180,7 @@ def get_report(report_id: int, user=None) -> Optional[Dict[str, Any]]:
         except Exception:
             return None
         report.update({"ok": True, "report_id": row.id, "created_at": row.created_at})
+        # 旧报告快照的邻区厂家可能为空：按当前工参回填，避免表格恒显示「—」
+        from app.services.assistant.neighbor_query import fill_report_vendors
+        fill_report_vendors(report, user)
         return report

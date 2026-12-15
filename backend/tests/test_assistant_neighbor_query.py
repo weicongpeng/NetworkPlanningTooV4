@@ -127,6 +127,30 @@ def test_vendor_and_full_count_from_query(env):
     assert full["neighbors"][0]["target_vendor"] == "电信华为"
 
 
+def test_report_vendors_backfilled_from_current_workparams(env):
+    """历史报告快照里厂家为空时，读取时按当前全量工参回填。"""
+    from app.services.assistant import neighbor_query
+
+    db = env["session"]()
+    src = db.query(Sector).filter(Sector.name == "小区A").first()
+    src.first_group = "电信中兴"
+    db.add(Sector(workbook_id="wb-full", user_id=1, city=CITY, operator=OPERATOR,
+                  site_id_fk=src.site_id_fk, sector_id="541028_20",
+                  name="邻区0", first_group="电信华为"))
+    db.commit()
+    db.close()
+
+    report = {"planning": {"neighbor_relations": {"rows": [
+        {"source_cell_name": "小区A", "cell_name": "邻区0"},
+        {"source_cell_name": "小区A", "cell_name": "不在工参"},
+    ]}}}
+    neighbor_query.fill_report_vendors(report, FakeUser())
+    first, second = report["planning"]["neighbor_relations"]["rows"]
+    assert first["source_vendor"] == "电信中兴"
+    assert first["target_vendor"] == "电信华为"
+    assert second["target_vendor"] is None
+
+
 def test_diagnosis_slot_uses_nms_neighbors(env):
     """诊断邻区槽位：有网管邻区时 source=nms，报告行含关系类型与主键。"""
     from app.services.assistant.diagnosis import collector, report_schema
