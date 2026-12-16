@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { FileText, X } from 'lucide-react'
 
 import { assistantApi, type DiagnosisReport } from '../../services/api'
+import { buildSharedReportUrl, getShareBaseUrl } from '../../services/shareLink'
 import { ReportCard } from '../../pages/assistant/ReportCard'
 import { useAuthStore } from '../../store/authStore'
 import { parseDiagnosisReportRef } from './types'
@@ -24,6 +25,13 @@ export function ImReportCard({ contentText }: { contentText: string | null | und
 
   const openDetail = async () => {
     if (!reportId || loading) return
+    if (ref?.share_token) {
+      const base = await getShareBaseUrl()
+      if (base) {
+        window.open(buildSharedReportUrl(ref.share_token, base), '_blank', 'noopener,noreferrer')
+        return
+      }
+    }
     setOpen(true)
     if (report) return
     setFailed(false)

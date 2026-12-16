@@ -252,14 +252,19 @@ export function buildExportContent(report: DiagnosisReport,
     const relations = planning.neighbor_relations
     tables.push({
       title: '邻区关系列表',
-      headers: ['源小区主键', '源小区名称', '目标小区', '邻区主键', '关系类型', '厂家-源', '厂家-目标'],
+      headers: ['源小区主键', '源小区名称', '目标小区', '邻区主键', '关系类型', '厂家-源', '厂家-目标', '源频点-目标频点'],
       rows: relations?.found
-        ? (relations.rows || []).map(n => [
-          n.source_key ?? n.source_site_id, n.source_cell_name, n.cell_name,
-          n.target_key, n.relation_type, n.source_vendor, n.target_vendor,
-        ])
+        ? (relations.rows || []).map(n => {
+          const sourceFreq = String(n.source_frequency ?? '').trim().replace(/\.0+$/, '')
+          const targetFreq = String(n.target_frequency ?? '').trim().replace(/\.0+$/, '')
+          return [
+            n.source_key ?? n.source_site_id, n.source_cell_name, n.cell_name,
+            n.target_key, n.relation_type, n.source_vendor, n.target_vendor,
+            sourceFreq && targetFreq ? `${sourceFreq}>${targetFreq}` : null,
+          ]
+        })
         : [[relations?.message || '未导入网管邻区关系数据',
-          null, null, null, null, null, null]],
+          null, null, null, null, null, null, null]],
     })
   }
   tables.push({

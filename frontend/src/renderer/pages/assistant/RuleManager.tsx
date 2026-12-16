@@ -4,6 +4,7 @@
  * 配色只用主题语义 token（项目主题切 CSS 变量，dark: 变体不生效）。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { X, RefreshCw, Save, RotateCcw, SlidersHorizontal, Loader2 } from 'lucide-react'
 import { assistantApi, type AssistantPlanningConfig, type AssistantRule, type AssistantRuleCondition } from '../../services/api'
@@ -175,8 +176,10 @@ export function RuleManager({ onClose }: { onClose: () => void }) {
     }
   }
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+  // portal 到 body 并抬高层级：Leaflet 地图窗格 z-index 可达 700+，
+  //  留在报告卡内部会被后续渲染的地图盖住。
+  return createPortal(
+    <div className="fixed inset-0 z-[10020] flex items-center justify-center bg-black/40 p-4"
       onClick={onClose}>
       <div className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-lg border border-border bg-card shadow-xl"
         onClick={e => e.stopPropagation()}>
@@ -362,6 +365,7 @@ export function RuleManager({ onClose }: { onClose: () => void }) {
           ))}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

@@ -134,9 +134,19 @@ function TacBlock({ tac }: { tac: AssistantPlanningTac }) {
 
 type NeighborRow = NonNullable<PlanningNeighborRelations['rows']>[number]
 
+const cleanFrequency = (value?: string | null) =>
+  String(value ?? '').trim().replace(/\.0+$/, '')
+
+const frequencyPair = (row: NeighborRow) => {
+  const source = cleanFrequency(row.source_frequency)
+  const target = cleanFrequency(row.target_frequency)
+  return source && target ? `${source}>${target}` : ''
+}
+
 const NEIGHBOR_COLUMNS: {
   header: string
   value: (row: NeighborRow) => string
+  compact?: boolean
 }[] = [
   { header: 'planningNeighborSourceKey', value: (n) => n.source_key ?? n.source_site_id ?? '' },
   { header: 'planningNeighborSourceCell', value: (n) => n.source_cell_name ?? '' },
@@ -145,6 +155,7 @@ const NEIGHBOR_COLUMNS: {
   { header: 'planningNeighborType', value: (n) => n.relation_type ?? '' },
   { header: 'planningNeighborSourceVendor', value: (n) => n.source_vendor ?? '' },
   { header: 'planningNeighborTargetVendor', value: (n) => n.target_vendor ?? '' },
+  { header: 'planningNeighborFrequencyPair', value: frequencyPair, compact: true },
 ]
 
 function NeighborRelationsBlock({ relations }: { relations?: PlanningNeighborRelations }) {
@@ -156,6 +167,18 @@ function NeighborRelationsBlock({ relations }: { relations?: PlanningNeighborRel
   const visibleRows = rows.filter((row) => NEIGHBOR_COLUMNS.every((column, index) =>
     column.value(row).toLowerCase().includes((filters[index] || '').trim().toLowerCase())))
   const displayRows = expanded ? visibleRows : visibleRows.slice(0, 10)
+  const frequencyCounts = rows.reduce((counts, row) => {
+    const source = cleanFrequency(row.source_frequency)
+    const target = cleanFrequency(row.target_frequency)
+    if (!source || !target) return counts
+    const sourceValue = Number(source)
+    const targetValue = Number(target)
+    if (!Number.isFinite(sourceValue) || !Number.isFinite(targetValue)) return counts
+    const same = sourceValue === targetValue
+    return same
+      ? { ...counts, same: counts.same + 1 }
+      : { ...counts, diff: counts.diff + 1 }
+  }, { same: 0, diff: 0 })
   const exportExcel = async () => {
     const XLSX = await import('xlsx')
     const aoa = [
@@ -172,11 +195,16 @@ function NeighborRelationsBlock({ relations }: { relations?: PlanningNeighborRel
         <span className="font-medium text-foreground">{t('assistant.planningNeighborRelations')}</span>
         <div className="flex items-center gap-3">
           {relations?.found && (
-            <span className="opacity-70">
-              {t('assistant.planningNeighborCount', {
-                count: relations.count ?? rows.length,
-              })}
-            </span>
+            <>
+              <span className="opacity-70">
+                {t('assistant.planningNeighborCount', {
+                  count: relations.count ?? rows.length,
+                })}
+              </span>
+              <span className="opacity-70">
+                {t('assistant.planningNeighborFreqStats', frequencyCounts)}
+              </span>
+            </>
           )}
           {rows.length > 0 && (
             <>
@@ -215,7 +243,8 @@ function NeighborRelationsBlock({ relations }: { relations?: PlanningNeighborRel
             <thead>
               <tr className="border-b border-border">
                 {NEIGHBOR_COLUMNS.map((column) => (
-                  <th key={column.header} className="px-2 py-1 font-medium opacity-70 whitespace-nowrap">
+                  <th key={column.header}
+                    className={`py-1 font-medium opacity-70 whitespace-nowrap ${column.compact ? 'w-[104px] px-1' : 'px-2'}`}>
                     {t(`assistant.${column.header}`)}
                   </th>
                 ))}
@@ -245,7 +274,8 @@ function NeighborRelationsBlock({ relations }: { relations?: PlanningNeighborRel
               ) : displayRows.map((neighbor, i) => (
                 <tr key={`${neighbor.target_key}-${i}`} className="border-b border-border/60">
                   {NEIGHBOR_COLUMNS.map((column) => (
-                    <td key={column.header} className="px-2 py-1 text-foreground whitespace-nowrap">
+                    <td key={column.header}
+                      className={`py-1 text-foreground whitespace-nowrap ${column.compact ? 'w-[104px] px-1' : 'px-2'}`}>
                       {column.value(neighbor) || '—'}
                     </td>
                   ))}

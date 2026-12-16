@@ -166,11 +166,20 @@ export function buildOption(chart: AssistantChart, colors: ReturnType<typeof rea
   }
 
   const seriesType = chart.type === 'line' ? 'line' : 'bar'
+  const legendNames = (chart.series || []).map(s => s.name)
+  const legendRowSize = Math.ceil(legendNames.length / 2)
+  const legendBase = {
+    type: 'plain', textStyle: { fontSize: 10, color: colors.text },
+    itemWidth: 14, itemHeight: 8, itemGap: 10,
+  }
   return {
     ...base,
-    grid: { left: 56, right: 20, top: 24, bottom: (chart.series?.length || 0) > 1 ? 56 : 40 },
-    legend: (chart.series?.length || 0) > 1
-      ? { type: 'scroll', bottom: 0, textStyle: { fontSize: 10, color: colors.text }, itemWidth: 14, itemHeight: 8 }
+    grid: { left: 56, right: 20, top: 24, bottom: legendNames.length > 1 ? 64 : 40 },
+    legend: legendNames.length > 1
+      ? [
+          { ...legendBase, data: legendNames.slice(0, legendRowSize), bottom: 18 },
+          { ...legendBase, data: legendNames.slice(legendRowSize), bottom: 2 },
+        ]
       : undefined,
     xAxis: {
       type: 'category', data: chart.x?.categories || [],

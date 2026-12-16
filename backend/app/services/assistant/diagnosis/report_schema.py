@@ -50,6 +50,20 @@ def _fmt_kpi_value(row: Dict[str, Any]) -> str:
     return f"{text}{row.get('unit', '')}"
 
 
+def _fmt_evidence_value(row: Dict[str, Any]) -> str:
+    """规则证据：百分比 2 位小数，0/100 保留整数，与报告页展示一致。"""
+    unit = str(row.get("unit") or "").strip().lower()
+    if unit in ("percent", "%"):
+        try:
+            value = float(row.get("value"))
+        except (TypeError, ValueError):
+            return str(row.get("value", ""))
+        if value in (0, 100):
+            return f"{int(value)}%"
+        return f"{value:.2f}%"
+    return _fmt_kpi_value(row)
+
+
 def _identity(collected: Dict[str, Any]) -> Dict[str, Any]:
     src = collected.get("identity") or {}
     if not src.get("found"):
@@ -157,8 +171,18 @@ def _kpi(collected: Dict[str, Any]) -> Dict[str, Any]:
         })
     trend = (src.get("trend") or {}).get("rows") or []
     if src.get("granularity") == "busy_hour":
+        # 小时来自单独的轻量查询，不污染趋势图的单维度时间序列
+        hour_by_day = {}
+        for hour_row in (src.get("hours") or {}).get("rows") or []:
+            hour_text = hour_row.get("时间(小时)")
+            if hour_text:
+                hour_by_day[str(hour_text)[:10]] = hour_text
         for row in trend:
-            interval = _busy_interval(row.get("时间(小时)"))
+            hour_text = hour_by_day.get(str(row.get("时间(日)")))
+            if not hour_text:
+                continue
+            row["时间(小时)"] = hour_text
+            interval = _busy_interval(hour_text)
             if interval:
                 row["忙时时段"] = interval
     return {
@@ -187,6 +211,8 @@ def _neighbors(collected: Dict[str, Any]) -> Dict[str, Any]:
                  "relation_type": n.get("relation_type"),
                  "source_vendor": n.get("source_vendor"),
                  "target_vendor": n.get("target_vendor"),
+                 "source_frequency": n.get("source_frequency"),
+                 "target_frequency": n.get("target_frequency"),
                  "is_external": n.get("is_external")}
                 for n in raw]
         is_nr_source = any(str(n.get("relation_type") or "").startswith("NR-")
@@ -419,7 +445,7 @@ def to_markdown(report: Dict[str, Any]) -> str:
                 symbol = evidence.get("op") or ""
             lines.append(
                 f"- {evidence.get('id')} {evidence.get('label') or ''}："
-                f"{_fmt_kpi_value(evidence)} {symbol} {evidence.get('threshold')}")
+                f"{_fmt_evidence_value(evidence)} {symbol} {evidence.get('threshold')}")
         if finding.get("status") != "ok":
             for suggestion in finding.get("suggestions") or []:
                 lines.append(f"- 建议：{suggestion}")

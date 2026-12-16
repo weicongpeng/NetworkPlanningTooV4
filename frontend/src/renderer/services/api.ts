@@ -2786,6 +2786,8 @@ export interface PlanningNeighborRelations {
     relation_type?: string
     source_vendor?: string | null
     target_vendor?: string | null
+    source_frequency?: string | null
+    target_frequency?: string | null
     is_external?: boolean
     distance_km?: number
     pci?: number | null
@@ -2989,6 +2991,20 @@ export const assistantApi = {
     apiClient.get(`/assistant/reports/${id}`, {
       params: fromIm ? { from_im: 1 } : undefined,
     }),
+
+  /** 发布报告快照（JSON + 视图状态），返回匿名分享令牌 */
+  publishReportShare: async (reportId: number, report: DiagnosisReport,
+    viewState: Record<string, unknown>): Promise<{
+      success: boolean; token: string; expires_at: string
+    }> => apiClient.post(`/assistant/reports/${reportId}/share`, {
+      report, view_state: viewState,
+    }),
+
+  /** 匿名读取分享快照；分享页在 AuthGuard 外，无需登录 */
+  getSharedReportData: async (token: string): Promise<{
+    success: boolean
+    data: { report: DiagnosisReport; view_state: Record<string, any>; expires_at: string }
+  }> => apiClient.get(`/assistant/shared/${encodeURIComponent(token)}/data`),
 
   /** 切换 KPI 口径（忙时/全天）：只重算指标槽位，规则结论不变 */
   recomputeKpi: async (payload: {

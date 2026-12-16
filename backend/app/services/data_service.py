@@ -8556,6 +8556,16 @@ class DataService:
                 if data_id in _ROW_DELETE_CANCELLED:
                     _ROW_DELETE_CANCELLED.discard(data_id)
                     return
+                # 取消 token 只挡一次，且启动自愈/覆盖重导入可能对同一 id 排多个线程。
+                # 删行前必须以当前 DB 状态为准：软删标记已被重导入复位就绝不能删，
+                # 否则会把刚写好的 Site/Sector 清掉（列表 ready 但地图无扇区）。
+                check_db = SessionLocal()
+                try:
+                    wb = check_db.query(Workbook).filter(Workbook.id == data_id).first()
+                    if wb is None or wb.deleted_at is None:
+                        return
+                finally:
+                    check_db.close()
                 try:
                     deleted_metrics = self._delete_rows_batched(
                         StationMetricRow, StationMetricRow.id, data_id)

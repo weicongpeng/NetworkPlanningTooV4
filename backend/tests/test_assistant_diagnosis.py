@@ -104,6 +104,11 @@ def test_report_has_all_fixed_slots_and_numbers_match_tools(diag_db):
     trend_row = report["kpi"]["trend"][0]
     assert trend_row["时间(小时)"].endswith("00:00")
     assert trend_row["忙时时段"] == "00:00-01:00"
+    # 忙时段不能把折线图拆成按小时的单点 series
+    trend_chart = next(c for c in report["kpi"]["charts"] if c.get("slot") == "trend")
+    metric_names = {r["name"] for r in report["kpi"]["rows"]}
+    assert trend_chart["series"]
+    assert all(series["name"] in metric_names for series in trend_chart["series"])
 
 
 def test_rules_hit_and_threshold_status_draft(diag_db):
@@ -244,6 +249,17 @@ def test_unknown_cell_is_reported_with_candidates(diag_db):
 
     result = service.build_report("不存在的超长小区名XYZ", user=FakeUser(), use_llm=False)
     assert result["ok"] is False and result["found"] is False
+
+
+def test_evidence_percent_uses_two_decimals_and_integer_extremes():
+    """规则证据百分比：13.22%，0%，100%，与报告页一致。"""
+    from app.services.assistant.diagnosis import report_schema
+
+    fmt = report_schema._fmt_evidence_value
+    assert fmt({"value": 13.2217, "unit": "percent"}) == "13.22%"
+    assert fmt({"value": 0, "unit": "percent"}) == "0%"
+    assert fmt({"value": 100, "unit": "%"}) == "100%"
+    assert fmt({"value": -116.3042, "unit": "dBm"}).startswith("-116.30")
 
 
 def test_markdown_export_contains_all_slots(diag_db):

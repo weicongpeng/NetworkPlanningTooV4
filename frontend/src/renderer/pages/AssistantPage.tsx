@@ -177,18 +177,15 @@ export function AssistantPage() {
         </button>
       )}
 
-      <button
-        onClick={() => navigate('/data')}
-        className="flex items-center justify-between rounded-lg border border-border bg-card px-4 py-2.5 text-sm text-muted-foreground hover:border-primary hover:text-foreground"
-      >
-        <span className="flex items-center gap-2"><Database size={16} /> {t('assistant.dataHint')}</span>
-        <ArrowRight size={16} />
-      </button>
-
       {/* 诊断报告直连入口：无需先让模型路由，按组隔离由后端保证 */}
       <div className="rounded-lg border border-border bg-card px-3 py-2.5 space-y-2">
         <div className="text-sm font-medium text-foreground">{t('assistant.diagnoseTitle')}</div>
         <div className="flex flex-wrap gap-2">
+          <button onClick={() => navigate('/data')}
+            title={t('assistant.dataHint')}
+            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1.5 text-xs text-muted-foreground hover:border-primary hover:text-primary">
+            <Database size={12} /> {t('assistant.dataImport')}
+          </button>
           <div className="relative flex-1 min-w-[180px]">
             <input value={diagnoseCell} onChange={(e) => setDiagnoseCell(e.target.value)}
               onFocus={() => cellOptions.length > 0 && setCellDropOpen(true)}

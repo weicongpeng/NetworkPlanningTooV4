@@ -799,7 +799,21 @@ def check_session_once() -> Dict[str, Any]:
         cloud.clear_state("license_error")
         state = cloud.load_state()
     elif stale_error:
-        return _reject_local_license(stale_error)
+        # 业务拒绝先复核一次在线许可：管理员启用后应能自动解除本机缓存的提示；
+        # 无在线许可或复核明确仍拒绝时维持原来的拒绝语义。
+        info = license_service.desktop_license_info() or {}
+        if info.get("issued_via") == "online" and info.get("license_id"):
+            try:
+                recheck = cloud.license_check()
+            except Exception:  # noqa: BLE001 - 网络故障保持原有拒绝缓存
+                recheck = None
+            if recheck is not None and recheck.get("valid") is False:
+                return _reject_local_license(str(recheck.get("reason") or stale_error))
+            if recheck is not None:
+                cloud.clear_state("license_error")
+                state = cloud.load_state()
+        else:
+            return _reject_local_license(stale_error)
 
     jti = (state.get("session_jti") or "").strip()
     data: Dict[str, Any] = {"valid": True}
@@ -834,6 +848,9 @@ def check_session_once() -> Dict[str, Any]:
                     if license_result.get("valid") is False:
                         return _reject_local_license(str(license_result.get("reason") or ""))
                     data["offline"] = False
+                    # 管理员重新启用后，定期授权校验通过即清掉本机缓存的拒绝原因，
+                    # 否则用户会一直看到「该授权已被禁用」，只能反复重新登录。
+                    cloud.clear_state("license_error")
                     # 离线登录进来的机器没有云端 jti，这条心跳是唯一能拿到「用户管理」
                     # 里最新期限的通道：把账号载荷镜像回本机，前端门禁才能在管理员
                     # 改短期限后按时拦人（否则一直停在授权文件的旧日期上）

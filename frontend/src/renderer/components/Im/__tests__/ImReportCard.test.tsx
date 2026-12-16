@@ -1,6 +1,6 @@
 /** 诊断报告消息：气泡内只显示摘要，点击后才按需加载并展开完整报告。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 const mocks = vi.hoisted(() => ({
   getReport: vi.fn(),
@@ -24,6 +24,10 @@ vi.mock('react-i18next', () => ({
 }))
 
 vi.mock('../../../services/api', () => ({ assistantApi: { getReport: mocks.getReport } }))
+vi.mock('../../../services/shareLink', () => ({
+  getShareBaseUrl: vi.fn(async () => 'https://app.example.com'),
+  buildSharedReportUrl: (token: string, base: string) => `${base}/shared-report/${token}`,
+}))
 vi.mock('../../../store/authStore', () => ({
   useAuthStore: (selector: (state: { desktopMode: boolean }) => unknown) =>
     selector({ desktopMode: mocks.desktopMode.value }),
@@ -58,6 +62,18 @@ describe('ImReportCard 摘要与展开', () => {
 
     fireEvent.click(screen.getByTitle('关闭'))
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('带分享令牌时点击打开分享页，不再走鉴权详情', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const token = 'abcDEF123456ghijkLMNOP78'
+    render(<ImReportCard contentText={JSON.stringify({ report_id: 7, cell_name: 'A1', share_token: token })} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /诊断报告 · A1/ }))
+    await waitFor(() => expect(open).toHaveBeenCalledWith(
+      `https://app.example.com/shared-report/${token}`, '_blank', 'noopener,noreferrer'))
+    expect(mocks.getReport).not.toHaveBeenCalled()
+    open.mockRestore()
   })
 
   it('业务失败也结束加载态并提示不可用', async () => {

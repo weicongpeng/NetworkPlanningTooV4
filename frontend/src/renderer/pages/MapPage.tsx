@@ -788,8 +788,8 @@ export function MapPage() {
         lte: data.lteSectors,
         nr: data.nrSectors
       })
-      // 缓存结果
-      if (loadedIds.length > 0) {
+      // 空结果不写 workbook 缓存：同步落地短暂拿不到行时，不能让空缓存挡住后续回源
+      if (loadedIds.length > 0 && data.lteSectors.length + data.nrSectors.length > 0) {
         cacheSectors(loadedIds[0], data)
       }
     } catch (error) {

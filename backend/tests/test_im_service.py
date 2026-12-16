@@ -824,10 +824,20 @@ def test_diagnosis_report_message_keeps_payload_and_preview(db):
     assert sent["kind"] == "diagnosis_report"
     assert sent["attachment"] is None
     assert json.loads(sent["content_text"]) == {"report_id": 42, "cell_name": "广州-测试小区-1"}
-
     conv_row = next(c for c in im_service.list_conversations(db, ids["bob"])["items"]
                     if c["id"] == conv)
     assert conv_row["last_message"]["preview"] == "[诊断报告] 广州-测试小区-1"
+
+    shared = im_service.send_message(
+        db, conv, ids["alice"], "diagnosis_report",
+        content_text=json.dumps({"report_id": 43, "cell_name": "分享小区",
+                                 "share_token": "abcDEF123456ghijkLMNOP78"}))["message"]
+    shared_payload = json.loads(shared["content_text"])
+    assert shared_payload["share_token"] == "abcDEF123456ghijkLMNOP78"
+    bad_token = im_service.send_message(
+        db, conv, ids["alice"], "diagnosis_report",
+        content_text=json.dumps({"report_id": 44, "share_token": "../bad"}))["message"]
+    assert "share_token" not in json.loads(bad_token["content_text"])
 
     target = im_service.create_custom_group(db, ids["alice"], "转发目标", [ids["bob"]])["id"]
     im_service.forward_messages(db, ids["alice"], [sent["id"]], [target])

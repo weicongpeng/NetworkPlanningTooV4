@@ -416,6 +416,28 @@ async def publish_report_html(report_id: int, payload: Dict[str, Any],
     return {"success": True, **result}
 
 
+@router.post("/reports/{report_id}/share")
+async def publish_report_data(report_id: int, payload: Dict[str, Any],
+                              current_user=Depends(require_assistant)) -> Dict[str, Any]:
+    """发布报告 JSON + 视图状态，接收方用同一套组件还原（含地图视野与 KPI 口径）。"""
+    report = diagnosis.service.get_report(report_id, current_user)
+    if report is None:
+        raise HTTPException(status_code=404, detail="报告不存在或不属于当前数据组")
+    shared_report = payload.get("report") or report
+    view_state = payload.get("view_state") or {}
+    if not isinstance(shared_report, dict) or not isinstance(view_state, dict):
+        raise HTTPException(status_code=400, detail="分享内容格式无效")
+    result = share_link.publish_data(shared_report, view_state, report_id,
+                                     current_user.username)
+    return {"success": True, **result}
+
+
+@router.get("/shared/{token}/data")
+async def get_shared_report_data(token: str) -> Dict[str, Any]:
+    """匿名读取分享的报告快照；只认高熵令牌，不含任何用户标识。"""
+    return {"success": True, "data": share_link.read_data(token)}
+
+
 @router.get("/shared/{token}", response_class=HTMLResponse)
 async def get_shared_report(token: str) -> HTMLResponse:
     """微信等外部浏览器打开分享链接：只认高熵令牌，不暴露任何用户数据。"""

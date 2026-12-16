@@ -145,3 +145,42 @@ def test_reimport_clears_soft_delete_marker(temp_db, tmp_path):
         assert db.query(Site).filter(Site.workbook_id == data_id).count() == 1
     finally:
         db.close()
+
+
+def test_cleanup_thread_skips_reimported_workbook(temp_db, tmp_path):
+    """重导入后排队中的旧清理线程不得删掉新写入的 Site/Sector。"""
+    data_id = "wb-cleanup-race"
+    file_path = tmp_path / f"{data_id}.xlsx"
+    file_path.write_bytes(b"placeholder")
+    parsed = {
+        "LTE": [{
+            "id": "S1", "name": "站点S1", "longitude": 114.0, "latitude": 23.0,
+            "sectors": [{"id": "32", "name": "小区32", "pci": 486, "tac": "33807"}],
+        }]
+    }
+    data_service._save_to_sqlite(
+        data_id=data_id, filename="工参.xlsx", file_type="full_params", user_id=1,
+        parsed_data=parsed, metadata={}, file_path=file_path,
+        city="河源", operator="联通",
+    )
+    db = temp_db()
+    try:
+        db.query(Workbook).filter(Workbook.id == data_id).first().deleted_at = "2026-12-15T00:00:00"
+        db.commit()
+    finally:
+        db.close()
+    # 模拟取消 token 已被另一线程消费，但重导入已经复位软删标记
+    data_service._save_to_sqlite(
+        data_id=data_id, filename="工参.xlsx", file_type="full_params", user_id=1,
+        parsed_data=parsed, metadata={}, file_path=file_path,
+        city="河源", operator="联通",
+    )
+    data_service._schedule_workbook_delete(data_id)
+
+    db = temp_db()
+    try:
+        assert db.query(Workbook).filter(Workbook.id == data_id).first() is not None
+        assert db.query(Site).filter(Site.workbook_id == data_id).count() == 1
+        assert db.query(Sector).filter(Sector.workbook_id == data_id).count() == 1
+    finally:
+        db.close()
