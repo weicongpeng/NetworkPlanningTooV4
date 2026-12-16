@@ -5870,6 +5870,24 @@ class DataService:
                 operator=data_info.get("operator"),
             )
 
+            if file_type == "full_params":
+                # SQLite 写入失败过去被吞掉，索引仍标 ready，形成地图/规划/核查全空的
+                # 空心条目。这里以站点行为准做一次落地校验，失败必须显式暴露。
+                from app.core.database import SessionLocal
+                from app.models.database import Site, Workbook
+
+                check_db = SessionLocal()
+                try:
+                    wb = check_db.query(Workbook).filter(Workbook.id == data_id).first()
+                    site_count = check_db.query(Site).filter(
+                        Site.workbook_id == data_id).count()
+                finally:
+                    check_db.close()
+                if wb is None or wb.deleted_at is not None or site_count == 0:
+                    raise RuntimeError(
+                        f"工参已解析但未写入站点数据（Workbook={wb is not None}, "
+                        f"sites={site_count}）")
+
             _t_end = _time.time()
             safe_print(f"[DataService] 后台处理完成: {data_id}, 耗时: {_t_end-_t_start:.1f}s")
 
@@ -8575,6 +8593,11 @@ class DataService:
                         StationExternalRow, StationExternalRow.id, data_id)
                     db = SessionLocal()
                     try:
+                        # 分批删指标行可能耗时数秒：最终删行前再复核一次，
+                        # 期间若已重导入并复位 deleted_at，旧清理任务必须放弃。
+                        wb_now = db.query(Workbook).filter(Workbook.id == data_id).first()
+                        if wb_now is None or wb_now.deleted_at is None:
+                            return
                         # 这几张表行数较少，单事务删除即可；外键子表须先于 workbook 删除
                         db.query(StationParamRow).filter(
                             StationParamRow.workbook_id == data_id).delete(synchronize_session=False)

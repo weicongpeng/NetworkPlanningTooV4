@@ -311,7 +311,13 @@ export function MiniMap({ cellName, initialView, onViewChange, initialNetworkTyp
       }, 150)
     }
     map.on('zoomend moveend', onMove)
-    if (initialView && !appliedInitialViewRef.current) {
+    if (initialNearbyData) {
+      // 分享页按快照扇区自动居中：发布者的视野尺寸与接收方容器可能不同，
+      // 直接 setView 会让扇区落在视窗之外，接收方还得手动平移缩放。
+      if (points.length) {
+        map.fitBounds(L.latLngBounds(points), { padding: [24, 24], maxZoom: 16 })
+      }
+    } else if (initialView && !appliedInitialViewRef.current) {
       map.setView(initialView.center, initialView.zoom)
       appliedInitialViewRef.current = true
     } else if (!initialView) {
@@ -322,7 +328,7 @@ export function MiniMap({ cellName, initialView, onViewChange, initialNetworkTyp
       map.off('zoomend moveend', onMove)
       if (zoomTimer) clearTimeout(zoomTimer)
     }
-  }, [visibleSectors, colorOf, labels, initialView])
+  }, [visibleSectors, colorOf, labels, initialView, initialNearbyData])
 
   // 屏幕像素空间贪心碰撞检测：目标小区标签常显，其余按距离近的优先，
   // 与已放置标签矩形相交则隐藏（Leaflet 无内置避让，等价于 hideOverlap 策略）。

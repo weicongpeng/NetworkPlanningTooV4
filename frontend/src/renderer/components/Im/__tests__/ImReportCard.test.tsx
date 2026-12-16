@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 const mocks = vi.hoisted(() => ({
   getReport: vi.fn(),
+  getSharedReportData: vi.fn(),
   desktopMode: { value: false },
 }))
 
@@ -23,10 +24,11 @@ vi.mock('react-i18next', () => ({
   }),
 }))
 
-vi.mock('../../../services/api', () => ({ assistantApi: { getReport: mocks.getReport } }))
-vi.mock('../../../services/shareLink', () => ({
-  getShareBaseUrl: vi.fn(async () => 'https://app.example.com'),
-  buildSharedReportUrl: (token: string, base: string) => `${base}/shared-report/${token}`,
+vi.mock('../../../services/api', () => ({
+  assistantApi: {
+    getReport: mocks.getReport,
+    getSharedReportData: mocks.getSharedReportData,
+  },
 }))
 vi.mock('../../../store/authStore', () => ({
   useAuthStore: (selector: (state: { desktopMode: boolean }) => unknown) =>
@@ -46,6 +48,7 @@ describe('ImReportCard 摘要与展开', () => {
   beforeEach(() => {
     mocks.desktopMode.value = false
     mocks.getReport.mockReset()
+    mocks.getSharedReportData.mockReset()
   })
   afterEach(() => { vi.clearAllMocks() })
 
@@ -64,14 +67,19 @@ describe('ImReportCard 摘要与展开', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('带分享令牌时点击打开分享页，不再走鉴权详情', async () => {
+  it('带分享令牌时在应用内弹层打开快照，不跳浏览器', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     const token = 'abcDEF123456ghijkLMNOP78'
+    mocks.getSharedReportData.mockResolvedValue({
+      success: true, data: { report: { cell_name: 'A1' }, view_state: {} },
+    })
     render(<ImReportCard contentText={JSON.stringify({ report_id: 7, cell_name: 'A1', share_token: token })} />)
 
     fireEvent.click(screen.getByRole('button', { name: /诊断报告 · A1/ }))
-    await waitFor(() => expect(open).toHaveBeenCalledWith(
-      `https://app.example.com/shared-report/${token}`, '_blank', 'noopener,noreferrer'))
+    const detail = await screen.findByTestId('report-detail')
+    expect(detail.textContent).toBe('A1')
+    expect(mocks.getSharedReportData).toHaveBeenCalledWith(token)
+    expect(open).not.toHaveBeenCalled()
     expect(mocks.getReport).not.toHaveBeenCalled()
     open.mockRestore()
   })

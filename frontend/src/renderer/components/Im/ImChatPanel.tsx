@@ -417,7 +417,7 @@ export function ImChatPanel({ conversation, pendingPeer, narrow, onBack }: Props
             {t('im.message.menu.copy', '复制')}
           </button>
           <button type="button" disabled={!selectedIds.length}
-                  onClick={() => { setForwardIds(selectedIds); setForwardOpen(true) }}
+                  onClick={() => openForward(selectedIds)}
                   className="flex items-center gap-1 rounded px-2 py-1 hover:bg-accent disabled:opacity-40 cursor-pointer">
             <Forward size={13} /> {t('im.message.menu.forward', '转发')}
           </button>

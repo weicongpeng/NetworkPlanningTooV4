@@ -250,8 +250,11 @@ function mergeMessages(existing: ImMessage[], incoming: ImMessage[]): ImMessage[
   const map = new Map<number, ImMessage>()
   existing.forEach(item => map.set(item.id, item))
   incoming.forEach(item => map.set(item.id, item))
-  const merged = Array.from(map.values()).sort((a, b) =>
-    messageTime(a) - messageTime(b) || compareMessageId(a.id, b.id))
+  const merged = Array.from(map.values()).sort((a, b) => {
+    // 服务端消息仍以权威 id 为准；只在含乐观/失败消息时按时间归位。
+    if (a.id > 0 && b.id > 0) return a.id - b.id
+    return messageTime(a) - messageTime(b) || compareMessageId(a.id, b.id)
+  })
   return merged.length > MESSAGE_WINDOW_SIZE
     ? merged.slice(merged.length - MESSAGE_WINDOW_SIZE)
     : merged
