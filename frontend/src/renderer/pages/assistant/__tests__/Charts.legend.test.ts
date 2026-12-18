@@ -25,8 +25,11 @@ describe('AssistantChart 图例布局', () => {
     expect(option.legend.every((row: any) => row.type === 'plain')).toBe(true)
     expect(option.legend[0].data).toHaveLength(1)
     expect(option.legend[1].data).toHaveLength(1)
-    expect(option.grid.bottom).toBe(64)
     expect(option.xAxis.axisLabel.rotate).toBe(30)
+    // 图例最上一行底边距 = bottom + 行高(约16)，grid 底边距须大于它 + 旋转标签高度(约40)
+    const legendTopBottom = option.legend[0].bottom + 16
+    expect(option.grid.bottom).toBeGreaterThanOrEqual(legendTopBottom + 40)
+    expect(option.grid.bottom - legendTopBottom).toBeGreaterThanOrEqual(40)
   })
 
   it('单系列时不渲染图例', () => {

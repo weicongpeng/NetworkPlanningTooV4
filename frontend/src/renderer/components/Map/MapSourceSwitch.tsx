@@ -27,6 +27,8 @@ export function MapSourceSwitch() {
   const mapSourceIcon: Record<MapSource, ReactNode> = {
     'amap-vector': <MapIcon size={14} />,
     'amap-satellite': <Satellite size={14} />,
+    'baidu-vector': <MapIcon size={14} />,
+    'baidu-satellite': <Satellite size={14} />,
     'tdt-vector': <MapIcon size={14} />,
     'tdt-satellite': <Satellite size={14} />,
     cesium: <Globe size={14} />,
@@ -35,6 +37,8 @@ export function MapSourceSwitch() {
   const mapSourceLabel: Record<MapSource, string> = {
     'amap-vector': t('map.sourceAmapVector') || '高德矢量图',
     'amap-satellite': t('map.sourceAmapSatellite') || '高德卫星图',
+    'baidu-vector': t('map.sourceBaiduVector') || '百度矢量图',
+    'baidu-satellite': t('map.sourceBaiduSatellite') || '百度卫星图',
     'tdt-vector': t('map.sourceTdtVector') || '天地图矢量图',
     'tdt-satellite': t('map.sourceTdtSatellite') || '天地图卫星图',
     cesium: t('map.sourceCesium3d') || '3D地图',

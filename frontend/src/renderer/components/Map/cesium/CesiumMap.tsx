@@ -62,12 +62,14 @@ import { useFeatureSelectionStore } from '../../../store/featureSelectionStore'
 import { useMapDataCacheStore } from '../../../store/mapDataCacheStore'
 import {
   amapTileUrl,
+  baiduTileUrl,
   tiandituTileUrl,
   TIANDITU_SUBDOMAINS,
   TIANDITU_NATIVE_MAX_ZOOM,
   DEFAULT_TIANDITU_KEY,
 } from '../../../config/mapSources'
 import { createAmapImageryProvider } from './amapImageryProvider'
+import { createBaiduImageryProvider } from './baiduImageryProvider'
 import type { LabelCandidateBase } from '../labelLayoutCore'
 import {
   createContourLayer,
@@ -327,6 +329,10 @@ export const CesiumMap = forwardRef<OnlineMapRef, CesiumMapProps>((props, ref) =
   const appliedBaseKindRef = useRef<'satellite' | 'roadmap' | null>(null)
   /** 底图建好时的高德「矢量注记」开关（矢量底图两版，变了要重建） */
   const appliedVectorAnnotationsRef = useRef<boolean | null>(null)
+  /** 已建好的 3D 底图厂商（高德/百度，变了要重建） */
+  const appliedBaseProviderRef = useRef<'amap' | 'baidu' | null>(null)
+  /** 已建好的百度底图 AK（Key 变了要重建） */
+  const appliedBaiduKeyRef = useRef<string | null>(null)
   /** 3D 影像底图上叠加的天地图影像注记 cia 层（只删自己创建的这层） */
   const ciaAnnotationLayerRef = useRef<any>(null)
   /** cia 层建好时用的天地图 Key（Key 换了要重建该层） */
@@ -1829,23 +1835,27 @@ export const CesiumMap = forwardRef<OnlineMapRef, CesiumMapProps>((props, ref) =
     const layers = viewer.imageryLayers
     const kind = baseKindRef.current
 
-    // 底图：类型或矢量注记开关变了才换（先加新的、再删旧的，避免中间空一帧）
+    // 底图：厂商 / 类型 / 矢量注记开关 / 百度 AK 变了才换（先加新的、再删旧的，避免中间空一帧）
     const vectorAnnotations = mapSettings.amapAnnotations?.vector !== false
+    const baseProvider = mapSettings.cesiumBaseProvider === 'baidu' ? 'baidu' : 'amap'
+    const baiduKey = mapSettings.baiduApiKey || ''
     if (!baseImageryLayerRef.current
       || appliedBaseKindRef.current !== kind
-      || appliedVectorAnnotationsRef.current !== vectorAnnotations) {
+      || appliedVectorAnnotationsRef.current !== vectorAnnotations
+      || appliedBaseProviderRef.current !== baseProvider
+      || (baseProvider === 'baidu' && appliedBaiduKeyRef.current !== baiduKey)) {
       try {
-        const next = layers.addImageryProvider(
-          createAmapImageryProvider(C, amapTileUrl(
-            kind === 'satellite' ? 'satellite' : 'vector',
-            { vectorAnnotations },
-          )),
-          0,
-        )
+        const baseKind = kind === 'satellite' ? 'satellite' : 'vector'
+        const provider = baseProvider === 'baidu'
+          ? createBaiduImageryProvider(C, baiduTileUrl(baseKind, baiduKey))
+          : createAmapImageryProvider(C, amapTileUrl(baseKind, { vectorAnnotations }))
+        const next = layers.addImageryProvider(provider, 0)
         const old = baseImageryLayerRef.current
         baseImageryLayerRef.current = next
         appliedBaseKindRef.current = kind
         appliedVectorAnnotationsRef.current = vectorAnnotations
+        appliedBaseProviderRef.current = baseProvider
+        appliedBaiduKeyRef.current = baiduKey
         if (old) { try { layers.remove(old, true) } catch { /* ignore */ } }
       } catch (e) {
         console.warn('[CesiumMap] 底图加载失败:', e)
@@ -1881,7 +1891,7 @@ export const CesiumMap = forwardRef<OnlineMapRef, CesiumMapProps>((props, ref) =
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, baseKindVersion, mapSettings.amapAnnotations, mapSettings.cesiumImageAnnotation, mapSettings.tiandituApiKey])
+  }, [ready, baseKindVersion, mapSettings.amapAnnotations, mapSettings.cesiumImageAnnotation, mapSettings.tiandituApiKey, mapSettings.cesiumBaseProvider, mapSettings.baiduApiKey])
 
   /**
    * 等高线：按设置开关创建 / 销毁图层管理器（默认关闭）。

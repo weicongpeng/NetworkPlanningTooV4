@@ -351,7 +351,7 @@ describe('ReportCard', () => {
     expect(screen.getByText('5.00%')).toBeTruthy()
   })
 
-  it('忙时口径在日期列表头追加数据自带的忙时段，全天口径不变', () => {
+  it('忙时口径在日期列表头只显示起始时间，全天口径不变', () => {
     const busy: DiagnosisReport = {
       ...report,
       kpi: {
@@ -365,8 +365,9 @@ describe('ReportCard', () => {
       },
     }
     render(<ReportCard report={busy} />)
-    expect(screen.getByRole('columnheader', { name: '2026-11-23 18:00-19:00' })).toBeTruthy()
-    expect(screen.getByRole('columnheader', { name: '2026-11-24 18:00-19:00' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '2026-11-23 18:00' })).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: '2026-11-24 18:00' })).toBeTruthy()
+    expect(screen.queryByRole('columnheader', { name: /19:00/ })).toBeNull()
 
     const day: DiagnosisReport = { ...report, kpi: { ...report.kpi!, granularity: 'day' } }
     render(<ReportCard report={day} />)

@@ -72,7 +72,9 @@ function kpiDailyTable(kpi: DiagnosisReport['kpi'], t: (key: string) => string) 
   const byDate = new Map(trend.map(row => [String(row['时间(日)']), row]))
   const dateHeaders = dates.map(date => {
     const interval = byDate.get(date)?.['忙时时段']
-    return interval ? `${date} ${String(interval)}` : date
+    // 忙时段由后端给出（如 16:00-17:00），表头只展示起始时间，兼容 - / ~ 两种分隔符
+    const start = interval ? String(interval).split(/[-~～]/)[0].trim() : ''
+    return start ? `${date} ${start}` : date
   })
   return {
     headers: [t('assistant.reportKpiMetric'), ...dateHeaders, valueHeader],

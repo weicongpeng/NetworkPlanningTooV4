@@ -19,7 +19,9 @@ import L from 'leaflet'
 import { NetworkStatusAlert } from './NetworkStatusIndicator'
 import { frequencyColorMapper } from '../../utils/frequencyColors'
 import { mapDataService, RenderSectorData } from '../../services/mapDataService'
-import { CoordinateTransformer } from '../../utils/coordinate'
+import {
+  CoordinateTransformer, gcj02ToBd09, bd09ToGcj02,
+} from '../../utils/coordinate'
 import { extractFeatureId } from '../../utils/featureId'
 import { isPolygonGeometry, boundaryOuterRings, mergeById } from '../../services/boundarySelection'
 import { cleanUserProperties } from '../../utils/featureProps'
@@ -28,6 +30,7 @@ import { FeatureInfoPanel, useFeatureInfoPanel } from './FeatureInfoPanel'
 import ExportSelectionDialog from './ExportSelectionDialog'
 import { clampPopupPosition, type MapViewportBounds } from './popupPosition'
 import { resolveHits, type FeatureHitType } from './mapHitTest'
+import { computeEdgePanOffset, getLeftPanelInset } from './edgePan'
 import { MapInfoLayerManager, MapInfoLayer, MapInfoLayerOptions, LayerGeometryType } from './MapInfoLayer'
 import { GeoDataLayerManager, GeoDataLayer, GeoDataItem } from './GeoDataLayer'
 import type { ThematicSettings, HeatmapSettings, LabelSettings, LayerColorSettings } from './LabelSettingsModal'
@@ -41,6 +44,16 @@ import { useToastStore } from '../../store/toastStore'
 import {
   amapTileUrl,
   type AmapAnnotations,
+  baiduSubdomains,
+  baiduTileUrl,
+  baiduAnnotationUrl,
+  bd09ToMercator,
+  mercatorToBd09,
+  BAIDU_MAX_ZOOM,
+  baiduNativeMaxZoom,
+  DEFAULT_BAIDU_API_KEY,
+  crsFamilyOf,
+  type CrsFamily,
   tiandituTileUrl,
   tiandituTileSource,
   engineOf,
@@ -136,12 +149,99 @@ function tiandituLeafletLayer(
 }
 
 /**
+ * 定义百度自定义 CRS（官方 leaflet-baidu 方案）——只定义一次。
+ *
+ * 百度瓦片是 BD-09 + 百度自有分段墨卡托投影，与标准 Web Mercator 不同。此前用
+ * "canvas 重投影 + 1.674 倍缩放"把百度瓦片塞进标准 XYZ 网格，会跨瓦片采样到百度
+ * 的空白占位瓦片（469B），形成白块/错位。正确做法是让 Leaflet 原生使用百度坐标系：
+ * - projection.project 接收 GCJ02 经纬度（项目显示链路），内部转 BD09 → 百度墨卡托米
+ * - transformation 把百度墨卡托米映射到 Leaflet 像素，系数 a=1/(256·2^18)
+ * - 推导结果：Leaflet 瓦片 (x,y,z) 恰好对应百度瓦片 (x, -y-1, z)，瓦片层 getTileUrl 里换算
+ * 这样所有要素（GCJ02 经纬度）经 CRS 投影后自动与百度瓦片对齐，无需任何重投影。
+ */
+let __baiduCrsDefined = false
+function ensureBaiduCrs(L: any): void {
+  if (__baiduCrsDefined || !L) return
+  __baiduCrsDefined = true
+  const a = 1 / (256 * Math.pow(2, 18))
+  L.CRS = L.CRS || {}
+  L.CRS.Baidu = L.extend({}, L.CRS.Earth, {
+    code: 'BD-09',
+    projection: {
+      project: (latlng: any) => {
+        const [bdLng, bdLat] = gcj02ToBd09(latlng.lng, latlng.lat)
+        const [mx, my] = bd09ToMercator(bdLng, bdLat)
+        return L.point(mx, my)
+      },
+      unproject: (point: any) => {
+        const [bdLng, bdLat] = mercatorToBd09(point.x, point.y)
+        const [gcjLng, gcjLat] = bd09ToGcj02(bdLng, bdLat)
+        return L.latLng(gcjLat, gcjLng)
+      },
+      // 百度墨卡托米大致范围（用于 bounds）；覆盖中国及周边足够
+      bounds: L.bounds(
+        L.point(-20037508.34, -20037508.34),
+        L.point(20037508.34, 20037508.34),
+      ),
+    },
+    // y 取负：百度墨卡托 y 向北递增，Leaflet 像素 y 向南递增；x/y 平移量为 0
+    transformation: L.transformation(a, 0, -a, 0),
+    // 默认 scale/zoom 沿用 CRS.Earth（256·2^zoom），与上面 a 的推导一致
+  })
+}
+
+/**
+ * 百度瓦片图层：原生 L.TileLayer，仅覆写 getTileUrl 做 (x,y,z) → (x,-y-1,z) 换算。
+ * 传入 url 模板（底图或注记层），kind 决定子域（两者同域 maponline）。
+ */
+function baiduTileLayerFromUrl(
+  L: any, url: string, kind: 'vector' | 'satellite', zIndex = 1, attribution = '',
+  nativeMaxZoom = baiduNativeMaxZoom(kind),
+): any {
+  ensureBaiduCrs(L)
+  const subs = baiduSubdomains(kind)
+  const enc = (v: number) => (v < 0 ? `M${Math.abs(v)}` : String(v))
+
+  const BaiduTileLayer = L.TileLayer.extend({
+    getTileUrl(coords: any): string {
+      const bx = coords.x
+      const by = -coords.y - 1 // Leaflet 瓦片 y → 百度瓦片 y（见 ensureBaiduCrs 推导）
+      return url
+        .replace('{s}', subs[Math.abs(bx + by) % subs.length])
+        .replace('{z}', String(coords.z))
+        .replace('{x}', enc(bx))
+        .replace('{y}', enc(by))
+    },
+  })
+
+  return new BaiduTileLayer('', {
+    minZoom: 3,
+    maxZoom: BAIDU_MAX_ZOOM,
+    maxNativeZoom: nativeMaxZoom,
+    zIndex,
+    ...(attribution ? { attribution } : {}),
+    crossOrigin: 'anonymous',
+  })
+}
+
+/** 百度底图图层（矢量 showtext 随开关；卫星为纯影像，注记层单独叠加） */
+function baiduLeafletLayer(
+  L: any, kind: 'vector' | 'satellite', ak: string, zIndex = 1, showText = true,
+): any {
+  return baiduTileLayerFromUrl(
+    L, baiduTileUrl(kind, ak, showText), kind, zIndex,
+    '&copy; <a href="https://map.baidu.com/">百度地图</a>',
+  )
+}
+
+/**
  * 构建底图瓦片图层；空地图返回 null（不铺任何底图）。
- * 高德/天地图由 `mapSource` 的引擎部分决定，矢量/卫星由图层部分决定。
+ * 高德/百度/天地图由 `mapSource` 的引擎部分决定，矢量/卫星由图层部分决定。
  * 高德矢量底图随「矢量注记」开关在"官方 style=8（自带注记）/ ltype=11 无注记"之间二选一。
  */
 function buildBaseTileLayer(
-  L: any, source: MapSource, key: string, amapVectorAnnotations = true,
+  L: any, source: MapSource, keys: { baidu: string; tianditu: string },
+  amapVectorAnnotations = true, baiduAnnotations = true,
 ): any | null {
   const engine = engineOf(source)
   const kind = layerKindOf(source)
@@ -155,7 +255,11 @@ function buildBaseTileLayer(
       crossOrigin: 'anonymous',  // 跨域标识，与 Canvas 配合防止渲染拖影
     })
   }
-  return tiandituLeafletLayer(L, kind === 'satellite' ? 'img' : 'vec', key)
+  if (engine === 'baidu') {
+    // 矢量底图：showtext 随开关；卫星底图纯影像，注记由独立的 styles=sl 层叠加
+    return baiduLeafletLayer(L, kind, keys.baidu, 1, baiduAnnotations)
+  }
+  return tiandituLeafletLayer(L, kind === 'satellite' ? 'img' : 'vec', keys.tianditu)
 }
 
 /** 天地图注记叠加层编码（矢量注记 / 影像注记 / 地形注记），zIndex 高于底图 */
@@ -168,6 +272,52 @@ const TIANDITU_ANNOTATION_KEY: Record<TiandituAnnotationCode, keyof TiandituAnno
 
 console.log('🔥🔥🔥 OnlineMap.tsx 已加载 (2025-01-27-v3) 🔥🔥🔥')
 
+/**
+ * 打点属性弹窗的复制处理（挂到 window 供 popup 内联 onclick 调用）。
+ *
+ * 为什么不用 setTimeout + querySelectorAll 绑定：Leaflet popup 内容在动画期间会被
+ * 替换/重建，且同页可能有多个 .capture-popup-white，全局选择器常绑到错误/失效的节点，
+ * 表现为"点复制没反应"。内联 onclick 直接调用此函数，读的是当前 DOM 里的输入框，零绑定时序问题。
+ *
+ * navigator.clipboard 在 WebView2/非安全上下文可能不可用或被拒，故降级 execCommand；
+ * 成功/失败都改按钮文字给反馈，不再静默失败。
+ */
+;(window as any).__nptCopyCapture = async function (
+  labelId: string, lngId: string, latId: string, btn: HTMLButtonElement,
+) {
+  const labelInput = document.getElementById(labelId) as HTMLInputElement | null
+  const lngInput = document.getElementById(lngId) as HTMLInputElement | null
+  const latInput = document.getElementById(latId) as HTMLInputElement | null
+  const text = `${labelInput?.value.trim() || ''}\t${lngInput?.value.trim() || ''}\t${latInput?.value.trim() || ''}`
+  let ok = false
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      ok = true
+    }
+  } catch { /* 降级 execCommand */ }
+  if (!ok) {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.position = 'fixed'
+    ta.style.top = '-9999px'
+    document.body.appendChild(ta)
+    ta.focus()
+    ta.select()
+    try { ok = document.execCommand('copy') } catch { ok = false }
+    document.body.removeChild(ta)
+  }
+  if (!btn) return
+  btn.textContent = ok ? '已复制' : '复制失败'
+  btn.style.background = ok ? '#16a34a' : '#ef4444'
+  btn.style.borderColor = ok ? '#16a34a' : '#ef4444'
+  setTimeout(() => {
+    btn.textContent = '复制'
+    btn.style.background = 'hsl(var(--primary))'
+    btn.style.borderColor = 'hsl(var(--primary))'
+  }, 1200)
+}
+
 // ========== 共享地图实例缓存 ==========
 // 跨页面复用 Leaflet 地图实例，避免页面切换时地图销毁重建导致瓦片重载
 // 原理：在组件内创建独立容器 div（非React管理），unmount 时分离到隐藏存储，remount 时恢复
@@ -176,17 +326,23 @@ interface SharedMapCache {
   tileLayer: L.TileLayer | null
   leafletContainer: HTMLDivElement | null  // Leaflet 实际使用的容器元素
   mapSource: MapSource
+  /** 地图实例创建时的 CRS 家族（跨家族必须重建地图实例，Leaflet CRS 创建后不可换） */
+  crsFamily: CrsFamily
+  /** 底图构建时使用的百度 AK（Key 变化需重建瓦片图层） */
+  baiduKey: string
   /** 底图构建时使用的天地图 Key（Key 变化需重建瓦片图层） */
   tiandituKey: string
   /** 天地图注记叠加层（随地图实例一起缓存，避免页面切换后重复叠加） */
   annotations: Partial<Record<'cva' | 'cia' | 'cta', { layer: any; key: string }>>
   /** 底图构建时的高德「矢量注记」开关（决定 style=8 / ltype=11 两版矢量底图） */
   amapVectorAnnotations: boolean
+  /** 底图构建时的百度注记开关（矢量 showtext=1/0；卫星由独立层叠加） */
+  baiduAnnotations: boolean
   labelManager: LabelLayoutManager | null  // 共享标签布局引擎（跨图层标签防重叠）
 }
 let __sharedMapCache: SharedMapCache = {
   map: null, tileLayer: null, leafletContainer: null,
-  mapSource: 'amap-vector', tiandituKey: '', annotations: {}, amapVectorAnnotations: true,
+  mapSource: 'amap-vector', crsFamily: 'standard', baiduKey: '', tiandituKey: '', annotations: {}, amapVectorAnnotations: true, baiduAnnotations: true,
   labelManager: null
 }
 let __sharedHiddenContainer: HTMLDivElement | null = null
@@ -356,14 +512,18 @@ interface OnlineMapProps {
   layerOrder?: LayerOrderMap
   /** 图层"可选"开关（控制面板鼠标箭头按钮），key=图层 id；未收录视为 true */
   selectableMap?: Record<string, boolean>
-  /** 地图源：高德矢量/卫星、天地图矢量/卫星、空地图（3D 由 CesiumMap 接管，不会传进来） */
+  /** 地图源：高德矢量/卫星、百度矢量/卫星、天地图矢量/卫星、空地图（3D 由 CesiumMap 接管） */
   mapSource?: MapSource
+  /** 百度 AK（浏览器端类型，baidu-* 源使用） */
+  baiduApiKey?: string
   /** 天地图 Key（tdt-* 源使用） */
   tiandituApiKey?: string
   /** 天地图注记图层显隐（矢量注记 cva / 影像注记 cia / 地形注记 cta） */
   tiandituAnnotations?: TiandituAnnotations
   /** 高德注记叠加层显隐（矢量注记 / 影像注记）：高德卫星影像本身不含注记，靠它叠加 */
   amapAnnotations?: AmapAnnotations
+  /** 百度注记显隐：卫星叠 styles=sl 透明注记层；矢量切 showtext=1/0。默认开 */
+  baiduAnnotations?: boolean
 }
 
 /**
@@ -564,9 +724,11 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
   layerOrder,
   selectableMap = {},
   mapSource = 'amap-vector',
+  baiduApiKey = DEFAULT_BAIDU_API_KEY,
   tiandituApiKey = DEFAULT_TIANDITU_KEY,
   tiandituAnnotations = { vector: true, image: true, terrain: true },
   amapAnnotations = { vector: true, image: true },
+  baiduAnnotations = true,
 }, ref) => {
   // Refs
   const customLayerRefs = useRef<Record<string, L.LayerGroup | L.FeatureGroup>>({})
@@ -581,6 +743,8 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
   const measurementLineStartIndexRef = useRef<number>(0) // 当前测量线条的起始索引
   const measurementMarkerStartIndexRef = useRef<number>(0) // 当前测量标记的起始索引
   const tileLayerRef = useRef<any>(null)
+  /** 百度卫星注记层（styles=sl 透明层），与底图层分开管理显隐 */
+  const baiduAnnoLayerRef = useRef<any>(null)
   const tileLoadTimeoutRef = useRef<NodeJS.Timeout | null>(null) // 瓦片加载超时定时器
   const networkEventListenersRef = useRef<{
     handleOnline: () => void
@@ -615,6 +779,33 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
   const selectedIdsRef = useRef<Set<string>>(new Set()) // 选中的要素ID集合
   const polygonTempLayerRef = useRef<L.Polyline | null>(null) // 多边形绘制临时线
   const snapIndicatorRef = useRef<L.CircleMarker | null>(null) // 多边形起点吸附指示器
+  // 多边形圈选：光标贴边自动平移（rAF 帧 id + 最近一次光标容器坐标）
+  const edgePanRafRef = useRef<number | null>(null)
+  const edgePanPointerRef = useRef<{ x: number; y: number } | null>(null)
+  const stopEdgePan = useCallback(() => {
+    if (edgePanRafRef.current !== null) {
+      cancelAnimationFrame(edgePanRafRef.current)
+      edgePanRafRef.current = null
+    }
+    edgePanPointerRef.current = null
+  }, [])
+  /**
+   * Esc：取消本次圈选中"进行中的草稿"（多边形顶点、矩形/圆拖拽预览、吸附指示、贴边平移），
+   * 但不退出工具、不清空已完成的框与已选中的要素（保留高亮/复制/导出）。
+   */
+  const cancelSelectionDraft = useCallback(() => {
+    stopEdgePan()
+    const map = mapInstanceRef.current
+    if (!map) return
+    selectionPointsRef.current = []
+    selectionStartPointRef.current = null
+    selectionDrawingRef.current = false
+    pointModeIsDragging.current = false
+    for (const ref of [polygonTempLayerRef, snapIndicatorRef, dragPreviewRectRef, dragPreviewCircleRef]) {
+      if (ref.current) { map.removeLayer(ref.current); ref.current = null }
+    }
+    map.getContainer().style.cursor = ''
+  }, [stopEdgePan])
   const dragPreviewRectRef = useRef<L.Rectangle | null>(null) // 矩形拖拽预览（独立于已保存的矩形轨迹）
   const dragPreviewCircleRef = useRef<L.Circle | null>(null) // 圆形拖拽预览（独立于已保存的圆形轨迹）
   const [selectionTip, setSelectionTip] = useState<string>('') // 框选提示信息
@@ -945,6 +1136,10 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
       // 导出命名对话框中（输入文件名）不响应地图编辑快捷键，
       // 否则 Backspace/Delete 会误删圈选选中的要素
       if (exportDialogOpen) return
+      // 输入框聚焦时不响应地图编辑快捷键，否则沟通助手聊天框里的 Backspace/Delete 会被误吞
+      const target = e.target as HTMLElement | null
+      const tag = target?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return
       const session = (mapInstanceRef.current as any)?.__nptEditSession as LayerEditSession | undefined
       if (!session) return
       // 键盘 Delete/Backspace 可能触发圈选批量删除，先记下删除前的选中数（供下方同步提示条）
@@ -1317,6 +1512,10 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
   mapSourceRef.current = mapSource
   const tiandituKeyRef = useRef(tiandituApiKey)
   tiandituKeyRef.current = tiandituApiKey
+  const baiduKeyRef = useRef(baiduApiKey)
+  baiduKeyRef.current = baiduApiKey
+  const baiduAnnotationsRef = useRef(baiduAnnotations)
+  baiduAnnotationsRef.current = baiduAnnotations
   // 高德「矢量注记」开关：决定矢量底图取官方 style=8（自带注记）还是 ltype=11 无注记版
   const amapVectorAnnotationsRef = useRef(amapAnnotations.vector)
   amapVectorAnnotationsRef.current = amapAnnotations.vector
@@ -2370,7 +2569,7 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
             </div>
             <div style="margin-top:10px;padding-top:8px;border-top:1px solid hsl(var(--border));display:flex;justify-content:flex-end;gap:8px;">
               <button class="confirm-btn" style="background:#22c55e;border:1px solid #22c55e;cursor:pointer;color:#fff;font-size:12px;padding:4px 14px;border-radius:4px;transition:all 0.15s;">${confirmBtnText}</button>
-              <button class="cp-all-btn" style="background:hsl(var(--primary));border:1px solid hsl(var(--primary));cursor:pointer;color:#fff;font-size:12px;padding:4px 14px;border-radius:4px;transition:all 0.15s;">${copyBtnText}</button>
+              <button class="cp-all-btn" onclick="window.__nptCopyCapture('${inputId}','${lngInputId}','${latInputId}',this)" style="background:hsl(var(--primary));border:1px solid hsl(var(--primary));cursor:pointer;color:#fff;font-size:12px;padding:4px 14px;border-radius:4px;transition:all 0.15s;">${copyBtnText}</button>
               <button class="del-btn" style="background:#ef4444;border:1px solid #ef4444;cursor:pointer;color:#fff;font-size:12px;padding:4px 14px;border-radius:4px;transition:all 0.15s;">${deleteBtnText}</button>
             </div>
           </div>
@@ -2385,31 +2584,8 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
           offset: [0, -20]
         }).openPopup()
 
-        // 绑定事件
+        // 绑定事件（复制按钮已改为内联 onclick 调 window.__nptCopyCapture，无需在此绑定）
         setTimeout(() => {
-          // 复制按钮事件 — 制表符分隔（粘贴到Excel为横向3列）
-          document.querySelectorAll('.capture-popup-white .cp-all-btn').forEach(btn => {
-            btn.addEventListener('click', function(this: HTMLButtonElement) {
-              const labelInput = document.getElementById(inputId) as HTMLInputElement
-              const lngInput = document.getElementById(lngInputId) as HTMLInputElement
-              const latInput = document.getElementById(latInputId) as HTMLInputElement
-              const labelVal = labelInput?.value.trim() || currentLabel
-              const lngVal = lngInput?.value.trim() || wgsLng.toFixed(6)
-              const latVal = latInput?.value.trim() || wgsLat.toFixed(6)
-              const allText = `${labelVal}\t${lngVal}\t${latVal}`
-              navigator.clipboard.writeText(allText).then(() => {
-                this.textContent = (window as any).__gsdT?.('map.copied') || '已复制'
-                this.style.background = '#16a34a'
-                this.style.borderColor = '#16a34a'
-                setTimeout(() => {
-                  this.textContent = (window as any).__gsdT?.('map.copy') || '复制'
-                  this.style.background = 'hsl(var(--primary))'
-                  this.style.borderColor = 'hsl(var(--primary))'
-                }, 1200)
-              })
-            })
-          })
-
           // 删除按钮事件
           document.querySelectorAll('.capture-popup-white .del-btn').forEach(btn => {
             btn.addEventListener('click', function(this: HTMLButtonElement) {
@@ -3641,7 +3817,7 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
             </div>
             <div style="margin-top:10px;padding-top:8px;border-top:1px solid hsl(var(--border));display:flex;justify-content:flex-end;gap:8px;">
               <button class="confirm-btn" style="background:#22c55e;border:1px solid #22c55e;cursor:pointer;color:#fff;font-size:12px;padding:4px 14px;border-radius:4px;transition:all 0.15s;">${confirmBtnText}</button>
-              <button class="cp-all-btn" style="background:hsl(var(--primary));border:1px solid hsl(var(--primary));cursor:pointer;color:#fff;font-size:12px;padding:4px 14px;border-radius:4px;transition:all 0.15s;">${copyBtnText}</button>
+              <button class="cp-all-btn" onclick="window.__nptCopyCapture('${inputId}','${lngInputId}','${latInputId}',this)" style="background:hsl(var(--primary));border:1px solid hsl(var(--primary));cursor:pointer;color:#fff;font-size:12px;padding:4px 14px;border-radius:4px;transition:all 0.15s;">${copyBtnText}</button>
               <button class="del-btn" style="background:#ef4444;border:1px solid #ef4444;cursor:pointer;color:#fff;font-size:12px;padding:4px 14px;border-radius:4px;transition:all 0.15s;">${deleteBtnText}</button>
             </div>
           </div>
@@ -3658,33 +3834,10 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
         marker.openPopup()
         const popup = marker.getPopup()
 
-        // 绑定事件
+        // 绑定事件（复制按钮已改为内联 onclick 调 window.__nptCopyCapture，无需在此绑定）
         setTimeout(() => {
           // 期间又打了新点/切了工具导致本弹窗已关闭时，不把事件绑到别人的弹窗上
           if (!popup?.isOpen()) return
-          // 复制按钮事件 — 制表符分隔（粘贴到Excel为横向3列）
-          document.querySelectorAll('.capture-popup-white .cp-all-btn').forEach(btn => {
-            btn.addEventListener('click', function(this: HTMLButtonElement) {
-              const labelInput = document.getElementById(inputId) as HTMLInputElement
-              const lngInput = document.getElementById(lngInputId) as HTMLInputElement
-              const latInput = document.getElementById(latInputId) as HTMLInputElement
-              const labelVal = labelInput?.value.trim() || currentLabel
-              const lngVal = lngInput?.value.trim() || curWgsLng.toFixed(6)
-              const latVal = latInput?.value.trim() || curWgsLat.toFixed(6)
-              const allText = `${labelVal}\t${lngVal}\t${latVal}`
-              navigator.clipboard.writeText(allText).then(() => {
-                this.textContent = (window as any).__gsdT?.('map.copied') || '已复制'
-                this.style.background = '#16a34a'
-                this.style.borderColor = '#16a34a'
-                setTimeout(() => {
-                  this.textContent = (window as any).__gsdT?.('map.copy') || '复制'
-                  this.style.background = 'hsl(var(--primary))'
-                  this.style.borderColor = 'hsl(var(--primary))'
-                }, 1200)
-              })
-            })
-          })
-
           // 删除按钮事件
           document.querySelectorAll('.capture-popup-white .del-btn').forEach(btn => {
             btn.addEventListener('click', function(this: HTMLButtonElement) {
@@ -4234,9 +4387,12 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
    */
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // 导出命名对话框中（输入文件名）不响应地图快捷键，
-      // 否则 Backspace/Delete 会误删测量点/圈选要素
+      // 导出命名对话框/输入框聚焦时不响应地图快捷键，
+      // 否则 Backspace/Delete 会误删测量点/圈选要素或吞掉沟通助手的退格输入
       if (exportDialogOpen) return
+      const target = e.target as HTMLElement | null
+      const tag = target?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return
       if (measureModeRef.current) {
         if (e.key === 'Escape' || e.key === 'Delete') {
           // Esc / Delete：清除测量轨迹与打点标记，测量工具不退出（退出需切换其他工具）
@@ -4250,33 +4406,12 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
           undoLastPointRef.current()
         }
       } else if (selectionModeRef.current !== 'none') {
-        if (e.key === 'Escape' && selectionModeRef.current === 'polygon' && selectionPointsRef.current.length > 0) {
-          // 多边形绘制中: 按Esc删除上一个顶点（同Backspace），删除完所有点后才退出多边形模式
+        if (e.key === 'Escape') {
+          // Esc：只取消本次进行中的草稿（顶点/预览/拖拽/贴边平移），工具保持激活，
+          // 已完成的框与已选中的要素（高亮/复制/导出）不变
           e.preventDefault()
-          const map = mapInstanceRef.current
-          if (!map) return
-          selectionPointsRef.current.pop()
-          if (polygonTempLayerRef.current) {
-            map.removeLayer(polygonTempLayerRef.current)
-            polygonTempLayerRef.current = null
-          }
-          if (selectionPointsRef.current.length >= 2) {
-            const points = selectionPointsRef.current.map(p => [p.lat, p.lng])
-            const L = window.L
-            polygonTempLayerRef.current = L.polyline(points as L.LatLngExpression[], {
-              color: '#00ffff',
-              weight: 2,
-              dashArray: '5, 5'
-            }).addTo(map)
-          }
-        } else if (e.key === 'Escape') {
-          // Esc：仅取消地图当前选中的要素（含编辑会话的圈选高亮），不退出圈选工具
-          //（退出圈选只能通过切换到其他工具）
-          clearSelectionStateRef.current()
-          const session = (mapInstanceRef.current as any)?.__nptEditSession as LayerEditSession | undefined
-          session?.clearShapeSelection?.()
-          setShapeSelectedCount(0)
-          setSelectionTip(t('map.escClearedSelection') || '已取消选中（Esc 不退出圈选，可继续圈选）')
+          cancelSelectionDraft()
+          setSelectionTip(t('map.escCancelledDraft') || '已取消本次绘制，工具保持激活，已绘制/选中的要素不变')
         } else if (e.key === 'Backspace' && selectionModeRef.current === 'polygon') {
           // 多边形模式：删除最后一个点
           e.preventDefault()
@@ -4319,7 +4454,7 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onMeasureModeEnd, onSelectionModeEnd, exportDialogOpen])
+  }, [onMeasureModeEnd, onSelectionModeEnd, exportDialogOpen, cancelSelectionDraft])
 
   /**
    * 当测量模式改变时，清除历史数据
@@ -5343,7 +5478,22 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
         }
 
         // === 共享地图实例复用 ===
+        // Leaflet CRS 创建后不可更换：跨 CRS 家族（百度 ↔ 标准）必须丢弃旧实例重建，
+        // 否则百度瓦片网格与标准要素网格对不上。
         const cached = __sharedMapCache
+        const wantCrs = crsFamilyOf(mapSourceRef.current)
+        if (cached.map && cached.crsFamily !== wantCrs) {
+          try { cached.map.remove() } catch { /* ignore */ }
+          if (cached.leafletContainer?.parentNode) {
+            cached.leafletContainer.parentNode.removeChild(cached.leafletContainer)
+          }
+          __sharedMapCache = {
+            map: null, tileLayer: null, leafletContainer: null,
+            mapSource: 'amap-vector', crsFamily: wantCrs, baiduKey: '', tiandituKey: '',
+            annotations: {}, amapVectorAnnotations: true, baiduAnnotations: true, labelManager: null,
+          }
+          cached.map = null as any
+        }
         if (cached.map && cached.leafletContainer) {
           // 缓存的 Leaflet 容器存在，移到当前组件容器中复用
           const leafletContainer = cached.leafletContainer
@@ -5435,9 +5585,14 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
           container.appendChild(leafletContainer)
         }
 
-        // 创建地图实例
+        // 创建地图实例：百度源用百度自定义 CRS，其余用标准 Web Mercator
+        ensureBaiduCrs(L)
+        const crsFamily = crsFamilyOf(mapSourceRef.current)
         const map = L.map(leafletContainer, {
           ...L.Map.prototype.options,
+          crs: crsFamily === 'baidu' ? L.CRS.Baidu : L.CRS.EPSG3857,
+          // 百度源把地图实例最大缩放也封顶到 18，避免缩放到 z19 拉伸层出现白块
+          maxZoom: crsFamily === 'baidu' ? BAIDU_MAX_ZOOM : undefined,
           zoomControl: false,
           attributionControl: false, // 禁用版权标签
           // 确保地图点击事件能够触发
@@ -5536,7 +5691,10 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
         // 添加底图瓦片图层（高德 / 天地图 / 空地图；空地图不加图层）
         // 注意：高德地图服务器对不存在的瓦片（如海洋区域、地图边界外）会返回 404，这是正常行为
         const tileLayer = buildBaseTileLayer(
-          L, mapSourceRef.current, tiandituKeyRef.current, amapVectorAnnotationsRef.current,
+          L, mapSourceRef.current,
+          { baidu: baiduKeyRef.current, tianditu: tiandituKeyRef.current },
+          amapVectorAnnotationsRef.current,
+          baiduAnnotationsRef.current,
         )
         tileLayer?.addTo(map)
 
@@ -5604,9 +5762,12 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
           tileLayer: tileLayer,
           leafletContainer: leafletContainer,
           mapSource: mapSourceRef.current,
+          crsFamily,
+          baiduKey: baiduKeyRef.current,
           tiandituKey: tiandituKeyRef.current,
           annotations: __sharedMapCache.annotations,
           amapVectorAnnotations: amapVectorAnnotationsRef.current,
+          baiduAnnotations: __sharedMapCache.baiduAnnotations,
           labelManager
         }
 
@@ -5815,9 +5976,12 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
             tileLayer: tileLayer,
             leafletContainer: leafletContainer,
             mapSource: mapSourceRef.current,
+            crsFamily: crsFamilyOf(mapSourceRef.current),
+            baiduKey: baiduKeyRef.current,
             tiandituKey: tiandituKeyRef.current,
             annotations: __sharedMapCache.annotations,
             amapVectorAnnotations: amapVectorAnnotationsRef.current,
+            baiduAnnotations: __sharedMapCache.baiduAnnotations,
             labelManager: __sharedMapCache.labelManager
           }
 
@@ -7364,7 +7528,7 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
         } else if (selectionMode === 'circle') {
           setSelectionTip('按住鼠标左键拖动绘制圆形，按 Ctrl+C 复制')
         } else if (selectionMode === 'polygon') {
-          setSelectionTip('点击添加多边形顶点，至少3个点后可移近起点单击闭合（或双击闭合），按 Backspace 删除上一个点，按 Ctrl+C 复制')
+          setSelectionTip(`${t('map.clickToAddPolygon') || '点击添加多边形顶点，双击完成绘制'}，至少3个点后可移近起点单击闭合，按 Backspace 删除上一个点，按 Ctrl+C 复制`)
         } else if (selectionMode === 'boundary') {
           setSelectionTip(t('map.boundaryClickHint'))
         }
@@ -7425,6 +7589,115 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
         polygonTempLayerRef.current = null
       }
     }
+
+    /** 当前圈选工具是否处于"有绘制轨迹/正在拖拽"状态——贴边平移仅在此态激活 */
+    const isEdgePanActive = (): boolean => {
+      const mode = selectionModeRef.current
+      if (mode === 'none') return false
+      if (mode === 'point') return !!selectionStartPointRef.current && pointModeIsDragging.current
+      if (mode === 'circle') return !!selectionStartPointRef.current && selectionDrawingRef.current
+      if (mode === 'polygon') return selectionPointsRef.current.length > 0
+      // 边界选择：点击一个面要素即完成，无轨迹；工具激活期间允许贴边平移以扩展视野
+      return true
+    }
+
+    /** 按光标脚下地理坐标重画矩形/圆形拖拽预览（point/circle 模式贴边平移时用） */
+    const refreshDragShapePreview = (latLng: L.LatLng) => {
+      const startPoint = selectionStartPointRef.current
+      if (!startPoint) return
+      const Lx = window.L
+      if (selectionModeRef.current === 'point') {
+        if (dragPreviewRectRef.current) map.removeLayer(dragPreviewRectRef.current)
+        dragPreviewRectRef.current = Lx.rectangle(Lx.latLngBounds(startPoint, latLng), {
+          color: '#00ffff', weight: 2, fillColor: '#00ffff', fillOpacity: 0.1,
+          dashArray: '5, 5', interactive: false
+        }).addTo(map)
+      } else if (selectionModeRef.current === 'circle') {
+        if (dragPreviewCircleRef.current) map.removeLayer(dragPreviewCircleRef.current)
+        const radius = startPoint.distanceTo(latLng)
+        dragPreviewCircleRef.current = Lx.circle(startPoint, {
+          radius, color: '#00ffff', weight: 2, fillColor: '#00ffff', fillOpacity: 0.1,
+          dashArray: '5, 5', interactive: false
+        }).addTo(map)
+      }
+    }
+
+    /**
+     * 按光标当前所在的地理坐标重画多边形临时线/吸附指示器。
+     * 抽成函数供 mousemove 与贴边平移共用——平移时光标屏幕位置不动、
+     * 但脚下的经纬度在变，必须重算才能保持虚线跟随光标。
+     */
+    const refreshPolygonPreview = (latLng: L.LatLng) => {
+      clearPolygonTempLine()
+      if (selectionPointsRef.current.length === 0) return
+      const Lx = window.L
+      const points = selectionPointsRef.current.map(p => [p.lat, p.lng])
+
+      let isNearStart = false
+      if (selectionPointsRef.current.length >= 3) {
+        const firstPt = selectionPointsRef.current[0]
+        const mousePt = map.latLngToContainerPoint(latLng)
+        const startPt = map.latLngToContainerPoint(firstPt)
+        isNearStart = mousePt.distanceTo(startPt) < 15
+      }
+
+      if (isNearStart) {
+        const closedPoints = [...points, [selectionPointsRef.current[0].lat, selectionPointsRef.current[0].lng]]
+        polygonTempLayerRef.current = Lx.polyline(closedPoints as L.LatLngExpression[], {
+          color: '#00ffff', weight: 3, dashArray: null
+        }).addTo(map)
+
+        if (!snapIndicatorRef.current) {
+          snapIndicatorRef.current = Lx.circleMarker(selectionPointsRef.current[0], {
+            radius: 10, color: '#00ffff', weight: 3, fillColor: '#00ffff', fillOpacity: 0.3, interactive: false
+          }).addTo(map)
+        } else {
+          snapIndicatorRef.current.setLatLng(selectionPointsRef.current[0])
+          if (!map.hasLayer(snapIndicatorRef.current)) map.addLayer(snapIndicatorRef.current)
+        }
+        map.getContainer().style.cursor = 'pointer'
+      } else {
+        points.push([latLng.lat, latLng.lng])
+        polygonTempLayerRef.current = Lx.polyline(points as L.LatLngExpression[], {
+          color: '#00ffff', weight: 2, dashArray: '5, 5'
+        }).addTo(map)
+        if (snapIndicatorRef.current) map.removeLayer(snapIndicatorRef.current)
+        map.getContainer().style.cursor = ''
+      }
+    }
+
+    /** 贴边平移逐帧：按光标容器坐标算平移量，平移后用光标脚下新经纬度重画预览 */
+    const tickEdgePan = () => {
+      edgePanRafRef.current = null
+      if (!isEdgePanActive()) return
+      const pointer = edgePanPointerRef.current
+      const currentMap = mapInstanceRef.current
+      if (!pointer || !currentMap) return
+      const size = currentMap.getSize()
+      const leftInset = getLeftPanelInset(currentMap.getContainer())
+      const { dx, dy } = computeEdgePanOffset(pointer.x, pointer.y, size.x, size.y, leftInset)
+      if (dx === 0 && dy === 0) return
+      currentMap.panBy([dx, dy], { animate: false })
+      const underCursor = currentMap.containerPointToLatLng(L.point(pointer.x, pointer.y))
+      const mode = selectionModeRef.current
+      if (mode === 'polygon') refreshPolygonPreview(underCursor)
+      else if (mode === 'point' || mode === 'circle') refreshDragShapePreview(underCursor)
+      // 边界选择：图形是已落地面要素，地理锚定，随相机自动重投影，无需重画
+      edgePanRafRef.current = requestAnimationFrame(tickEdgePan)
+    }
+
+    /** 记录光标容器坐标；贴边时启动 rAF（已启动则只更新坐标） */
+    const scheduleEdgePan = (containerPoint: L.Point) => {
+      if (!isEdgePanActive()) return
+      edgePanPointerRef.current = { x: containerPoint.x, y: containerPoint.y }
+      if (edgePanRafRef.current === null) {
+        edgePanRafRef.current = requestAnimationFrame(tickEdgePan)
+      }
+    }
+
+    /** 光标离开地图时停止贴边平移 */
+    const handleMapMouseOut = () => stopEdgePan()
+    map.on('mouseout', handleMapMouseOut)
 
     // 处理鼠标按下
     const handleMouseDown = (e: L.LeafletMouseEvent) => {
@@ -7506,7 +7779,8 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
             clearSelectionShapeFeedback()
 
             selectionPointsRef.current = []
-            setSelectionTip('多边形已闭合，可继续绘制下一个（Shift+单击起点叠加）或按 Ctrl+C 复制')
+            stopEdgePan()
+            setSelectionTip(`${t('map.featuresSelected', { count: selectedIdsRef.current.size })}，可继续绘制下一个（Shift+单击起点叠加）`)
             L.DomEvent.stopPropagation(e)
             L.DomEvent.preventDefault(e)
             return
@@ -7515,6 +7789,8 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
         
         // 不靠近起点：正常添加顶点
         selectionPointsRef.current.push(latLng)
+        // 落下顶点后立即判定贴边（首个点在边缘时无需再移动鼠标即可平移）
+        scheduleEdgePan(e.containerPoint)
         clearPolygonTempLine()
         
         // 绘制临时线段
@@ -7575,6 +7851,8 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
             interactive: false
           }).addTo(map)
         }
+        // 拖拽中按光标是否贴边驱动地图平移（矩形范围随平移扩展）
+        scheduleEdgePan(e.containerPoint)
         // 阻止事件冒泡和默认行为，防止Shift键触发地图缩放
         L.DomEvent.stopPropagation(e)
         L.DomEvent.preventDefault(e)
@@ -7597,64 +7875,15 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
         }).addTo(map)
         
         setSelectionTip(`半径: ${Math.round(radius)} 米，松开完成选择`)
+        scheduleEdgePan(e.containerPoint)
         L.DomEvent.stopPropagation(e)
-      } else if (selectionModeRef.current === 'polygon' && selectionPointsRef.current.length > 0) {
-        // 多边形模式：更新临时线段到鼠标位置
-        clearPolygonTempLine()
-        
-        const Lx = window.L
-        const points = selectionPointsRef.current.map(p => [p.lat, p.lng])
-        
-        // 检查鼠标是否靠近起点（>=3个点时启用吸附）
-        let isNearStart = false
-        if (selectionPointsRef.current.length >= 3) {
-          const firstPt = selectionPointsRef.current[0]
-          const mousePt = map.latLngToContainerPoint(latLng)
-          const startPt = map.latLngToContainerPoint(firstPt)
-          isNearStart = mousePt.distanceTo(startPt) < 15
-        }
-        
-        if (isNearStart) {
-          // 靠近起点：显示闭合预览（实线 + 起点高亮）
-          const closedPoints = [...points, [selectionPointsRef.current[0].lat, selectionPointsRef.current[0].lng]]
-          polygonTempLayerRef.current = Lx.polyline(closedPoints as L.LatLngExpression[], {
-            color: '#00ffff',
-            weight: 3,
-            dashArray: null  // 实线表示闭合
-          }).addTo(map)
-          
-          // 起点吸附指示器
-          if (!snapIndicatorRef.current) {
-            snapIndicatorRef.current = Lx.circleMarker(selectionPointsRef.current[0], {
-              radius: 10,
-              color: '#00ffff',
-              weight: 3,
-              fillColor: '#00ffff',
-              fillOpacity: 0.3,
-              interactive: false
-            }).addTo(map)
-          } else {
-            snapIndicatorRef.current.setLatLng(selectionPointsRef.current[0])
-            if (!map.hasLayer(snapIndicatorRef.current)) {
-              map.addLayer(snapIndicatorRef.current)
-            }
-          }
-          map.getContainer().style.cursor = 'pointer'
-        } else {
-          // 不靠近起点：虚线预览到鼠标位置
-          points.push([latLng.lat, latLng.lng]) // 添加鼠标当前位置
-          polygonTempLayerRef.current = Lx.polyline(points as L.LatLngExpression[], {
-            color: '#00ffff',
-            weight: 2,
-            dashArray: '5, 5'
-          }).addTo(map)
-          
-          // 隐藏吸附指示器
-          if (snapIndicatorRef.current) {
-            map.removeLayer(snapIndicatorRef.current)
-          }
-          map.getContainer().style.cursor = ''
-        }
+      } else if (selectionModeRef.current === 'polygon') {
+        // 多边形模式：更新临时线段到鼠标位置，并按光标是否贴边驱动地图平移
+        if (selectionPointsRef.current.length > 0) refreshPolygonPreview(latLng)
+        scheduleEdgePan(e.containerPoint)
+      } else if (selectionModeRef.current === 'boundary') {
+        // 边界选择：无连续轨迹，工具激活期间贴边平移以扩展视野
+        scheduleEdgePan(e.containerPoint)
       }
 
     }
@@ -7797,6 +8026,8 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
         selectionStartPointRef.current = null
         // 拖拽规则：仅手形工具可拖动地图（圈选手势后不放开拖拽）
       }
+      // 矩形/圆形拖拽结束，轨迹清空即停止贴边平移
+      if (selectionModeRef.current === 'point' || selectionModeRef.current === 'circle') stopEdgePan()
       L.DomEvent.stopPropagation(e)
     }
 
@@ -7840,7 +8071,8 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
         clearSelectionShapeFeedback()
 
         selectionPointsRef.current = []
-        setSelectionTip('多边形已闭合，可继续绘制下一个（Shift+双击叠加）或按 Ctrl+C 复制')
+        stopEdgePan()
+        setSelectionTip(`${t('map.featuresSelected', { count: selectedIdsRef.current.size })}，可继续绘制下一个（Shift+双击叠加）`)
       } else {
         setSelectionTip(`多边形至少需要 3 个顶点，当前只有 ${selectionPointsRef.current.length} 个，请继续点击添加`)
       }
@@ -7866,6 +8098,8 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
       map.off('mousemove', handleMouseMove)
       map.off('mouseup', handleMouseUp)
       map.off('dblclick', handleDoubleClick)
+      map.off('mouseout', handleMapMouseOut)
+      stopEdgePan()
       // 清除未完成的绘制痕迹（临时线段、拖拽预览、多边形待定顶点等），但保留已完成的框选图形
       if (polygonTempLayerRef.current) {
         map.removeLayer(polygonTempLayerRef.current)
@@ -7889,7 +8123,7 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
       pointModeIsDragging.current = false
       // 拖拽规则：仅手形工具可拖动地图（切换模式时由手形工具 effect 统一管理）
     }
-  }, [selectionMode, selectFeaturesAtPoint, selectFeaturesInCircle, selectFeaturesInPolygon, selectFeaturesInRectangle])
+  }, [selectionMode, selectFeaturesAtPoint, selectFeaturesInCircle, selectFeaturesInPolygon, selectFeaturesInRectangle, stopEdgePan])
 
   /**
    * 当地图类型 / 高德矢量注记开关改变时更新瓦片图层
@@ -7903,12 +8137,14 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
     // 高德「矢量注记」开关：矢量底图在官方 style=8（自带注记）与 ltype=11 无注记版之间二选一
     const amapVectorAnnotations = amapAnnotations.vector
 
-    // 共享实例复用保护：地图源、天地图 Key、高德矢量注记开关都与缓存一致时，跳过重建
+    // 共享实例复用保护：地图源、两家 Key、注记开关都与缓存一致时，跳过重建
     // 避免页面切换时不必要的瓦片重新下载
     if (tileLayerRef.current && __sharedMapCache.map
       && __sharedMapCache.mapSource === mapSource
+      && __sharedMapCache.baiduKey === baiduApiKey
       && __sharedMapCache.tiandituKey === tiandituApiKey
-      && __sharedMapCache.amapVectorAnnotations === amapVectorAnnotations) {
+      && __sharedMapCache.amapVectorAnnotations === amapVectorAnnotations
+      && __sharedMapCache.baiduAnnotations === baiduAnnotations) {
       console.log('[OnlineMap] 复用缓存瓦片图层，地图源匹配，跳过重建')
       return
     }
@@ -7920,7 +8156,10 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
     }
 
     // 添加新的瓦片图层（空地图返回 null）
-    const newTileLayer = buildBaseTileLayer(L, mapSource, tiandituApiKey, amapVectorAnnotations)
+    const newTileLayer = buildBaseTileLayer(
+      L, mapSource, { baidu: baiduApiKey, tianditu: tiandituApiKey },
+      amapVectorAnnotations, baiduAnnotations,
+    )
     newTileLayer?.addTo(map)
 
     // 监听所有瓦片加载完成事件（用于检测网络恢复）
@@ -7941,9 +8180,11 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
 
     // 同步共享缓存，使下次比较守卫正确判断
     __sharedMapCache.mapSource = mapSource
+    __sharedMapCache.baiduKey = baiduApiKey
     __sharedMapCache.tiandituKey = tiandituApiKey
     __sharedMapCache.amapVectorAnnotations = amapVectorAnnotations
-  }, [isMapInitialized, mapSource, tiandituApiKey, amapAnnotations.vector, networkError.visible])
+    __sharedMapCache.baiduAnnotations = baiduAnnotations
+  }, [isMapInitialized, mapSource, baiduApiKey, tiandituApiKey, amapAnnotations.vector, baiduAnnotations, networkError.visible])
 
   /**
    * 天地图注记叠加层（矢量注记 cva / 影像注记 cia / 地形注记 cta）。
@@ -7979,7 +8220,33 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
     }
   }, [isMapInitialized, mapSource, tiandituApiKey, tiandituAnnotations, amapAnnotations.image])
 
-
+  /**
+   * 百度卫星注记叠加层（styles=sl 透明层，官方卫星模式同款）。
+   * 百度卫星 starpic 纯影像不含文字，地名/道路名来自独立的透明注记瓦片；
+   * 开关打开时才叠加，zIndex 高于底图、低于业务要素。
+   */
+  useEffect(() => {
+    const map = mapInstanceRef.current
+    const L = leafletRef.current || (window as any).L
+    if (!map || !L) return
+    const want = mapSource === 'baidu-satellite' && baiduAnnotations
+    const existing = baiduAnnoLayerRef.current
+    if (!want) {
+      if (existing) { map.removeLayer(existing); baiduAnnoLayerRef.current = null }
+      return
+    }
+    if (existing) return // 已叠加且开关/源未变
+    const layer = baiduTileLayerFromUrl(
+      L, baiduAnnotationUrl('satellite'), 'satellite', 2, '',
+      baiduNativeMaxZoom('annotation'),
+    )
+    layer.addTo(map)
+    baiduAnnoLayerRef.current = layer
+    return () => {
+      try { map.removeLayer(layer) } catch { /* ignore */ }
+      if (baiduAnnoLayerRef.current === layer) baiduAnnoLayerRef.current = null
+    }
+  }, [isMapInitialized, mapSource, baiduAnnotations])
 
   // 地图点击事件已经在handleMapClick中处理，这里的useEffect是重复的，会导致事件被多次绑定
   // 移除重复的地图点击事件处理

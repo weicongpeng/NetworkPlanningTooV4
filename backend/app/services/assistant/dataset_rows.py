@@ -1,11 +1,8 @@
-"""按数据集独立 SQLite 文件存储行数据（指标 / 参数 / 告警）。
+"""数据集行快照（指标 / 参数 / 告警），供桌面共享同步使用。
 
-背景：单库单表里删除一个指标文件要更新数百万行 × 9 个索引，SQLite 单事务
-会锁死整库并把请求拖到代理超时。把每个数据集的行数据放到
-``data/rows/{workbook_id}.db`` 后，删除退化为 unlink 文件（O(1)）。
-
-第 1 期只做「写入 + 删除」：入库时额外写一份独立库，删除时先删文件；
-查询仍走主库，等第 2 期再切到独立库读取。
+查询和删除始终走主库；独立库 ``data/rows/{workbook_id}.db`` 仅在同步打包时
+按需从主库现取生成，作为包内 ``rows.db`` 快照，让接收端直接装载而非重解析源文件。
+不再随入库双写——存量独立库只保留删除兼容（remove 仍可 O(1) 清理）。
 """
 import hashlib
 import logging
@@ -104,6 +101,47 @@ def export_snapshot(workbook_id: str, dest: Path) -> bool:
         target.close()
         source.close()
     return True
+
+
+def snapshot_from_main(workbook_id: str, dest: Path) -> bool:
+    """从主库现取该数据集的行生成临时快照，供桌面同步打包使用。
+
+    替代过去的「入库双写到独立库」：导入只写主库，打包时才按需导出，避免每个
+    数据集常驻一份大库（实测 data/rows 累计 7GB，其中多数超同步快照阈值根本用不上）。
+    快照表结构与 ROWS_SCHEMA_VERSION=1 一致，可直接走接收端 install_snapshot 快路径。
+    """
+    from app.core.database import SessionLocal
+
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    target = sqlite3.connect(str(dest))
+    wrote = False
+    try:
+        with SessionLocal() as db:
+            for model in _MODELS:
+                table = model.__tablename__
+                cols = [c.name for c in model.__table__.columns if c.name != "id"]
+                rows = db.query(model).filter(model.workbook_id == workbook_id).all()
+                if not rows:
+                    continue
+                target.execute(_ddl(model))
+                placeholders = ", ".join("?" for _ in cols)
+                target.executemany(
+                    f'INSERT INTO {table} ({", ".join(cols)}) VALUES ({placeholders})',
+                    [tuple(_serialize(getattr(r, c)) for c in cols) for r in rows],
+                )
+                wrote = True
+        target.commit()
+    finally:
+        target.close()
+    return wrote
+
+
+def _serialize(value: Any) -> Any:
+    """把 ORM 值转成 sqlite3 可写入类型（datetime 用主库同款字符串口径）。"""
+    if hasattr(value, "strftime"):
+        return value.strftime("%Y-%m-%d %H:%M:%S.%f")
+    return value
 
 
 def snapshot_info(path: Path) -> Dict[str, Any]:

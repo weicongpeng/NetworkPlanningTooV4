@@ -17,13 +17,26 @@ import {
   TIANDITU_MAX_ZOOM,
   TIANDITU_NATIVE_MAX_ZOOM,
   amapTileSourceForWgsTile,
+  baiduTileUrl,
+  baiduAnnotationUrl,
+  baiduTileSourceForGcjTile,
+  baiduTileSourceForWgsTile,
+  bd09ToMercator,
+  mercatorToBd09,
+  BAIDU_MAX_ZOOM,
+  BAIDU_NATIVE_MAX_ZOOM,
+  baiduNativeMaxZoom,
+  DEFAULT_BAIDU_API_KEY,
+  crsFamilyOf,
 } from '../mapSources'
-import { gcj02ToWgs84 } from '../../utils/coordinate'
+import { gcj02ToBd09, gcj02ToWgs84 } from '../../utils/coordinate'
 
 describe('地图源枚举', () => {
-  it('下拉顺序覆盖六项且不重复', () => {
-    expect(MAP_SOURCE_OPTIONS).toHaveLength(6)
-    expect(new Set(MAP_SOURCE_OPTIONS).size).toBe(6)
+  it('下拉顺序覆盖八项且不重复', () => {
+    expect(MAP_SOURCE_OPTIONS).toHaveLength(8)
+    expect(new Set(MAP_SOURCE_OPTIONS).size).toBe(8)
+    expect(MAP_SOURCE_OPTIONS).toContain('baidu-vector')
+    expect(MAP_SOURCE_OPTIONS).toContain('baidu-satellite')
     expect(MAP_SOURCE_OPTIONS).toContain('cesium')
     expect(MAP_SOURCE_OPTIONS).toContain('none')
   })
@@ -31,6 +44,8 @@ describe('地图源枚举', () => {
   it('2D 引擎与底图类型解析正确', () => {
     expect(engineOf('amap-vector')).toBe('amap')
     expect(engineOf('amap-satellite')).toBe('amap')
+    expect(engineOf('baidu-vector')).toBe('baidu')
+    expect(engineOf('baidu-satellite')).toBe('baidu')
     expect(engineOf('tdt-vector')).toBe('tianditu')
     expect(engineOf('tdt-satellite')).toBe('tianditu')
     expect(engineOf('cesium')).toBeNull()
@@ -38,6 +53,8 @@ describe('地图源枚举', () => {
 
     expect(layerKindOf('amap-vector')).toBe('vector')
     expect(layerKindOf('amap-satellite')).toBe('satellite')
+    expect(layerKindOf('baidu-vector')).toBe('vector')
+    expect(layerKindOf('baidu-satellite')).toBe('satellite')
     expect(layerKindOf('tdt-vector')).toBe('vector')
     expect(layerKindOf('tdt-satellite')).toBe('satellite')
     expect(layerKindOf('none')).toBeNull()
@@ -57,8 +74,10 @@ describe('天地图注记按底图同显（影像注记跨底图共用）', () =
     expect(isAnnotationApplicable('cta', 'tdt-vector')).toBe(false)
   })
 
-  it('卫星图只放影像注记', () => {
+  it('卫星图只放影像注记（含百度/高德卫星）', () => {
     expect(isAnnotationApplicable('cia', 'tdt-satellite')).toBe(true)
+    expect(isAnnotationApplicable('cia', 'baidu-satellite')).toBe(true)
+    expect(isAnnotationApplicable('cia', 'amap-satellite')).toBe(true)
     expect(isAnnotationApplicable('cva', 'tdt-satellite')).toBe(false)
     expect(isAnnotationApplicable('cta', 'tdt-satellite')).toBe(false)
   })
@@ -255,5 +274,115 @@ describe('高德瓦片纠偏（3D）：WGS84 瓦片 → GCJ02 源', () => {
     const back = amapTileSourceForWgsTile(14, tdt.wx, tdt.wy)
     expect(Math.abs(back.wx - 13382)).toBeLessThanOrEqual(1)
     expect(Math.abs(back.wy - 7138)).toBeLessThanOrEqual(1)
+  })
+})
+
+describe('百度瓦片 URL 与纠偏', () => {
+  it('矢量/卫星 URL 用官方域名并带 ak 与 {s}{x}{y}{z} 占位符', () => {
+    const vec = baiduTileUrl('vector', DEFAULT_BAIDU_API_KEY)
+    const sat = baiduTileUrl('satellite', DEFAULT_BAIDU_API_KEY)
+    expect(vec).toContain('maponline{s}.bdimg.com/tile/')
+    expect(vec).toContain('qt=vtile')
+    expect(vec).toContain('showtext=1')
+    expect(vec).toContain('{x}')
+    // 卫星：maponline 域 + u=x=..;y=..;z=.. 单参数（实测官方请求形态）
+    expect(sat).toContain('maponline{s}.bdimg.com/starpic/')
+    expect(sat).toContain('qt=satepc')
+    expect(sat).toContain('&u=x={x};y={y};z={z};v=009;type=sate&fm=46')
+  })
+
+  it('投影往返：经纬度 → 百度墨卡托米 → 经纬度恢复到原值', () => {
+    const cases: Array<[number, number]> = [
+      [116.305134, 39.962734], // 北京 BD-09 近似
+      [114.808300, 23.846863], // 河源
+      [121.473701, 31.230416], // 上海
+    ]
+    for (const [lng, lat] of cases) {
+      const [mx, my] = bd09ToMercator(lng, lat)
+      const [backLng, backLat] = mercatorToBd09(mx, my)
+      expect(Math.abs(backLng - lng)).toBeLessThan(1e-6)
+      expect(Math.abs(backLat - lat)).toBeLessThan(1e-6)
+    }
+  })
+
+  it('瓦片源计算给出整数瓦片号与 [0,256) 像素偏移', () => {
+    for (const src of [
+      baiduTileSourceForGcjTile(12, 3434, 1576),
+      baiduTileSourceForWgsTile(12, 3434, 1576),
+    ]) {
+      expect(Number.isInteger(src.bx)).toBe(true)
+      expect(Number.isInteger(src.by)).toBe(true)
+      expect(src.offX).toBeGreaterThanOrEqual(0)
+      expect(src.offX).toBeLessThan(256)
+      expect(src.offY).toBeGreaterThanOrEqual(0)
+      expect(src.offY).toBeLessThan(256)
+      expect(src.span).toBeGreaterThan(0)
+      expect(src.span).toBeLessThan(256)
+    }
+  })
+
+  it('百度中心墨卡托坐标反算的瓦片号与官方地图实测一致（x=1582,y=415,z=13）', () => {
+    // 实测：百度地图中心 @12960000,3400000,13z 发出瓦片 x=1582,y=415
+    const [lng] = mercatorToBd09(12960000, 3400000)
+    const src = baiduTileSourceForGcjTile(13, 0, 0) // 仅用于拿 span，下面直接验证投影
+    expect(src.span).toBeCloseTo(152.87, 1)
+    // 直接换算：mx/res/256 应落在 1582 号瓦片内
+    const res = Math.pow(2, 18 - 13)
+    expect(Math.floor(12960000 / res / 256)).toBe(1582)
+    expect(Math.floor(3400000 / res / 256)).toBe(415)
+    expect(lng).toBeGreaterThan(116)
+    expect(lng).toBeLessThan(117)
+  })
+
+  it('百度墨卡托 y 向北递增：标准瓦片北边(纬度大)的百度 y 大于南边', () => {
+    // 回归：此前把 y 方向写反，导致纵向条带错位、各缩放级别位置漂移
+    const gLngN = 116.4111, gLatN = 29.3822 // 北边（纬度大）
+    const gLngS = 116.4111, gLatS = 29.3439 // 南边（纬度小）
+    const [bLngN, bLatN] = gcj02ToBd09(gLngN, gLatN)
+    const [bLngS, bLatS] = gcj02ToBd09(gLngS, gLatS)
+    const [, myN] = bd09ToMercator(bLngN, bLatN)
+    const [, myS] = bd09ToMercator(bLngS, bLatS)
+    expect(myN).toBeGreaterThan(myS) // 北边百度 y 更大 → 源区域 y ∈ [y-span, y]
+  })
+
+  it('矢量底图 showtext 随注记开关切换', () => {
+    expect(baiduTileUrl('vector', DEFAULT_BAIDU_API_KEY, true)).toContain('showtext=1')
+    expect(baiduTileUrl('vector', DEFAULT_BAIDU_API_KEY, false)).toContain('showtext=0')
+  })
+
+  it('卫星注记层 URL 为 styles=sl 透明层（官方卫星模式同款）', () => {
+    const ann = baiduAnnotationUrl('satellite')
+    expect(ann).toContain('maponline{s}.bdimg.com/tile/')
+    expect(ann).toContain('qt=vtile')
+    expect(ann).toContain('styles=sl')
+    expect(ann).toContain('&x={x}&y={y}&z={z}')
+  })
+
+  it('缩放常量：百度最大可缩放级别与原生上限均为 18（避免 z19 空白瓦片）', () => {
+    expect(BAIDU_MAX_ZOOM).toBe(18)
+    expect(BAIDU_NATIVE_MAX_ZOOM).toBe(18)
+    expect(baiduNativeMaxZoom('vector')).toBe(18)
+    expect(baiduNativeMaxZoom('annotation')).toBe(18)
+    expect(baiduNativeMaxZoom('satellite')).toBe(18)
+  })
+
+  it('CRS 家族：百度源独立，切源需重建地图实例', () => {
+    expect(crsFamilyOf('baidu-vector')).toBe('baidu')
+    expect(crsFamilyOf('baidu-satellite')).toBe('baidu')
+    expect(crsFamilyOf('amap-vector')).toBe('standard')
+    expect(crsFamilyOf('tdt-satellite')).toBe('standard')
+    expect(crsFamilyOf('cesium')).toBe('standard')
+  })
+
+  it('自定义 CRS 的瓦片换算：Leaflet(x,y,z) → 百度(x,-y-1,z) 与官方一致', () => {
+    // 官方中心墨卡托 (12960000,3400000) z13 → 百度瓦片 (1582,415)
+    const a = 1 / (256 * Math.pow(2, 18))
+    const z = 13, scale = 256 * Math.pow(2, z)
+    const leafX = Math.floor(a * 12960000 * scale / 256)
+    const leafY = Math.floor(-a * 3400000 * scale / 256)
+    const baiduX = leafX
+    const baiduY = -leafY - 1
+    expect(baiduX).toBe(1582)
+    expect(baiduY).toBe(415)
   })
 })

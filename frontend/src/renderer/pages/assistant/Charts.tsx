@@ -115,9 +115,11 @@ function EChartFigure({ chart }: { chart: AssistantChart }) {
   }, [echarts, chart, themeMode])
 
   if (failed) return <SvgFallback chart={chart} />
+  // 多序列时底部有两行图例，容器增高以免给图例留空间后绘图区被压扁
+  const height = (chart.series || []).length > 1 ? 300 : 260
   return (
     <div className="mt-2">
-      <div ref={boxRef} data-report-chart="1" className="w-full" style={{ height: 260 }} />
+      <div ref={boxRef} data-report-chart="1" className="w-full" style={{ height }} />
       {chart.note && <div className="text-[11px] text-warning-foreground">{chart.note}</div>}
     </div>
   )
@@ -172,13 +174,15 @@ export function buildOption(chart: AssistantChart, colors: ReturnType<typeof rea
     type: 'plain', textStyle: { fontSize: 10, color: colors.text },
     itemWidth: 14, itemHeight: 8, itemGap: 10,
   }
+  const multiLegend = legendNames.length > 1
   return {
     ...base,
-    grid: { left: 56, right: 20, top: 24, bottom: legendNames.length > 1 ? 64 : 40 },
-    legend: legendNames.length > 1
+    // 多序列时底部两行图例 + 旋转的日期标签各占约 40px，grid 需留足 96px 才不重叠
+    grid: { left: 56, right: 20, top: 24, bottom: multiLegend ? 96 : 40 },
+    legend: multiLegend
       ? [
-          { ...legendBase, data: legendNames.slice(0, legendRowSize), bottom: 18 },
-          { ...legendBase, data: legendNames.slice(legendRowSize), bottom: 2 },
+          { ...legendBase, data: legendNames.slice(0, legendRowSize), bottom: 20 },
+          { ...legendBase, data: legendNames.slice(legendRowSize), bottom: 4 },
         ]
       : undefined,
     xAxis: {

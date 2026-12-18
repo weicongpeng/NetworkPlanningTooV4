@@ -683,3 +683,57 @@ async def get_direction(
         return {"success": False, "error": "请求高德API超时"}
     except Exception as e:
         return {"success": False, "error": f"请求高德API失败: {str(e)}"}
+
+
+# ---------- 百度地名搜索代理 ----------
+
+BAIDU_PLACE_SUGGESTION_API = "https://api.map.baidu.com/place/v2/suggestion"
+
+
+@router.get("/place/search", response_model=Dict[str, Any])
+async def search_place(
+    keyword: str = Query(..., description="地名/道路/POI 关键词"),
+    region: str = Query("全国", description="检索城市范围，默认全国"),
+) -> Dict[str, Any]:
+    """代理百度地点建议 API（避免在前端暴露服务端 AK、绕开浏览器跨域限制）。
+
+    浏览器端 AK 不能调用百度 Web 服务（返回 status 240 APP 服务被禁用），
+    且百度 Web 服务不带 CORS 头，故由后端用服务端 AK 代理。
+    返回坐标为 BD09，前端 2D 显示链路是 GCJ02，需前端转换。
+    """
+    if not keyword.strip():
+        return {"success": True, "data": []}
+
+    params = {
+        "query": keyword.strip(),
+        "region": region or "全国",
+        "output": "json",
+        "ak": settings.BAIDU_SERVER_AK,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(BAIDU_PLACE_SUGGESTION_API, params=params)
+            data = resp.json()
+
+        # 百度 status=0 表示成功；其余如实返回错误（不再误报"无结果"）
+        if data.get("status") != 0:
+            message = data.get("message", "未知错误")
+            return {"success": False, "error": f"百度地点搜索失败: {message} (code {data.get('status')})"}
+
+        results = []
+        for item in data.get("result", []) or []:
+            loc = item.get("location") or {}
+            results.append({
+                "name": item.get("name", ""),
+                "address": item.get("address", ""),
+                "district": "".join(filter(None, [
+                    item.get("province", ""), item.get("city", ""), item.get("district", ""),
+                ])),
+                "location": f"{loc.get('lng', '')},{loc.get('lat', '')}" if loc else "",
+                "uid": item.get("uid", ""),
+            })
+        return {"success": True, "data": results}
+    except httpx.TimeoutException:
+        return {"success": False, "error": "百度地点搜索请求超时"}
+    except Exception as e:
+        return {"success": False, "error": f"百度地点搜索失败: {str(e)}"}

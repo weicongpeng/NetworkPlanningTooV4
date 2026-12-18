@@ -47,6 +47,9 @@ _ROW_CLEANUP_BATCH = 20000
 _ROW_CLEANUP_QUEUE: "queue.Queue[str]" = queue.Queue()
 _ROW_CLEANUP_STARTED = False
 _ROW_CLEANUP_GUARD = threading.Lock()
+# 指标入库串行锁：大文件会摘/建全表索引并双写独立库，两份并发会互相踩踏索引
+# 与主库写窗口。NPT_WORKERS=1 单进程，进程内锁即可覆盖所有后台解析线程。
+_METRIC_INGEST_LOCK = threading.Lock()
 
 PARAM_TYPE = "station_params"
 METRIC_TYPE = "station_metrics"
@@ -522,6 +525,35 @@ def _ingest_tables(prepared, wb_type: str, wb_id: str, user_id: int,
     return meta
 
 
+def _find_reingest_metric(name: str, city: Optional[str],
+                          operator: Optional[str]) -> Optional[Dict[str, Any]]:
+    """同组同名指标文件重传：已有可用数据集则返回其摘要，免解析入库。"""
+    with SessionLocal() as db:
+        q = db.query(Workbook).filter(
+            Workbook.name == name,
+            Workbook.file_type == METRIC_TYPE,
+            Workbook.deleted_at.is_(None),
+            Workbook.status == "ready",
+        )
+        # 组隔离：与上传者归属严格一致，避免跨组命中同名文件
+        q = q.filter(Workbook.city == city) if city is not None else q.filter(
+            Workbook.city.is_(None))
+        q = q.filter(Workbook.operator == operator) if operator is not None else q.filter(
+            Workbook.operator.is_(None))
+        wb = q.order_by(Workbook.created_at.desc()).first()
+        if wb is None:
+            return None
+        try:
+            row_count = json.loads(wb.metadata_json or "{}").get("rowCount") or 0
+        except Exception:  # noqa: BLE001
+            return None
+        if not row_count:
+            return None
+        summary = _wb_summary(wb)
+    summary["unchanged"] = True
+    return summary
+
+
 def ingest_file(file_path: str, original_name: str, user_id: int,
                 city: Optional[str] = None, operator: Optional[str] = None,
                 data_type: Optional[str] = None, *,
@@ -534,6 +566,14 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
         zip 内多份表格仅对基站参数/邻区关系生效，其余类型仍要求单文件。
     workbook_id: 同步解包时沿用服务器 data_id；notify_sync: 解包侧不重复记账。
     """
+    # 同名指标文件重传免解析：跳过"删 200 万行 + 插 200 万行"。
+    # 仅拦用户上传；桌面同步解包沿用原 data_id（workbook_id 非空）必须照常重建。
+    if workbook_id is None and notify_sync and data_type == METRIC_TYPE:
+        reused = _find_reingest_metric(original_name, city, operator)
+        if reused is not None:
+            logger.info("同名指标数据集免重导: %s (%s)", original_name, reused["id"])
+            return reused
+
     path = Path(file_path)
     is_rancm = _is_rancm_package(path, data_type)
     rancm_sheets: List[rancm_reader.RancmSheet] = []
@@ -1381,6 +1421,15 @@ def _ingest_metrics(df: pd.DataFrame, col: Dict[str, Optional[str]],
                     wb_id: str, user_id: int, created: str,
                     fname: str, city: Optional[str] = None,
                     operator: Optional[str] = None) -> Tuple[List[str], int, str, str, str, int]:
+    with _METRIC_INGEST_LOCK:
+        return _ingest_metrics_locked(df, col, wb_id, user_id, created,
+                                      fname, city, operator)
+
+
+def _ingest_metrics_locked(df: pd.DataFrame, col: Dict[str, Optional[str]],
+                           wb_id: str, user_id: int, created: str,
+                           fname: str, city: Optional[str] = None,
+                           operator: Optional[str] = None) -> Tuple[List[str], int, str, str, str, int]:
     time_col = col["time"]
     times = pd.to_datetime(df[time_col], errors="coerce")
     if times.notna().mean() < 0.5:
@@ -1475,15 +1524,7 @@ def _bulk_insert(model, rows: List[Dict[str, Any]]) -> None:
     with SessionLocal() as db:
         db.bulk_insert_mappings(model, rows)
         db.commit()
-    # 同批写一份独立库：后续删除可退化为删文件（O(1)），主表行仍保留供当前查询
-    workbook_id = rows[0].get("workbook_id")
-    if workbook_id:
-        try:
-            from . import dataset_rows
-
-            dataset_rows.insert_rows(workbook_id, model, rows)
-        except Exception:  # noqa: BLE001
-            logger.warning("独立库写入失败 %s（忽略）", workbook_id, exc_info=True)
+    # 独立库不再随入库双写：桌面同步打包时从主库现取行快照（见 dataset_rows.snapshot_from_main）。
 
 
 # 指标长表批量插入的列序（与 StationMetricRow 模型对齐；id 自增不写）
@@ -1502,7 +1543,8 @@ def _bulk_insert_metrics_fast(merged: pd.DataFrame, model) -> None:
     2. SQLAlchemy bulk_insert_mappings 逐行 ORM 开销 → 原生 sqlite3 executemany；
     3. 随机序插入在 8 索引下 B-tree 页分裂严重（≈3000 行/秒）→ 按最大覆盖索引
        (cell_name, granularity, metric_time) 排序后顺序写（≈8000+ 行/秒）。
-    独立库双写保留（删除 O(1) 依赖），但独立库无索引、排序后同样受益。
+    只写主库：桌面同步快照改由打包时从主库现取（dataset_rows.snapshot_from_main），
+    不再随入库常驻独立库；不缓存全部批次避免内存峰值。
     """
     if merged.empty:
         return
@@ -1514,15 +1556,11 @@ def _bulk_insert_metrics_fast(merged: pd.DataFrame, model) -> None:
         frame = frame.sort_values(sort_keys, kind="mergesort")
     arr = frame.to_numpy(dtype=object)
     arr[pd.isna(arr)] = None
-    # 主库原生连接：datetime → ISO 字符串（sqlite3 默认适配器已弃用，显式转换
-    # 与 ORM 存储口径一致）；独立库走 SQLAlchemy，保留 datetime 对象由其适配。
+    # datetime → ISO 字符串（sqlite3 默认适配器已弃用，显式转换与 ORM 存储口径一致）
     ti = cols.index("metric_time") if "metric_time" in cols else None
     placeholders = ", ".join("?" * len(cols))
     insert_sql = f"INSERT INTO {model.__tablename__} ({', '.join(cols)}) VALUES ({placeholders})"
 
-    from . import dataset_rows
-
-    workbook_id = str(arr[0][cols.index("workbook_id")])
     # 从当前引擎取库路径（测试会 monkeypatch 引擎到 tmp 库，不能写死生产路径）
     from app.core import database as _db_module
     main_path = Path(_db_module.engine.url.database)
@@ -1547,7 +1585,8 @@ def _bulk_insert_metrics_fast(merged: pd.DataFrame, model) -> None:
         try:
             # 逐批构造+写入（不预构造全部批次：611 万行元组会再占 ~2GB 内存，
             # 服务有 MemoryMax=2G 限制，曾触发 swap 抖动拖慢全库）。
-            # 批间 sleep 让出 GIL 与数据库写窗口，避免其它请求饿死。
+            # 不再批间 sleep：NPT_WORKERS=1 单 worker，后台解析串行执行，
+            # sleep 只增加 200 万行级导入的墙钟时间，不再有让出写窗口的必要。
             for start in range(0, len(arr), _BATCH):
                 chunk = arr[start:start + _BATCH]
                 if ti is not None:
@@ -1565,26 +1604,13 @@ def _bulk_insert_metrics_fast(merged: pd.DataFrame, model) -> None:
                     batch = [tuple(row) for row in chunk]
                 con.executemany(insert_sql, batch)
                 con.commit()
-                time.sleep(0.01)
         finally:
             if drop_indexes:
                 for name, sql in saved_idx:
                     con.execute(sql)
                     con.commit()
-                    time.sleep(0.05)
     finally:
         con.close()
-
-    # 独立库双写（无索引，WAL+NORMAL 已在 dataset_rows 引擎设置）：
-    # 主库写完后再写，用原始 datetime 对象（SQLAlchemy DateTime 适配器要求非字符串）。
-    try:
-        for start in range(0, len(arr), _BATCH):
-            chunk = arr[start:start + _BATCH]
-            dataset_rows.insert_rows(
-                workbook_id, model, [dict(zip(cols, row)) for row in chunk])
-            time.sleep(0.01)
-    except Exception:  # noqa: BLE001
-        logger.warning("独立库写入失败 %s（忽略）", workbook_id, exc_info=True)
 
 
 def _wb_summary(wb: Workbook) -> Dict[str, Any]:

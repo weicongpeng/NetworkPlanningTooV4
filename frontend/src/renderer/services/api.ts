@@ -1789,6 +1789,17 @@ export const mapApi = {
     return apiClient.get('/map/cells')
   },
 
+  // 地名/道路搜索（后端代理百度地点建议 API，返回 BD09 坐标）
+  searchPlace: async (keyword: string, region: string = '全国'): Promise<ApiResponse<{
+    name: string
+    address: string
+    district: string
+    location: string
+    uid: string
+  }[]> & { error?: string }> => {
+    return apiClient.get('/map/place/search', { params: { keyword, region } })
+  },
+
   // 获取在线地图配置
   getOnlineConfig: async (): Promise<ApiResponse<any>> => {
     return apiClient.get('/map/online-config')

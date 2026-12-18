@@ -254,6 +254,38 @@ export function gcj02ToWgs84(lat: number, lng: number): [number, number] {
   return CoordinateTransformer.gcj02ToWgs84(lat, lng)
 }
 
+/** BD-09 算法常数（百度在 GCJ02 基础上二次加密用） */
+const BD_X_PI = (Math.PI * 3000.0) / 180.0
+
+/** GCJ02 经纬度 → BD-09 经纬度，返回 [lng, lat] */
+export function gcj02ToBd09(lng: number, lat: number): [number, number] {
+  const z = Math.sqrt(lng * lng + lat * lat) + 0.00002 * Math.sin(lat * BD_X_PI)
+  const theta = Math.atan2(lat, lng) + 0.000003 * Math.cos(lng * BD_X_PI)
+  return [z * Math.cos(theta) + 0.0065, z * Math.sin(theta) + 0.006]
+}
+
+/** BD-09 经纬度 → GCJ02 经纬度，返回 [lng, lat] */
+export function bd09ToGcj02(lng: number, lat: number): [number, number] {
+  const x = lng - 0.0065
+  const y = lat - 0.006
+  const z = Math.sqrt(x * x + y * y) - 0.00002 * Math.sin(y * BD_X_PI)
+  const theta = Math.atan2(y, x) - 0.000003 * Math.cos(x * BD_X_PI)
+  return [z * Math.cos(theta), z * Math.sin(theta)]
+}
+
+/** WGS84 经纬度 → BD-09 经纬度，返回 [lng, lat]（串接既有 WGS84→GCJ02，不新写算法） */
+export function wgs84ToBd09(lat: number, lng: number): [number, number] {
+  const [gLat, gLng] = wgs84ToGcj02(lat, lng)
+  return gcj02ToBd09(gLng, gLat)
+}
+
+/** BD-09 经纬度 → WGS84 经纬度，返回 [lng, lat]（串接既有 GCJ02→WGS84，不新写算法） */
+export function bd09ToWgs84(lng: number, lat: number): [number, number] {
+  const [gLng, gLat] = bd09ToGcj02(lng, lat)
+  const [wLat, wLng] = gcj02ToWgs84(gLat, gLng)
+  return [wLng, wLat]
+}
+
 /**
  * 计算两点之间的距离（使用Haversine公式）
  * 

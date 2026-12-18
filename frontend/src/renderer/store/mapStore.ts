@@ -9,6 +9,7 @@ import type { EditFeature } from './layerEditStore'
 import { loadDecorations, saveDecorations } from '../services/decorationStorage'
 import { DEFAULT_CESIUM_ION_TOKEN } from '../services/cesiumLoader'
 import {
+  DEFAULT_BAIDU_API_KEY,
   DEFAULT_TIANDITU_KEY,
   type AmapAnnotations,
   type MapSource,
@@ -115,6 +116,8 @@ export interface UserMapSettings {
   mapSource: MapSource
   // 高德地图 API Key（高德瓦片默认免 key，留空即可，可填自己的）
   amapApiKey: string
+  // 百度地图 AK（浏览器端类型，出厂带默认值，UI 脱敏、可更换）
+  baiduApiKey: string
   // 天地图 Key（出厂带默认值，UI 脱敏、可更换）
   tiandituApiKey: string
   // 天地图注记图层显隐（矢量注记 cva / 影像注记 cia / 地形注记 cta）
@@ -122,6 +125,10 @@ export interface UserMapSettings {
   // 高德注记叠加层显隐（矢量注记 / 影像注记）。
   // 高德卫星影像本身不含注记，影像注记层是"卫星图有地名"的唯一来源。
   amapAnnotations: AmapAnnotations
+  /** 百度注记显隐：卫星底图叠 styles=sl 透明注记层；矢量底图切 showtext=1/0。默认开 */
+  baiduAnnotations: boolean
+  /** 3D（Cesium）底图厂商：高德 / 百度；与 2D 地图源独立，在 3D 设置页切换 */
+  cesiumBaseProvider: 'amap' | 'baidu'
   /** 3D 影像底图是否叠加天地图影像注记 cia */
   cesiumImageAnnotation: boolean
   /** 3D 等高线（客户端采样地形生成），默认关闭 */
@@ -189,11 +196,15 @@ const DEFAULT_MAP_SETTINGS: UserMapSettings = {
   // 默认底图取天地图矢量：与高德矢量观感接近，且无需高德 Key 即可出图
   mapSource: 'tdt-vector',
   amapApiKey: '',
+  baiduApiKey: DEFAULT_BAIDU_API_KEY,
   tiandituApiKey: DEFAULT_TIANDITU_KEY,
   tiandituAnnotations: { vector: true, image: true, terrain: true },
   // 影像注记默认开：三种卫星底图（高德卫星 / 天地图卫星 / 3D 影像）统一叠天地图 cia，
   // 关掉即得到"干净的影像底图"。矢量注记控制高德矢量底图取官方 style=8 还是 ltype=11 无注记版
   amapAnnotations: { vector: true, image: true },
+  baiduAnnotations: true,
+  // 3D 底图厂商：默认高德（与历史行为一致），可在 3D 设置页切到百度
+  cesiumBaseProvider: 'amap',
   // 3D 影像底图上的天地图影像注记（Cesium 场景本身 WGS84，与天地图同坐标系，无需纠偏）
   cesiumImageAnnotation: true,
   // 等高线：采样地形有开销且多数场景不需要，默认关闭
@@ -252,6 +263,7 @@ interface MapState {
   /** 天地图注记图层显隐（局部合并） */
   setTiandituAnnotation: (key: keyof TiandituAnnotations, visible: boolean) => void
   setAmapAnnotation: (key: keyof AmapAnnotations, visible: boolean) => void
+  setBaiduAnnotations: (visible: boolean) => void
   /** CesiumJS 场景注记显隐（目前只有三维地名） */
   /** CesiumJS 建筑着色方式 */
   setCesiumBuildingStyle: (style: CesiumBuildingStyle) => void
@@ -540,6 +552,13 @@ export const useMapStore = create<MapState>()(
         scheduleBackendSync(get())
       },
 
+      setBaiduAnnotations: (visible) => {
+        set((state) => ({
+          mapSettings: { ...state.mapSettings, baiduAnnotations: visible },
+        }))
+        scheduleBackendSync(get())
+      },
+
       setCesiumBuildingStyle: (style) => {
         set((state) => ({
           mapSettings: { ...state.mapSettings, cesiumBuildingStyle: style },
@@ -792,6 +811,9 @@ export const useMapStore = create<MapState>()(
               const merged = migrateHeatmapSmooth(migrateSectorColorDefaults({
                 ...state.mapSettings,
                 ...serverMapSettings,
+                // 后端旧数据缺字段时回落到本地默认，避免清空出厂 Key
+                baiduApiKey: serverMapSettings.baiduApiKey ?? state.mapSettings.baiduApiKey ?? DEFAULT_BAIDU_API_KEY,
+                tiandituApiKey: serverMapSettings.tiandituApiKey ?? state.mapSettings.tiandituApiKey ?? DEFAULT_TIANDITU_KEY,
                 tiandituAnnotations: {
                   ...state.mapSettings.tiandituAnnotations,
                   ...serverMapSettings.tiandituAnnotations,
@@ -802,6 +824,10 @@ export const useMapStore = create<MapState>()(
                   image: serverMapSettings.amapAnnotations?.image
                     ?? state.mapSettings.amapAnnotations.image,
                 },
+                baiduAnnotations: serverMapSettings.baiduAnnotations
+                  ?? state.mapSettings.baiduAnnotations ?? true,
+                cesiumBaseProvider: serverMapSettings.cesiumBaseProvider
+                  ?? state.mapSettings.cesiumBaseProvider ?? 'amap',
                 cesiumImageAnnotation: serverMapSettings.cesiumImageAnnotation
                   ?? state.mapSettings.cesiumImageAnnotation,
                 cesiumContours: serverMapSettings.cesiumContours
@@ -871,6 +897,9 @@ export const useMapStore = create<MapState>()(
           mapSettings: migrateHeatmapSmooth(migrateSectorColorDefaults(migrateMapSource({
             ...currentState.mapSettings,
             ...persistedSettings,
+            // 旧持久化数据缺字段时回落到默认 Key
+            baiduApiKey: persistedSettings?.baiduApiKey ?? currentState.mapSettings.baiduApiKey ?? DEFAULT_BAIDU_API_KEY,
+            tiandituApiKey: persistedSettings?.tiandituApiKey ?? currentState.mapSettings.tiandituApiKey ?? DEFAULT_TIANDITU_KEY,
             tiandituAnnotations: {
               ...currentState.mapSettings.tiandituAnnotations,
               ...persistedSettings?.tiandituAnnotations,
@@ -881,6 +910,10 @@ export const useMapStore = create<MapState>()(
               image: persistedSettings?.amapAnnotations?.image
                 ?? currentState.mapSettings.amapAnnotations.image,
             },
+            baiduAnnotations: persistedSettings?.baiduAnnotations
+              ?? currentState.mapSettings.baiduAnnotations ?? true,
+            cesiumBaseProvider: persistedSettings?.cesiumBaseProvider
+              ?? currentState.mapSettings.cesiumBaseProvider ?? 'amap',
             cesiumImageAnnotation: persistedSettings?.cesiumImageAnnotation
               ?? currentState.mapSettings.cesiumImageAnnotation,
             cesiumContours: persistedSettings?.cesiumContours

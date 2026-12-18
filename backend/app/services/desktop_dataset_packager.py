@@ -178,9 +178,9 @@ def build_package(data_id: str, *, workdir: Optional[Path] = None) -> Dict[str, 
     tmp_root = Path(tempfile.mkdtemp(prefix="npt-pkg-", dir=str(workdir) if workdir else None))
     zip_path = tmp_root / f"{data_id}.zip"
 
-    # 助手数据集携带已解析行快照：接收端直接装载，省掉 Excel 重解析与双写。
-    # 快照现取（不缓存），从根上避免「rev 是新内容、快照是旧行」；失败/超阈值则省略，
-    # 接收端自动回退到源文件重解析，保持混合版本双向兼容。
+    # 助手数据集携带已解析行快照：接收端直接装载，省掉 Excel 重解析。
+    # 快照从主库现取（导入时不再双写独立库），从根上避免「rev 是新内容、快照是旧行」；
+    # 失败/超阈值则省略，接收端自动回退到源文件重解析，保持混合版本双向兼容。
     rows_snapshot: Optional[Path] = None
     rows_meta: Dict[str, Any] = {}
     if is_station and entry.get("status") == "ready":
@@ -188,7 +188,7 @@ def build_package(data_id: str, *, workdir: Optional[Path] = None) -> Dict[str, 
             from app.services.assistant import dataset_rows
 
             candidate = tmp_root / dataset_rows.ROWS_MEMBER
-            if dataset_rows.export_snapshot(data_id, candidate):
+            if dataset_rows.snapshot_from_main(data_id, candidate):
                 info = dataset_rows.snapshot_info(candidate)
                 limit_mb = int(os.environ.get("NPT_SYNC_ROWS_SNAPSHOT_MAX_MB") or "512")
                 if info["total_rows"] and candidate.stat().st_size <= limit_mb * 1024 * 1024:

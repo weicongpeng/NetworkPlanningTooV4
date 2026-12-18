@@ -17,6 +17,7 @@ import {
   MAP_SOURCE_OPTIONS,
   layerKindOf,
   isCesiumSource,
+  crsFamilyOf,
   type MapSource,
 } from '../config/mapSources'
 import { MapSearchDialog } from '../components/Map/MapSearchDialog'
@@ -25,7 +26,7 @@ import { OfflineMap, createDefaultLayers } from '../components/Map'
 import { CesiumMap } from '../components/Map/cesium/CesiumMap'
 import { MapSettingsPanel } from '../components/Map/MapSettingsPanel'
 import type { LayerOption, FrequencyOption } from '../components/Map'
-import { CoordinateTransformer } from '../utils/coordinate'
+import { CoordinateTransformer, bd09ToGcj02 } from '../utils/coordinate'
 import { mapApi, layerApi, dataApi, desktopLoginApi } from '../services/api'
 import { useAuthStore } from '../store/authStore'
 import { useDataStore, DATA_REFRESH_EVENT, triggerDataRefresh } from '../store/dataStore'
@@ -844,6 +845,7 @@ export function MapPage() {
   const [searchResults, setSearchResults] = useState<SearchResult[]>([])
   const [showSearchResults, setShowSearchResults] = useState(false)
   const [searching, setSearching] = useState(false)
+  const [searchError, setSearchError] = useState('')
   const [missingCoordCount, setMissingCoordCount] = useState(0)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
@@ -2004,44 +2006,43 @@ export function MapPage() {
 
     setSearching(true)
     try {
-      // 使用高德Place Text API进行模糊搜索
-      const apiKey = '5299af602f4ee3cd7351c1bc7f32b1cb'
-      const url = `https://restapi.amap.com/v3/place/text?key=${apiKey}&keywords=${encodeURIComponent(keyword)}&output=json&citylimit=10`
-
-      const response = await fetch(url)
-      const data = await response.json()
-
-      if (data.status === '1' && data.pois && data.pois.length > 0) {
-        const results: PlaceSearchResult[] = data.pois.map((poi: any) => ({
-          type: 'place',
-          name: poi.name,
-          address: poi.address || '',
-          district: poi.pname || poi.cityname || '',
-          location: poi.location,  // GCJ02坐标
-          adcode: poi.adcode || ''
-        }))
-        setSearchResults(results)
-        // 延迟设置showSearchResults，确保searchResults已经更新
-        setTimeout(() => {
-          setShowSearchResults(true)
-          console.log('Search results set, showSearchResults:', true)
-        }, 0)
-      } else {
+      // 经后端代理调用百度地点建议 API（服务端 AK 不落前端、绕开 CORS）。
+      // 此前直连高德 Place API 的硬编码 key 已失效（INVALID_USER_KEY），
+      // 且被误报成"未找到相关地点"，故改用百度并如实回传错误。
+      const resp = await mapApi.searchPlace(keyword)
+      if (!resp.success) {
+        setSearchError(resp.error || t('map.searchFailed') || '地名搜索失败')
         setSearchResults([])
-        // 延迟设置showSearchResults，确保searchResults已经更新
-        setTimeout(() => {
-          setShowSearchResults(true)
-          console.log('Search results set, showSearchResults:', true)
-        }, 0)
+        setShowSearchResults(false)
+        return
       }
+
+      const results: PlaceSearchResult[] = (resp.data || [])
+        .filter((item) => !!item.location)
+        .map((item) => {
+          const [bdLng, bdLat] = item.location.split(',').map(Number)
+          // 百度返回 BD09，2D 显示链路是 GCJ02，必须转换后再交给定位逻辑
+          const [gcjLng, gcjLat] = bd09ToGcj02(bdLng, bdLat)
+          return {
+            type: 'place' as const,
+            name: item.name,
+            address: item.address || '',
+            district: item.district || '',
+            location: `${gcjLng},${gcjLat}`,
+            adcode: item.uid || '',
+          }
+        })
+      setSearchResults(results)
+      setShowSearchResults(true)
     } catch (err) {
       console.error('[MapPage] 地名查询失败:', err)
+      setSearchError(t('map.searchFailed') || '地名搜索失败，请稍后重试')
       setSearchResults([])
-      setShowSearchResults(true)
+      setShowSearchResults(false)
     } finally {
       setSearching(false)
     }
-  }, [])
+  }, [t])
 
   /**
    * 执行搜索（根据模式分发）
@@ -2063,6 +2064,7 @@ export function MapPage() {
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value
     setSearchKeyword(value)
+    setSearchError('')
 
     // 清除之前的定时器
     if (debounceTimerRef.current) {
@@ -3009,6 +3011,8 @@ export function MapPage() {
   const mapSourceIcon: Record<MapSource, ReactNode> = {
     'amap-vector': <MapIcon size={14} />,
     'amap-satellite': <Satellite size={14} />,
+    'baidu-vector': <MapIcon size={14} />,
+    'baidu-satellite': <Satellite size={14} />,
     'tdt-vector': <MapIcon size={14} />,
     'tdt-satellite': <Satellite size={14} />,
     cesium: <Globe size={14} />,
@@ -3017,6 +3021,8 @@ export function MapPage() {
   const mapSourceLabel: Record<MapSource, string> = {
     'amap-vector': t('map.sourceAmapVector') || '高德矢量图',
     'amap-satellite': t('map.sourceAmapSatellite') || '高德卫星图',
+    'baidu-vector': t('map.sourceBaiduVector') || '百度矢量图',
+    'baidu-satellite': t('map.sourceBaiduSatellite') || '百度卫星图',
     'tdt-vector': t('map.sourceTdtVector') || '天地图矢量图',
     'tdt-satellite': t('map.sourceTdtSatellite') || '天地图卫星图',
     cesium: t('map.sourceCesium3d') || '3D地图',
@@ -3823,8 +3829,15 @@ export function MapPage() {
                 </div>
               )}
 
+              {/* 搜索错误提示（如实显示，不再误报"无结果"） */}
+              {showSearchResults && !!searchError && !searching && (
+                <div className="bg-card border border-destructive rounded-lg shadow-lg p-3 text-xs text-destructive">
+                  {searchError}
+                </div>
+              )}
+
               {/* 无结果提示 */}
-              {showSearchResults && searchResults.length === 0 && !searching && (
+              {showSearchResults && searchResults.length === 0 && !searching && !searchError && (
                 <div className="bg-card border border-border rounded-lg shadow-lg p-3 text-xs text-foreground/80">
                   {searchMode === 'map' ? (t('map.noRelatedPlace') || '未找到相关地点') : (t('map.noRelatedCell') || '未找到相关小区')}
                 </div>
@@ -4040,6 +4053,7 @@ export function MapPage() {
               />
             ) : (
               <OnlineMap
+                key={crsFamilyOf(mapSource)} // Leaflet CRS 创建后不可换：跨百度/标准家族强制重挂载
                 ref={onlineMapRef}
                 layerFiles={layerFiles}
                 pointFiles={pointFiles}
@@ -4076,6 +4090,8 @@ export function MapPage() {
                 layerOrder={mapSettings.layerOrder}
                 selectableMap={mapSettings.selectableMap}
                 mapSource={mapSource}
+                baiduApiKey={mapSettings.baiduApiKey}
+                baiduAnnotations={mapSettings.baiduAnnotations}
                 tiandituApiKey={mapSettings.tiandituApiKey}
                 tiandituAnnotations={mapSettings.tiandituAnnotations}
                 amapAnnotations={mapSettings.amapAnnotations}

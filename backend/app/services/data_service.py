@@ -8500,6 +8500,7 @@ class DataService:
 
         进程被杀后这些导入任务已经不存在，状态却停在 processing，前端会永远转圈。
         启动时（此时还没有新请求）统一置为 failed，用户可删除后重新导入。
+        必须同步更新数据索引：前端列表读 index.json，只改数据库会让界面永久显示"解析中"。
         """
         db = SessionLocal()
         try:
@@ -8507,8 +8508,13 @@ class DataService:
             for wb in stale:
                 wb.status = "failed"
                 wb.error_message = "导入被服务重启中断，请重新导入"
+                entry = self.index.get(wb.id)
+                if entry is not None:
+                    entry["status"] = "failed"
+                    entry["errorMessage"] = wb.error_message
             if stale:
                 db.commit()
+                self._save_index()
                 safe_print(f"[DataService] 已把 {len(stale)} 个中断的导入标记为失败")
         except Exception as e:  # noqa: BLE001
             safe_print(f"[DataService] 标记中断导入失败: {e}")
