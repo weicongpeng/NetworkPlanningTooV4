@@ -136,9 +136,12 @@ export function MiniMap({ cellName, initialView, onViewChange, initialNetworkTyp
   // 初始化地图（只一次）。地图在 <details> 折叠时容器尺寸为 0，
   // 用 ResizeObserver 在展开/尺寸变化时 invalidateSize，纠正瓦片与视野。
   useEffect(() => {
-    if (!containerRef.current || mapRef.current) return
-    const map = L.map(containerRef.current, {
+    const container = containerRef.current
+    if (!container || mapRef.current) return
+    const map = L.map(container, {
       center: [23.75, 114.7], zoom: 15, zoomControl: true, attributionControl: false,
+      // 滚轮默认只滚动整页：光标经过报告内嵌地图时不应误缩放，点击地图后才接管滚轮
+      scrollWheelZoom: false,
     })
     // 卫星层只创建不入图；切换时 addLayer/removeLayer，避免两层同时请求瓦片
     normalTileRef.current = L.tileLayer(TILE_URL, { subdomains: ['1', '2', '3', '4'] }).addTo(map)
@@ -146,17 +149,23 @@ export function MiniMap({ cellName, initialView, onViewChange, initialNetworkTyp
     layerRef.current = L.layerGroup().addTo(map)
     mapRef.current = map
     // 导出快照用：暴露地图实例与纠偏后的扇区几何，避免截图时反推 DOM 变换
-    ;(containerRef.current as any).__nptMapSnapshot = {
+    ;(container as any).__nptMapSnapshot = {
       map, sectors: [], targetColor: TARGET_COLOR, tileUrl: TILE_URL,
     }
 
+    // 滚轮缩放需先点击地图激活；光标移出地图即失活，保证随后滚动页面不再缩放地图
+    const onMapClick = () => map.scrollWheelZoom.enable()
+    const onContainerLeave = () => map.scrollWheelZoom.disable()
+    map.on('click', onMapClick)
+    container.addEventListener('mouseleave', onContainerLeave)
+
     const ro = new ResizeObserver(() => {
       // 容器从 0 变为可见（details 展开）或窗口缩放时重算尺寸
-      if (containerRef.current && containerRef.current.clientHeight > 0) {
+      if (container.clientHeight > 0) {
         map.invalidateSize()
       }
     })
-    ro.observe(containerRef.current)
+    ro.observe(container)
 
     // 全屏状态变化（用户按 Esc 退出等）同步到按钮图标
     const onFsChange = () => setFullscreen(!!document.fullscreenElement)
@@ -169,10 +178,12 @@ export function MiniMap({ cellName, initialView, onViewChange, initialNetworkTyp
     map.on('moveend zoomend', emitView)
 
     return () => {
+      map.off('click', onMapClick)
+      container.removeEventListener('mouseleave', onContainerLeave)
       map.off('moveend zoomend', emitView)
       ro.disconnect()
       document.removeEventListener('fullscreenchange', onFsChange)
-      if (containerRef.current) delete (containerRef.current as any).__nptMapSnapshot
+      delete (container as any).__nptMapSnapshot
       map.remove()
       mapRef.current = null
       layerRef.current = null
