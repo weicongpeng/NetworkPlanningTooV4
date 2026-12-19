@@ -74,6 +74,7 @@ export function AssistantPage() {
   const [diagnoseEnd, setDiagnoseEnd] = useState('')
   const [diagnosing, setDiagnosing] = useState(false)
   const [directReport, setDirectReport] = useState<DiagnosisReport | null>(null)
+  const [diagnoseError, setDiagnoseError] = useState('')
   const [showHistory, setShowHistory] = useState(false)
   const [showRuleManager, setShowRuleManager] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -154,11 +155,16 @@ export function AssistantPage() {
         start: diagnoseStart.trim() || undefined,
         end: diagnoseEnd.trim() || undefined,
       })
-      if (res.success) setDirectReport(res as DiagnosisReport)
-      else setDirectReport({ ok: false, cell_name: cell, narrative: { conclusion: res.detail || res.error || t('assistant.unknownError') } })
+      if (res.success) {
+        setDiagnoseError('')
+        setDirectReport(res as DiagnosisReport)
+      } else {
+        setDirectReport(null)
+        setDiagnoseError(res.detail || res.error || t('assistant.unknownError'))
+      }
     } catch (e: any) {
-      setDirectReport({ ok: false, cell_name: cell,
-        narrative: { conclusion: e?.response?.data?.detail || e.message || t('assistant.unknownError') } })
+      setDirectReport(null)
+      setDiagnoseError(e?.response?.data?.detail || e.message || t('assistant.unknownError'))
     } finally {
       setDiagnosing(false)
     }
@@ -237,7 +243,7 @@ export function AssistantPage() {
         </div>
         {showHistory && (
           <div ref={historyPanelRef}>
-            <ReportsHistory onSelect={(r) => { setDirectReport(r); setShowHistory(false) }} />
+            <ReportsHistory onSelect={(r) => { setDiagnoseError(''); setDirectReport(r); setShowHistory(false) }} />
           </div>
         )}
       </div>
@@ -250,6 +256,11 @@ export function AssistantPage() {
               <X size={14} />
             </button>
             <ReportCard report={directReport} />
+          </div>
+        )}
+        {!directReport && diagnoseError && (
+          <div role="alert" className="rounded border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            {t('assistant.errorPrefix')}：{diagnoseError}
           </div>
         )}
         {messages.length === 0 && (
