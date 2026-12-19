@@ -127,7 +127,18 @@ let textSnapshot=null,textPos=null;
 function beginText(x,y){if(!canvas.width)return;pushHistory();textSnapshot=document.createElement('canvas');textSnapshot.width=canvas.width;textSnapshot.height=canvas.height;textSnapshot.getContext('2d').drawImage(canvas,0,0);textPos={x:x,y:y};}
 function renderPendingText(text){if(!textPos||!textSnapshot)return;ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(textSnapshot,0,0);if(!text)return;ctx.fillStyle=color;ctx.strokeStyle='#FFFFFF';ctx.lineWidth=2;ctx.font='bold '+(canvas.width/20)+'px sans-serif';ctx.textBaseline='top';ctx.strokeText(text,textPos.x,textPos.y);ctx.fillText(text,textPos.x,textPos.y);}
 function finishText(){textPos=null;textSnapshot=null;}
-function exportImage(){window.ReactNativeWebView.postMessage(canvas.toDataURL('image/jpeg',0.85).split(',')[1]);}
+function exportImage(){
+ const MAX_EDGE=2048;
+ const ratio=Math.min(1,MAX_EDGE/Math.max(canvas.width,canvas.height));
+ let out=canvas;
+ if(ratio<1){
+  out=document.createElement('canvas');
+  out.width=Math.round(canvas.width*ratio);
+  out.height=Math.round(canvas.height*ratio);
+  out.getContext('2d').drawImage(canvas,0,0,out.width,out.height);
+ }
+ window.ReactNativeWebView.postMessage(out.toDataURL('image/jpeg',0.7).split(',')[1]);
+}
 </script></body></html>`;
 
 const PALETTE = ['#FF3B30', '#007AFF', '#34C759', '#FFCC00', '#FFFFFF', '#000000'];

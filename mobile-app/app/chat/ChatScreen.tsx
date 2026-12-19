@@ -87,11 +87,11 @@ export default function ChatScreen({ route, navigation }: any) {
     else list.scrollToEnd({ animated });
   }, []);
 
-  const scheduleJump = useCallback(() => {
+  const scheduleJump = useCallback((animated = false) => {
     if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
     jumpTimerRef.current = setTimeout(() => {
       jumpTimerRef.current = null;
-      jumpToLatest(false);
+      jumpToLatest(animated);
     }, 16);
   }, [jumpToLatest]);
 
@@ -112,7 +112,11 @@ export default function ChatScreen({ route, navigation }: any) {
 
   const handleContentSizeChange = useCallback((_width: number, height: number) => {
     contentHeightRef.current = height;
-    if (initialScrollRef.current || atBottomRef.current) scheduleJump();
+    // 只在进入会话的初始定位阶段跟随内容高度；
+    // 发送图片时乐观消息被服务端消息替换、图片从预览切到缓存会多次改变高度，
+    // 若此时也 scheduleJump，会把微小高度变化放大成列表高频小幅滑动。
+    // 稳定后的新消息追加由 messages.length 的 effect 负责跟随。
+    if (initialScrollRef.current) scheduleJump();
   }, [scheduleJump]);
 
   const handleLayout = useCallback((event: any) => {
@@ -153,7 +157,7 @@ export default function ChatScreen({ route, navigation }: any) {
   const prewarmed = useRef(new Set<number>());
   useEffect(() => {
     const items = messages
-      .filter((m) => m.kind === 'image' && m.attachment && m.attachment.id > 0
+      .filter((m) => !m.recalled && m.kind === 'image' && m.attachment && m.attachment.id > 0
         && !m.local_uri && !prewarmed.current.has(m.attachment.id))
       .slice(0, 200)
       .map((m) => ({ attachment_id: m.attachment!.id, thumb: true }));
@@ -163,6 +167,7 @@ export default function ChatScreen({ route, navigation }: any) {
   }, [messages]);
 
   const showMedia = async (message: ImMessage) => {
+    if (message.recalled) return;
     const attachment = message.attachment;
     if (!attachment) return;
     try {
@@ -191,9 +196,10 @@ export default function ChatScreen({ route, navigation }: any) {
     }
   };
 
-  // 查看入口用：当前会话全部图片/视频，按消息顺序
+  // 查看入口用：当前会话全部未撤回的图片/视频，按消息顺序
+  // 撤回消息即使本地仍有缓存也必须排除，否则画廊会显示出已撤回图片、翻页也会卡在它上面
   const mediaItems = useMemo(() => messages.filter((m) => (
-    !!m.attachment && m.attachment.id > 0 && !m.local_uri
+    !m.recalled && !!m.attachment && m.attachment.id > 0 && !m.local_uri
     && (m.kind === 'image' || isVideoAttachment(m.attachment))
   )), [messages]);
 
@@ -388,7 +394,7 @@ export default function ChatScreen({ route, navigation }: any) {
       <FlatList
         ref={listRef}
         data={messages}
-        keyExtractor={(item) => String(item.id)}
+        keyExtractor={(item) => item.client_msg_id ? `c_${item.client_msg_id}` : String(item.id)}
         renderItem={renderItem}
         style={[styles.list, { opacity: listVisible ? 1 : 0 }]}
         contentContainerStyle={styles.listContent}

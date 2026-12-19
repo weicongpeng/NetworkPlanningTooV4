@@ -66,7 +66,13 @@ export default function MessageBubble({
     if (message.kind === 'image' && attachment && attachment.id > 0 && !message.recalled) {
       resolveImageUri(attachment.id, true)
         .then((uri) => { if (active) setImageUri(uri); })
-        .catch(() => { if (active) setImageUri(null); });
+        .catch(() => {
+          // 缩略图下载失败时没有 <Image> 节点可触发 onError，必须在这里直接回退全图
+          if (!active) return;
+          void resolveImageUri(attachment.id, false)
+            .then((uri) => { if (active) { setImageFallback(true); setImageUri(uri); } })
+            .catch(() => { if (active) setImageUri(null); });
+        });
     }
     return () => { active = false; };
   }, [message.kind, message.recalled, attachment?.id, message.local_uri]);
