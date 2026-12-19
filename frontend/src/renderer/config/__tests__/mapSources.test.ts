@@ -27,16 +27,22 @@ import {
   BAIDU_NATIVE_MAX_ZOOM,
   baiduNativeMaxZoom,
   DEFAULT_BAIDU_API_KEY,
+  DEFAULT_TENCENT_KEY,
+  tencentTileUrl,
+  TENCENT_MAX_ZOOM,
+  TENCENT_NATIVE_MAX_ZOOM,
   crsFamilyOf,
 } from '../mapSources'
 import { gcj02ToBd09, gcj02ToWgs84 } from '../../utils/coordinate'
 
 describe('地图源枚举', () => {
-  it('下拉顺序覆盖八项且不重复', () => {
-    expect(MAP_SOURCE_OPTIONS).toHaveLength(8)
-    expect(new Set(MAP_SOURCE_OPTIONS).size).toBe(8)
+  it('下拉顺序覆盖十项且不重复', () => {
+    expect(MAP_SOURCE_OPTIONS).toHaveLength(10)
+    expect(new Set(MAP_SOURCE_OPTIONS).size).toBe(10)
     expect(MAP_SOURCE_OPTIONS).toContain('baidu-vector')
     expect(MAP_SOURCE_OPTIONS).toContain('baidu-satellite')
+    expect(MAP_SOURCE_OPTIONS).toContain('tencent-vector')
+    expect(MAP_SOURCE_OPTIONS).toContain('tencent-satellite')
     expect(MAP_SOURCE_OPTIONS).toContain('cesium')
     expect(MAP_SOURCE_OPTIONS).toContain('none')
   })
@@ -46,6 +52,8 @@ describe('地图源枚举', () => {
     expect(engineOf('amap-satellite')).toBe('amap')
     expect(engineOf('baidu-vector')).toBe('baidu')
     expect(engineOf('baidu-satellite')).toBe('baidu')
+    expect(engineOf('tencent-vector')).toBe('tencent')
+    expect(engineOf('tencent-satellite')).toBe('tencent')
     expect(engineOf('tdt-vector')).toBe('tianditu')
     expect(engineOf('tdt-satellite')).toBe('tianditu')
     expect(engineOf('cesium')).toBeNull()
@@ -55,6 +63,8 @@ describe('地图源枚举', () => {
     expect(layerKindOf('amap-satellite')).toBe('satellite')
     expect(layerKindOf('baidu-vector')).toBe('vector')
     expect(layerKindOf('baidu-satellite')).toBe('satellite')
+    expect(layerKindOf('tencent-vector')).toBe('vector')
+    expect(layerKindOf('tencent-satellite')).toBe('satellite')
     expect(layerKindOf('tdt-vector')).toBe('vector')
     expect(layerKindOf('tdt-satellite')).toBe('satellite')
     expect(layerKindOf('none')).toBeNull()
@@ -369,6 +379,7 @@ describe('百度瓦片 URL 与纠偏', () => {
   it('CRS 家族：百度源独立，切源需重建地图实例', () => {
     expect(crsFamilyOf('baidu-vector')).toBe('baidu')
     expect(crsFamilyOf('baidu-satellite')).toBe('baidu')
+    expect(crsFamilyOf('tencent-satellite')).toBe('standard')
     expect(crsFamilyOf('amap-vector')).toBe('standard')
     expect(crsFamilyOf('tdt-satellite')).toBe('standard')
     expect(crsFamilyOf('cesium')).toBe('standard')
@@ -384,5 +395,24 @@ describe('百度瓦片 URL 与纠偏', () => {
     const baiduY = -leafY - 1
     expect(baiduX).toBe(1582)
     expect(baiduY).toBe(415)
+  })
+
+  it('腾讯瓦片 URL：矢量自带注记、卫星独立影像、注记走 styleid=2', () => {
+    const vector = tencentTileUrl('vector', DEFAULT_TENCENT_KEY)
+    const satellite = tencentTileUrl('satellite', DEFAULT_TENCENT_KEY)
+    const annotation = tencentTileUrl('vector', DEFAULT_TENCENT_KEY, true)
+
+    expect(vector).toContain('rt{s}.map.gtimg.com/tile')
+    expect(vector).toContain('styleid=1')
+    expect(vector).toContain(`key=${DEFAULT_TENCENT_KEY}`)
+    expect(satellite).toContain('p{s}.map.gtimg.com/sateTiles')
+    expect(satellite).toContain('{xb}/{yb}/{x}_{y}.jpg')
+    expect(annotation).toContain('styleid=2')
+  })
+
+  it('腾讯瓦片原生上限低于可缩放上限：超过 18 级拉伸而非请求占位瓦片', () => {
+    // z19 起矢量/影像/注记均返回空白或「此区域无卫星图」占位图，必须由 Leaflet 拉伸 z18 显示
+    expect(TENCENT_NATIVE_MAX_ZOOM).toBe(18)
+    expect(TENCENT_MAX_ZOOM).toBeGreaterThan(TENCENT_NATIVE_MAX_ZOOM)
   })
 })

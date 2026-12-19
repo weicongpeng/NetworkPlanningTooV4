@@ -13,7 +13,6 @@ import json
 import math
 import time
 import uuid
-import httpx
 
 router = APIRouter()
 
@@ -559,74 +558,18 @@ async def update_offline_path(config: OfflineMapConfig) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-# ---------- 导航路线规划代理 ----------
-
-AMAP_DIRECTION_API = "https://restapi.amap.com/v3/direction"
-AMAP_IP_LOCATION_API = "https://restapi.amap.com/v3/ip"
-
-MODE_MAP = {
-    "drive": "driving",
-    "walk": "walking",
-    "bicycling": "bicycling",
-}
+# ---------- 地图 Web 服务代理（多厂商自动降级） ----------
 
 
 @router.get("/ip-location", response_model=Dict[str, Any])
 async def get_ip_location():
-    """通过高德 IP 定位获取当前位置（兜底方案，适合室内/无 GPS 环境）
-    
-    注意：IP 定位精度较低（城市级），仅作为无法获取精确位置时的兜底。
-    精度说明：
-    - WiFi 环境：约 100m-1km
-    - 移动网络：约 1km-5km
-    - 宽带/企业网络：可能不准
+    """通过 IP 定位获取当前位置（兜底方案，适合室内/无 GPS 环境）。
+
+    高德 → 腾讯 → 百度依次尝试，额度超限/鉴权失败自动降级；坐标统一为 GCJ02。
+    IP 定位精度为城市级，仅作为无法获取精确位置时的兜底。
     """
-    params = {
-        "key": settings.AMAP_API_KEY,
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(AMAP_IP_LOCATION_API, params=params)
-            data = resp.json()
-
-        if data.get("status") != "1":
-            info = data.get("info", "未知错误")
-            return {"success": False, "error": f"IP定位失败: {info}"}
-
-        # 解析返回数据
-        # 返回格式: {rectangle:"minlng,minlat,maxlng,maxlat", location:"lng,lat", ...}
-        location = data.get("location", "")
-        if not location:
-            return {"success": False, "error": "IP定位未返回坐标"}
-
-        lng, lat = location.split(",")
-        rectangle = data.get("rectangle", "")
-        accuracy = "unknown"
-        
-        if rectangle:
-            # 根据边界框估算精度
-            parts = rectangle.split(",")
-            if len(parts) == 4:
-                min_lng, min_lat, max_lng, max_lat = map(float, parts)
-                # 粗略估算精度（米）
-                accuracy = f"{int(max(abs(max_lng - min_lng) * 111000, int(abs(max_lat - min_lat) * 111000)))}m"
-
-        return {
-            "success": True,
-            "data": {
-                "lat": float(lat),
-                "lng": float(lng),
-                "accuracy": accuracy,
-                "source": "ip",
-                "city": data.get("city", ""),
-                "province": data.get("province", ""),
-            }
-        }
-    except httpx.TimeoutException:
-        return {"success": False, "error": "IP定位请求超时"}
-    except Exception as e:
-        return {"success": False, "error": f"IP定位失败: {str(e)}"}
+    from app.services.map_webservice import ip_location
+    return await ip_location()
 
 
 @router.get("/direction", response_model=Dict[str, Any])
@@ -635,59 +578,16 @@ async def get_direction(
     destination: str = Query(..., description="终点坐标 lng,lat（GCJ-02）"),
     mode: str = Query("drive", description="出行方式: drive/walk/bicycling"),
 ):
-    """代理高德路径规划API（避免在前端暴露Web Service Key）
+    """代理路径规划 API（避免在前端暴露 Web Service Key）。
 
-    参数必须使用 GCJ-02 坐标系（高德坐标系）。
-    起点/终点格式: "116.397428,39.90923"
+    高德 → 腾讯 → 百度依次尝试，额度超限/鉴权失败自动降级；返回兼容高德的 route 结构。
+    参数必须使用 GCJ-02 坐标系，起点/终点格式: "116.397428,39.90923"。
     """
-    api_mode = MODE_MAP.get(mode, "driving")
-    url = f"{AMAP_DIRECTION_API}/{api_mode}"
-
-    params = {
-        "key": settings.AMAP_API_KEY,
-        "origin": origin,
-        "destination": destination,
-    }
-    # 仅驾车模式添加 strategy 参数（步行/骑行不支持）
-    if api_mode == "driving":
-        params["strategy"] = "0"
-
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.get(url, params=params)
-            data = resp.json()
-
-        # 高德API v3 (驾车/步行): status="1" 表示成功
-        # 高德API v4 (骑行): errcode=0 表示成功
-        is_v3_success = data.get("status") == "1"
-        is_v4_success = data.get("errcode") == 0
-
-        if not is_v3_success and not is_v4_success:
-            # 优先使用v3错误格式，否则使用v4错误格式
-            info = data.get("info", data.get("errmsg", "未知错误"))
-            infocode = data.get("infocode", data.get("errcode", ""))
-            detail = f"方向规划失败: {info}"
-            if infocode:
-                detail += f" (code: {infocode})"
-            return {"success": False, "error": detail}
-
-        # v3 API: 数据在 data.route 下
-        # v4 API: 数据在 data.data 下
-        if is_v4_success:
-            route_data = data.get("data", {})
-        else:
-            route_data = data.get("route", {})
-
-        return {"success": True, "data": route_data}
-    except httpx.TimeoutException:
-        return {"success": False, "error": "请求高德API超时"}
-    except Exception as e:
-        return {"success": False, "error": f"请求高德API失败: {str(e)}"}
+    from app.services.map_webservice import direction
+    return await direction(origin, destination, mode)
 
 
-# ---------- 百度地名搜索代理 ----------
-
-BAIDU_PLACE_SUGGESTION_API = "https://api.map.baidu.com/place/v2/suggestion"
+# ---------- 地名搜索代理 ----------
 
 
 @router.get("/place/search", response_model=Dict[str, Any])
@@ -695,45 +595,10 @@ async def search_place(
     keyword: str = Query(..., description="地名/道路/POI 关键词"),
     region: str = Query("全国", description="检索城市范围，默认全国"),
 ) -> Dict[str, Any]:
-    """代理百度地点建议 API（避免在前端暴露服务端 AK、绕开浏览器跨域限制）。
+    """代理地点搜索（避免在前端暴露服务端 AK、绕开浏览器跨域限制）。
 
-    浏览器端 AK 不能调用百度 Web 服务（返回 status 240 APP 服务被禁用），
-    且百度 Web 服务不带 CORS 头，故由后端用服务端 AK 代理。
-    返回坐标为 BD09，前端 2D 显示链路是 GCJ02，需前端转换。
+    百度 → 腾讯 → 高德依次尝试，额度超限/鉴权失败自动降级；
+    返回坐标统一为 GCJ02，前端显示链路无需再按厂商转换。
     """
-    if not keyword.strip():
-        return {"success": True, "data": []}
-
-    params = {
-        "query": keyword.strip(),
-        "region": region or "全国",
-        "output": "json",
-        "ak": settings.BAIDU_SERVER_AK,
-    }
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(BAIDU_PLACE_SUGGESTION_API, params=params)
-            data = resp.json()
-
-        # 百度 status=0 表示成功；其余如实返回错误（不再误报"无结果"）
-        if data.get("status") != 0:
-            message = data.get("message", "未知错误")
-            return {"success": False, "error": f"百度地点搜索失败: {message} (code {data.get('status')})"}
-
-        results = []
-        for item in data.get("result", []) or []:
-            loc = item.get("location") or {}
-            results.append({
-                "name": item.get("name", ""),
-                "address": item.get("address", ""),
-                "district": "".join(filter(None, [
-                    item.get("province", ""), item.get("city", ""), item.get("district", ""),
-                ])),
-                "location": f"{loc.get('lng', '')},{loc.get('lat', '')}" if loc else "",
-                "uid": item.get("uid", ""),
-            })
-        return {"success": True, "data": results}
-    except httpx.TimeoutException:
-        return {"success": False, "error": "百度地点搜索请求超时"}
-    except Exception as e:
-        return {"success": False, "error": f"百度地点搜索失败: {str(e)}"}
+    from app.services.map_webservice import search_place as search_place_with_fallback
+    return await search_place_with_fallback(keyword, region)

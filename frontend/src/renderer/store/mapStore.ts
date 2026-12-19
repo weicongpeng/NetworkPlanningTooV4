@@ -10,6 +10,7 @@ import { loadDecorations, saveDecorations } from '../services/decorationStorage'
 import { DEFAULT_CESIUM_ION_TOKEN } from '../services/cesiumLoader'
 import {
   DEFAULT_BAIDU_API_KEY,
+  DEFAULT_TENCENT_KEY,
   DEFAULT_TIANDITU_KEY,
   type AmapAnnotations,
   type MapSource,
@@ -118,6 +119,8 @@ export interface UserMapSettings {
   amapApiKey: string
   // 百度地图 AK（浏览器端类型，出厂带默认值，UI 脱敏、可更换）
   baiduApiKey: string
+  // 腾讯地图 Key（浏览器端类型，出厂带默认值，UI 脱敏、可更换）
+  tencentApiKey: string
   // 天地图 Key（出厂带默认值，UI 脱敏、可更换）
   tiandituApiKey: string
   // 天地图注记图层显隐（矢量注记 cva / 影像注记 cia / 地形注记 cta）
@@ -127,6 +130,8 @@ export interface UserMapSettings {
   amapAnnotations: AmapAnnotations
   /** 百度注记显隐：卫星底图叠 styles=sl 透明注记层；矢量底图切 showtext=1/0。默认开 */
   baiduAnnotations: boolean
+  /** 腾讯注记显隐：卫星底图叠腾讯 styleid=2 透明注记层；矢量底图自带注记。默认开 */
+  tencentAnnotations: boolean
   /** 3D（Cesium）底图厂商：高德 / 百度；与 2D 地图源独立，在 3D 设置页切换 */
   cesiumBaseProvider: 'amap' | 'baidu'
   /** 3D 影像底图是否叠加天地图影像注记 cia */
@@ -197,12 +202,14 @@ const DEFAULT_MAP_SETTINGS: UserMapSettings = {
   mapSource: 'tdt-vector',
   amapApiKey: '',
   baiduApiKey: DEFAULT_BAIDU_API_KEY,
+  tencentApiKey: DEFAULT_TENCENT_KEY,
   tiandituApiKey: DEFAULT_TIANDITU_KEY,
   tiandituAnnotations: { vector: true, image: true, terrain: true },
   // 影像注记默认开：三种卫星底图（高德卫星 / 天地图卫星 / 3D 影像）统一叠天地图 cia，
   // 关掉即得到"干净的影像底图"。矢量注记控制高德矢量底图取官方 style=8 还是 ltype=11 无注记版
   amapAnnotations: { vector: true, image: true },
   baiduAnnotations: true,
+  tencentAnnotations: true,
   // 3D 底图厂商：默认高德（与历史行为一致），可在 3D 设置页切到百度
   cesiumBaseProvider: 'amap',
   // 3D 影像底图上的天地图影像注记（Cesium 场景本身 WGS84，与天地图同坐标系，无需纠偏）
@@ -324,11 +331,11 @@ function getStorageKey(): string {
 
 /** 基站（扇区）图层"默认设置"旧默认值：图形透明度 60% / 边框宽度 2px */
 const LEGACY_SECTOR_COLOR_DEFAULTS = { fillOpacity: 0.6, borderWidth: 2 }
-/** 基站（扇区）图层"默认设置"新默认值：图形透明度 100% / 边框宽度 1px（与 SECTOR_CONFIG 一致） */
-const SECTOR_COLOR_DEFAULTS = { fillOpacity: 1, borderWidth: 1 }
+/** 基站（扇区）图层"默认设置"新默认值：图形透明度 100% / 边框宽度 2px（与 SECTOR_CONFIG 一致） */
+const SECTOR_COLOR_DEFAULTS = { fillOpacity: 1, borderWidth: 2 }
 
 /**
- * 基站图层默认设置迁移：把仍是旧默认值（60% / 2px）的已保存条目升级为新默认值（100% / 1px）。
+ * 基站图层默认设置迁移：把仍是旧默认值（60% / 2px）的已保存条目升级为新默认值（100% / 2px）。
  * 用户在旧版本打开弹窗点过保存后会把旧默认值写进 colorSettingsMap，若不迁移，
  * 这些图层会一直按旧默认渲染、弹窗也显示旧值，新默认对老账号不生效。
  * 只精确匹配旧默认值，用户自定义过的值不受影响。
@@ -813,6 +820,7 @@ export const useMapStore = create<MapState>()(
                 ...serverMapSettings,
                 // 后端旧数据缺字段时回落到本地默认，避免清空出厂 Key
                 baiduApiKey: serverMapSettings.baiduApiKey ?? state.mapSettings.baiduApiKey ?? DEFAULT_BAIDU_API_KEY,
+                tencentApiKey: serverMapSettings.tencentApiKey ?? state.mapSettings.tencentApiKey ?? DEFAULT_TENCENT_KEY,
                 tiandituApiKey: serverMapSettings.tiandituApiKey ?? state.mapSettings.tiandituApiKey ?? DEFAULT_TIANDITU_KEY,
                 tiandituAnnotations: {
                   ...state.mapSettings.tiandituAnnotations,
@@ -826,6 +834,8 @@ export const useMapStore = create<MapState>()(
                 },
                 baiduAnnotations: serverMapSettings.baiduAnnotations
                   ?? state.mapSettings.baiduAnnotations ?? true,
+                tencentAnnotations: serverMapSettings.tencentAnnotations
+                  ?? state.mapSettings.tencentAnnotations ?? true,
                 cesiumBaseProvider: serverMapSettings.cesiumBaseProvider
                   ?? state.mapSettings.cesiumBaseProvider ?? 'amap',
                 cesiumImageAnnotation: serverMapSettings.cesiumImageAnnotation

@@ -26,7 +26,7 @@ import { OfflineMap, createDefaultLayers } from '../components/Map'
 import { CesiumMap } from '../components/Map/cesium/CesiumMap'
 import { MapSettingsPanel } from '../components/Map/MapSettingsPanel'
 import type { LayerOption, FrequencyOption } from '../components/Map'
-import { CoordinateTransformer, bd09ToGcj02 } from '../utils/coordinate'
+import { CoordinateTransformer } from '../utils/coordinate'
 import { mapApi, layerApi, dataApi, desktopLoginApi } from '../services/api'
 import { useAuthStore } from '../store/authStore'
 import { useDataStore, DATA_REFRESH_EVENT, triggerDataRefresh } from '../store/dataStore'
@@ -2006,9 +2006,8 @@ export function MapPage() {
 
     setSearching(true)
     try {
-      // 经后端代理调用百度地点建议 API（服务端 AK 不落前端、绕开 CORS）。
-      // 此前直连高德 Place API 的硬编码 key 已失效（INVALID_USER_KEY），
-      // 且被误报成"未找到相关地点"，故改用百度并如实回传错误。
+      // 后端代理多厂商地点搜索（百度 → 腾讯 → 高德，额度/鉴权失败自动降级），
+      // 服务端 Key 不落前端；后端已统一返回 GCJ02 坐标。
       const resp = await mapApi.searchPlace(keyword)
       if (!resp.success) {
         setSearchError(resp.error || t('map.searchFailed') || '地名搜索失败')
@@ -2019,19 +2018,14 @@ export function MapPage() {
 
       const results: PlaceSearchResult[] = (resp.data || [])
         .filter((item) => !!item.location)
-        .map((item) => {
-          const [bdLng, bdLat] = item.location.split(',').map(Number)
-          // 百度返回 BD09，2D 显示链路是 GCJ02，必须转换后再交给定位逻辑
-          const [gcjLng, gcjLat] = bd09ToGcj02(bdLng, bdLat)
-          return {
-            type: 'place' as const,
-            name: item.name,
-            address: item.address || '',
-            district: item.district || '',
-            location: `${gcjLng},${gcjLat}`,
-            adcode: item.uid || '',
-          }
-        })
+        .map((item) => ({
+          type: 'place' as const,
+          name: item.name,
+          address: item.address || '',
+          district: item.district || '',
+          location: item.location,
+          adcode: item.uid || '',
+        }))
       setSearchResults(results)
       setShowSearchResults(true)
     } catch (err) {
@@ -3013,6 +3007,8 @@ export function MapPage() {
     'amap-satellite': <Satellite size={14} />,
     'baidu-vector': <MapIcon size={14} />,
     'baidu-satellite': <Satellite size={14} />,
+    'tencent-vector': <MapIcon size={14} />,
+    'tencent-satellite': <Satellite size={14} />,
     'tdt-vector': <MapIcon size={14} />,
     'tdt-satellite': <Satellite size={14} />,
     cesium: <Globe size={14} />,
@@ -3023,6 +3019,8 @@ export function MapPage() {
     'amap-satellite': t('map.sourceAmapSatellite') || '高德卫星图',
     'baidu-vector': t('map.sourceBaiduVector') || '百度矢量图',
     'baidu-satellite': t('map.sourceBaiduSatellite') || '百度卫星图',
+    'tencent-vector': t('map.sourceTencentVector') || '腾讯矢量图',
+    'tencent-satellite': t('map.sourceTencentSatellite') || '腾讯卫星图',
     'tdt-vector': t('map.sourceTdtVector') || '天地图矢量图',
     'tdt-satellite': t('map.sourceTdtSatellite') || '天地图卫星图',
     cesium: t('map.sourceCesium3d') || '3D地图',
@@ -4092,6 +4090,8 @@ export function MapPage() {
                 mapSource={mapSource}
                 baiduApiKey={mapSettings.baiduApiKey}
                 baiduAnnotations={mapSettings.baiduAnnotations}
+                tencentApiKey={mapSettings.tencentApiKey}
+                tencentAnnotations={mapSettings.tencentAnnotations}
                 tiandituApiKey={mapSettings.tiandituApiKey}
                 tiandituAnnotations={mapSettings.tiandituAnnotations}
                 amapAnnotations={mapSettings.amapAnnotations}

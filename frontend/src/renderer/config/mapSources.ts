@@ -1,8 +1,8 @@
 /**
  * 地图源（底图）配置——纯函数，不依赖 Leaflet / Cesium。
  *
- * 六选一的地图源由工具栏「地图切换」下拉决定（store 的 `mapSource`）：
- *   高德矢量图 / 高德卫星图 / 天地图矢量图 / 天地图卫星图 / 3D地图（CesiumJS）/ 空地图
+ * 十选一的地图源由工具栏「地图切换」下拉决定（store 的 `mapSource`）：
+ *   高德/百度/腾讯/天地图 各矢量图与卫星图 / 3D地图（CesiumJS）/ 空地图
  *
  * 坐标系注意：
  * - 高德瓦片是 GCJ02，本项目的显示链路（工参 displayLat/Lng、图层文件、装饰要素）整体也是 GCJ02，
@@ -19,6 +19,8 @@ export type MapSource =
   | 'amap-satellite'
   | 'baidu-vector'
   | 'baidu-satellite'
+  | 'tencent-vector'
+  | 'tencent-satellite'
   | 'tdt-vector'
   | 'tdt-satellite'
   | 'cesium'
@@ -30,6 +32,8 @@ export const MAP_SOURCE_OPTIONS: MapSource[] = [
   'amap-satellite',
   'baidu-vector',
   'baidu-satellite',
+  'tencent-vector',
+  'tencent-satellite',
   'tdt-vector',
   'tdt-satellite',
   'cesium',
@@ -37,20 +41,23 @@ export const MAP_SOURCE_OPTIONS: MapSource[] = [
 ]
 
 /** 2D 引擎（决定用哪家瓦片） */
-export type Map2dEngine = 'amap' | 'baidu' | 'tianditu'
+export type Map2dEngine = 'amap' | 'baidu' | 'tencent' | 'tianditu'
 
 /** 当前地图源对应的 2D 引擎；3D / 空地图返回 null */
 export function engineOf(source: MapSource): Map2dEngine | null {
   if (source === 'amap-vector' || source === 'amap-satellite') return 'amap'
   if (source === 'baidu-vector' || source === 'baidu-satellite') return 'baidu'
+  if (source === 'tencent-vector' || source === 'tencent-satellite') return 'tencent'
   if (source === 'tdt-vector' || source === 'tdt-satellite') return 'tianditu'
   return null
 }
 
 /** 当前地图源对应的底图类型；3D / 空地图返回 null */
 export function layerKindOf(source: MapSource): 'vector' | 'satellite' | null {
-  if (source === 'amap-vector' || source === 'tdt-vector' || source === 'baidu-vector') return 'vector'
-  if (source === 'amap-satellite' || source === 'tdt-satellite' || source === 'baidu-satellite') return 'satellite'
+  if (source === 'amap-vector' || source === 'tdt-vector' || source === 'baidu-vector'
+    || source === 'tencent-vector') return 'vector'
+  if (source === 'amap-satellite' || source === 'tdt-satellite' || source === 'baidu-satellite'
+    || source === 'tencent-satellite') return 'satellite'
   return null
 }
 
@@ -106,6 +113,50 @@ export interface AmapAnnotations {
   vector: boolean
   /** 影像注记：天地图 cia 叠在高德卫星影像上 */
   image: boolean
+}
+
+// ===== 腾讯瓦片 =====
+
+/** 内置默认腾讯 Key（浏览器端 Key，出厂值，UI 脱敏展示、用户可更换） */
+export const DEFAULT_TENCENT_KEY = 'JB7BZ-K4GCT-QIKX7-LTZYH-CSNBE-DDFJW'
+
+/**
+ * 腾讯可缩放到的最深层级：与高德/天地图一致放到 20，19-20 级拉伸 18 级瓦片。
+ */
+export const TENCENT_MAX_ZOOM = 20
+
+/**
+ * 腾讯服务端**真实存在瓦片**的最大层级 = 18（实测：矢量/影像/注记在 z19 全部变成
+ * 空白占位图——影像是直接印着「此区域无卫星图」的 PNG，矢量是纯色 JPEG，注记是空 PNG；
+ * z20 甚至返回 7 字节响应）。官方 JS API 配置写 1-19 并不代表 19 级有数据。
+ *
+ * 所以它只约束「请求哪一级瓦片」（Leaflet `maxNativeZoom`），不约束可缩放到的最深层级
+ * （那是 `TENCENT_MAX_ZOOM`）。若把它设成 19，缩放到最大就会铺满「此区域无卫星图」占位瓦片。
+ */
+export const TENCENT_NATIVE_MAX_ZOOM = 18
+export const TENCENT_SUBDOMAINS = ['0', '1', '2', '3']
+
+/**
+ * 腾讯瓦片 URL 模板。占位符 {z}{x}{y} 由自定义图层替换为**翻转 Y** 网格：
+ * 官方瓦片是 TMS 行号（yFlip = 2^z - 1 - y），不是标准 XYZ，直接按同 y 铺会得到空白水域。
+ * - 矢量：`styleid=1` 已把注记烘进底图
+ * - 卫星：`sateTiles` 纯影像，注记由 `styleid=2` 透明层单独叠加
+ * - 卫星 URL 的 `{xb}/{yb}` 是 x/yFlip 右移 4 位的目录分片
+ */
+export function tencentTileUrl(
+  kind: 'vector' | 'satellite', key: string, annotation = false,
+): string {
+  const tk = key || DEFAULT_TENCENT_KEY
+  if (kind === 'satellite' && !annotation) {
+    return (
+      `https://p{s}.map.gtimg.com/sateTiles/{z}/{xb}/{yb}/{x}_{y}.jpg` +
+      `?version=101&key=${tk}`
+    )
+  }
+  return (
+    `https://rt{s}.map.gtimg.com/tile?z={z}&x={x}&y={y}` +
+    `&styleid=${annotation ? 2 : 1}&scene=0&version=114&key=${tk}`
+  )
 }
 
 // ===== 天地图瓦片 =====

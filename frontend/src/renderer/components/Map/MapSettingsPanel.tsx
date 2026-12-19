@@ -2,9 +2,8 @@
  * 地图页右键弹出的「设置」框（FloatingPanel：可拖拽 / 缩放 / 几何持久化）。
  *
  * 两个分区：
- * - 地图设置：三个引擎（高德地图 / 天地图 / CesiumJS）的 Key / Token 配置与注记开关。
- *   这里**只做配置，不切图**——地图源切换统一走工具栏的「地图切换」下拉
- *   （高德矢量图 / 高德卫星图 / 天地图矢量图 / 天地图卫星图 / 3D地图 / 空地图）。
+ * - 地图设置：各引擎（高德 / 百度 / 腾讯 / 天地图 / CesiumJS）的 Key / Token 配置与注记开关。
+ *   这里**只做配置，不切图**——地图源切换统一走工具栏的「地图切换」下拉。
  * - 工具栏设置：标签显隐、恢复默认布局（沿用原右键菜单能力）
  */
 import { useState } from 'react'
@@ -13,7 +12,7 @@ import { useTranslation } from 'react-i18next'
 import { FloatingPanel } from './FloatingPanel'
 import { useMapStore, type CesiumBuildingStyle, type CesiumQuality } from '../../store/mapStore'
 import { DEFAULT_CESIUM_ION_TOKEN } from '../../services/cesiumLoader'
-import { DEFAULT_BAIDU_API_KEY, DEFAULT_TIANDITU_KEY, engineOf, type Map2dEngine } from '../../config/mapSources'
+import { DEFAULT_BAIDU_API_KEY, DEFAULT_TENCENT_KEY, DEFAULT_TIANDITU_KEY, engineOf, type Map2dEngine } from '../../config/mapSources'
 import { maskSecret } from '../../utils/secretMask'
 
 interface MapSettingsPanelProps {
@@ -183,6 +182,7 @@ export function MapSettingsPanel({
   const tabs: { id: EngineTab; label: string; icon: React.ReactNode }[] = [
     { id: 'amap', label: t('map.providerAmap') || '高德地图', icon: <MapIcon size={14} /> },
     { id: 'baidu', label: t('map.providerBaidu') || '百度地图', icon: <MapIcon size={14} /> },
+    { id: 'tencent', label: t('map.providerTencent') || '腾讯地图', icon: <MapIcon size={14} /> },
     { id: 'tianditu', label: t('map.providerTianditu') || '天地图', icon: <Layers size={14} /> },
     { id: 'cesium', label: t('map.providerCesium') || 'CesiumJS', icon: <Globe size={14} /> },
   ]
@@ -221,7 +221,7 @@ export function MapSettingsPanel({
         {mainTab === 'map' && (
         <section className="space-y-2.5">
           {/* 引擎页签 */}
-          <div className="grid grid-cols-4 gap-2">
+          <div className="grid grid-cols-5 gap-2">
             {tabs.map(({ id, label, icon }) => (
               <button
                 key={id}
@@ -295,6 +295,32 @@ export function MapSettingsPanel({
                   label={t('map.baiduAnnotations') || '显示注记'}
                   checked={mapSettings.baiduAnnotations}
                   onChange={(v) => setBaiduAnnotations(v)}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* 腾讯地图 */}
+          {tab === 'tencent' && (
+            <div className="space-y-3">
+              <SecretField
+                label={t('map.tencentApiKey') || '腾讯 Key'}
+                value={mapSettings.tencentApiKey}
+                defaultValue={DEFAULT_TENCENT_KEY}
+                placeholder={t('map.tencentKeyPlaceholder') || '粘贴新的腾讯地图 Key'}
+                hint={t('map.tencentKeyHint') ||
+                  '用于加载腾讯矢量/卫星底图，可到 lbs.qq.com 申请自己的 Key。'}
+                restoreLabel={t('map.restoreDefaultTencentKey') || '恢复默认 Key'}
+                onChange={(v) => setMapSettings({ tencentApiKey: v })}
+              />
+              <div className="space-y-0.5 border-t border-border pt-3">
+                <div className="text-[11px] text-muted-foreground mb-1">
+                  {t('map.annotationLayer') || '注记图层'}
+                </div>
+                <ToggleRow
+                  label={t('map.tencentAnnotations') || '显示注记'}
+                  checked={mapSettings.tencentAnnotations}
+                  onChange={(v) => setMapSettings({ tencentAnnotations: v })}
                 />
               </div>
             </div>

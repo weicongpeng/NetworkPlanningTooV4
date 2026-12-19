@@ -52,6 +52,11 @@ import {
   BAIDU_MAX_ZOOM,
   baiduNativeMaxZoom,
   DEFAULT_BAIDU_API_KEY,
+  DEFAULT_TENCENT_KEY,
+  tencentTileUrl,
+  TENCENT_MAX_ZOOM,
+  TENCENT_NATIVE_MAX_ZOOM,
+  TENCENT_SUBDOMAINS,
   crsFamilyOf,
   type CrsFamily,
   tiandituTileUrl,
@@ -235,12 +240,43 @@ function baiduLeafletLayer(
 }
 
 /**
+ * 腾讯瓦片图层：官方瓦片是 TMS（翻转 Y），Leaflet 默认按 XYZ 请求，故覆写 getTileUrl。
+ * 卫星影像的 URL 还含 x/y 右移 4 位的目录分片；注记层走 rt 域的 styleid=2 透明瓦片。
+ */
+function tencentTileLayerFromUrl(
+  L: any, url: string, zIndex = 1, annotation = false,
+): any {
+  const TencentTileLayer = L.TileLayer.extend({
+    getTileUrl(coords: any): string {
+      const n = 1 << coords.z
+      const x = ((coords.x % n) + n) % n
+      const yFlip = n - coords.y - 1
+      return url
+        .replace('{s}', TENCENT_SUBDOMAINS[(x + yFlip) % TENCENT_SUBDOMAINS.length])
+        .replace('{z}', String(coords.z))
+        .replace('{xb}', String(x >> 4))
+        .replace('{yb}', String(yFlip >> 4))
+        .replace('{x}', String(x))
+        .replace('{y}', String(yFlip))
+    },
+  })
+  return new TencentTileLayer('', {
+    minZoom: 3,
+    maxZoom: TENCENT_MAX_ZOOM,
+    maxNativeZoom: TENCENT_NATIVE_MAX_ZOOM,
+    zIndex,
+    crossOrigin: 'anonymous',
+    attribution: annotation ? '' : '&copy; <a href="https://map.qq.com/">腾讯地图</a>',
+  })
+}
+
+/**
  * 构建底图瓦片图层；空地图返回 null（不铺任何底图）。
- * 高德/百度/天地图由 `mapSource` 的引擎部分决定，矢量/卫星由图层部分决定。
+ * 高德/百度/腾讯/天地图由 `mapSource` 的引擎部分决定，矢量/卫星由图层部分决定。
  * 高德矢量底图随「矢量注记」开关在"官方 style=8（自带注记）/ ltype=11 无注记"之间二选一。
  */
 function buildBaseTileLayer(
-  L: any, source: MapSource, keys: { baidu: string; tianditu: string },
+  L: any, source: MapSource, keys: { baidu: string; tencent: string; tianditu: string },
   amapVectorAnnotations = true, baiduAnnotations = true,
 ): any | null {
   const engine = engineOf(source)
@@ -258,6 +294,9 @@ function buildBaseTileLayer(
   if (engine === 'baidu') {
     // 矢量底图：showtext 随开关；卫星底图纯影像，注记由独立的 styles=sl 层叠加
     return baiduLeafletLayer(L, kind, keys.baidu, 1, baiduAnnotations)
+  }
+  if (engine === 'tencent') {
+    return tencentTileLayerFromUrl(L, tencentTileUrl(kind, keys.tencent))
   }
   return tiandituLeafletLayer(L, kind === 'satellite' ? 'img' : 'vec', keys.tianditu)
 }
@@ -330,6 +369,8 @@ interface SharedMapCache {
   crsFamily: CrsFamily
   /** 底图构建时使用的百度 AK（Key 变化需重建瓦片图层） */
   baiduKey: string
+  /** 底图构建时使用的腾讯 Key（Key 变化需重建瓦片图层） */
+  tencentKey: string
   /** 底图构建时使用的天地图 Key（Key 变化需重建瓦片图层） */
   tiandituKey: string
   /** 天地图注记叠加层（随地图实例一起缓存，避免页面切换后重复叠加） */
@@ -342,7 +383,7 @@ interface SharedMapCache {
 }
 let __sharedMapCache: SharedMapCache = {
   map: null, tileLayer: null, leafletContainer: null,
-  mapSource: 'amap-vector', crsFamily: 'standard', baiduKey: '', tiandituKey: '', annotations: {}, amapVectorAnnotations: true, baiduAnnotations: true,
+  mapSource: 'amap-vector', crsFamily: 'standard', baiduKey: '', tencentKey: '', tiandituKey: '', annotations: {}, amapVectorAnnotations: true, baiduAnnotations: true,
   labelManager: null
 }
 let __sharedHiddenContainer: HTMLDivElement | null = null
@@ -512,10 +553,12 @@ interface OnlineMapProps {
   layerOrder?: LayerOrderMap
   /** 图层"可选"开关（控制面板鼠标箭头按钮），key=图层 id；未收录视为 true */
   selectableMap?: Record<string, boolean>
-  /** 地图源：高德矢量/卫星、百度矢量/卫星、天地图矢量/卫星、空地图（3D 由 CesiumMap 接管） */
+  /** 地图源：高德/百度/腾讯/天地图 矢量与卫星、空地图（3D 由 CesiumMap 接管） */
   mapSource?: MapSource
   /** 百度 AK（浏览器端类型，baidu-* 源使用） */
   baiduApiKey?: string
+  /** 腾讯 Key（浏览器端类型，tencent-* 源使用） */
+  tencentApiKey?: string
   /** 天地图 Key（tdt-* 源使用） */
   tiandituApiKey?: string
   /** 天地图注记图层显隐（矢量注记 cva / 影像注记 cia / 地形注记 cta） */
@@ -524,6 +567,8 @@ interface OnlineMapProps {
   amapAnnotations?: AmapAnnotations
   /** 百度注记显隐：卫星叠 styles=sl 透明注记层；矢量切 showtext=1/0。默认开 */
   baiduAnnotations?: boolean
+  /** 腾讯注记显隐：卫星叠 styleid=2 透明注记层；矢量底图自带注记。默认开 */
+  tencentAnnotations?: boolean
 }
 
 /**
@@ -725,10 +770,12 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
   selectableMap = {},
   mapSource = 'amap-vector',
   baiduApiKey = DEFAULT_BAIDU_API_KEY,
+  tencentApiKey = DEFAULT_TENCENT_KEY,
   tiandituApiKey = DEFAULT_TIANDITU_KEY,
   tiandituAnnotations = { vector: true, image: true, terrain: true },
   amapAnnotations = { vector: true, image: true },
   baiduAnnotations = true,
+  tencentAnnotations = true,
 }, ref) => {
   // Refs
   const customLayerRefs = useRef<Record<string, L.LayerGroup | L.FeatureGroup>>({})
@@ -745,6 +792,8 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
   const tileLayerRef = useRef<any>(null)
   /** 百度卫星注记层（styles=sl 透明层），与底图层分开管理显隐 */
   const baiduAnnoLayerRef = useRef<any>(null)
+  /** 腾讯卫星注记层（styleid=2 透明层），与底图层分开管理显隐 */
+  const tencentAnnoLayerRef = useRef<{ layer: any; key: string } | null>(null)
   const tileLoadTimeoutRef = useRef<NodeJS.Timeout | null>(null) // 瓦片加载超时定时器
   const networkEventListenersRef = useRef<{
     handleOnline: () => void
@@ -1514,6 +1563,10 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
   tiandituKeyRef.current = tiandituApiKey
   const baiduKeyRef = useRef(baiduApiKey)
   baiduKeyRef.current = baiduApiKey
+  const tencentKeyRef = useRef(tencentApiKey)
+  tencentKeyRef.current = tencentApiKey
+  const tencentAnnotationsRef = useRef(tencentAnnotations)
+  tencentAnnotationsRef.current = tencentAnnotations
   const baiduAnnotationsRef = useRef(baiduAnnotations)
   baiduAnnotationsRef.current = baiduAnnotations
   // 高德「矢量注记」开关：决定矢量底图取官方 style=8（自带注记）还是 ltype=11 无注记版
@@ -5489,7 +5542,7 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
           }
           __sharedMapCache = {
             map: null, tileLayer: null, leafletContainer: null,
-            mapSource: 'amap-vector', crsFamily: wantCrs, baiduKey: '', tiandituKey: '',
+            mapSource: 'amap-vector', crsFamily: wantCrs, baiduKey: '', tencentKey: '', tiandituKey: '',
             annotations: {}, amapVectorAnnotations: true, baiduAnnotations: true, labelManager: null,
           }
           cached.map = null as any
@@ -5692,7 +5745,7 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
         // 注意：高德地图服务器对不存在的瓦片（如海洋区域、地图边界外）会返回 404，这是正常行为
         const tileLayer = buildBaseTileLayer(
           L, mapSourceRef.current,
-          { baidu: baiduKeyRef.current, tianditu: tiandituKeyRef.current },
+          { baidu: baiduKeyRef.current, tencent: tencentKeyRef.current, tianditu: tiandituKeyRef.current },
           amapVectorAnnotationsRef.current,
           baiduAnnotationsRef.current,
         )
@@ -5764,6 +5817,7 @@ export const OnlineMap = forwardRef<OnlineMapRef, OnlineMapProps>(({
           mapSource: mapSourceRef.current,
           crsFamily,
           baiduKey: baiduKeyRef.current,
+          tencentKey: tencentKeyRef.current,
           tiandituKey: tiandituKeyRef.current,
           annotations: __sharedMapCache.annotations,
           amapVectorAnnotations: amapVectorAnnotationsRef.current,
@@ -8137,11 +8191,12 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
     // 高德「矢量注记」开关：矢量底图在官方 style=8（自带注记）与 ltype=11 无注记版之间二选一
     const amapVectorAnnotations = amapAnnotations.vector
 
-    // 共享实例复用保护：地图源、两家 Key、注记开关都与缓存一致时，跳过重建
+    // 共享实例复用保护：地图源、三家 Key、注记开关都与缓存一致时，跳过重建
     // 避免页面切换时不必要的瓦片重新下载
     if (tileLayerRef.current && __sharedMapCache.map
       && __sharedMapCache.mapSource === mapSource
       && __sharedMapCache.baiduKey === baiduApiKey
+      && __sharedMapCache.tencentKey === tencentApiKey
       && __sharedMapCache.tiandituKey === tiandituApiKey
       && __sharedMapCache.amapVectorAnnotations === amapVectorAnnotations
       && __sharedMapCache.baiduAnnotations === baiduAnnotations) {
@@ -8157,7 +8212,7 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
 
     // 添加新的瓦片图层（空地图返回 null）
     const newTileLayer = buildBaseTileLayer(
-      L, mapSource, { baidu: baiduApiKey, tianditu: tiandituApiKey },
+      L, mapSource, { baidu: baiduApiKey, tencent: tencentApiKey, tianditu: tiandituApiKey },
       amapVectorAnnotations, baiduAnnotations,
     )
     newTileLayer?.addTo(map)
@@ -8181,10 +8236,11 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
     // 同步共享缓存，使下次比较守卫正确判断
     __sharedMapCache.mapSource = mapSource
     __sharedMapCache.baiduKey = baiduApiKey
+    __sharedMapCache.tencentKey = tencentApiKey
     __sharedMapCache.tiandituKey = tiandituApiKey
     __sharedMapCache.amapVectorAnnotations = amapVectorAnnotations
     __sharedMapCache.baiduAnnotations = baiduAnnotations
-  }, [isMapInitialized, mapSource, baiduApiKey, tiandituApiKey, amapAnnotations.vector, baiduAnnotations, networkError.visible])
+  }, [isMapInitialized, mapSource, baiduApiKey, tencentApiKey, tiandituApiKey, amapAnnotations.vector, baiduAnnotations, networkError.visible])
 
   /**
    * 天地图注记叠加层（矢量注记 cva / 影像注记 cia / 地形注记 cta）。
@@ -8192,17 +8248,20 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
    * **影像注记 cia 跨底图共用**：高德卫星与天地图卫星叠的是同一张 cia（2D 显示链路是
    * GCJ02，`tiandituLeafletLayer` 内部已做 WGS84→GCJ02 瓦片纠偏，与底图来源无关），
    * 开关按当前底图所属引擎取（高德页签的「影像注记」/ 天地图页签的「影像注记」）。
-   * cva 只配天地图矢量、cta 无匹配底图（见 `isAnnotationApplicable`）。zIndex 高于底图。
+   * 腾讯卫星用自己的注记层，不走这里。cva 只配天地图矢量、cta 无匹配底图
+   * （见 `isAnnotationApplicable`）。zIndex 高于底图。
    */
   useEffect(() => {
     const map = mapInstanceRef.current
     const L = leafletRef.current || (window as any).L
     if (!map || !L) return
 
-    const onAmap = engineOf(mapSource) === 'amap'
+    const engine = engineOf(mapSource)
+    const onAmap = engine === 'amap'
+    // 腾讯卫星用自家 styleid=2 注记层（见下方独立 effect），不再叠天地图 cia，避免双份注记
     const store = __sharedMapCache.annotations
     for (const code of TIANDITU_ANNOTATION_CODES) {
-      const on = onAmap
+      const on = engine === 'tencent' ? false : onAmap
         ? (code === 'cia' ? amapAnnotations.image : false)
         : tiandituAnnotations[TIANDITU_ANNOTATION_KEY[code]]
       const want = isAnnotationApplicable(code, mapSource) && on
@@ -8247,6 +8306,32 @@ function sectorPointGeometry(f: any): { type: 'Point'; coordinates: [number, num
       if (baiduAnnoLayerRef.current === layer) baiduAnnoLayerRef.current = null
     }
   }, [isMapInitialized, mapSource, baiduAnnotations])
+
+  /**
+   * 腾讯卫星注记叠加层（styleid=2 透明层）。腾讯矢量底图自带注记，只有卫星需要叠加。
+   */
+  useEffect(() => {
+    const map = mapInstanceRef.current
+    const L = leafletRef.current || (window as any).L
+    if (!map || !L) return
+    const want = mapSource === 'tencent-satellite' && tencentAnnotations
+    const existing = tencentAnnoLayerRef.current
+    if (!want) {
+      if (existing) { map.removeLayer(existing.layer); tencentAnnoLayerRef.current = null }
+      return
+    }
+    if (existing?.key === tencentApiKey) return
+    if (existing) { map.removeLayer(existing.layer); tencentAnnoLayerRef.current = null }
+    const layer = tencentTileLayerFromUrl(
+      L, tencentTileUrl('vector', tencentApiKey, true), 2, true,
+    )
+    layer.addTo(map)
+    tencentAnnoLayerRef.current = { layer, key: tencentApiKey }
+    return () => {
+      try { map.removeLayer(layer) } catch { /* ignore */ }
+      if (tencentAnnoLayerRef.current?.layer === layer) tencentAnnoLayerRef.current = null
+    }
+  }, [isMapInitialized, mapSource, tencentApiKey, tencentAnnotations])
 
   // 地图点击事件已经在handleMapClick中处理，这里的useEffect是重复的，会导致事件被多次绑定
   // 移除重复的地图点击事件处理
