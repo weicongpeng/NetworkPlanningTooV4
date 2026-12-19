@@ -126,15 +126,16 @@ export function ImComposer({ conversationId, onSent }: {
   const clearPending = useCallback(() => {
     releaseAttachments(pendingRef.current)
     pendingRef.current = []
-    setPending([])
+    setPending(prev => (prev.length === 0 ? prev : []))
   }, [])
 
   const clearMentions = useCallback(() => {
     const empty: ImSendMention = { mentions: [], mention_all: false }
     mentionRef.current = empty
-    setPendingMentions(empty)
-    setMentionState(null)
-    setMentionActiveIndex(0)
+    setPendingMentions(prev =>
+      (prev.mentions.length === 0 && !prev.mention_all ? prev : empty))
+    setMentionState(prev => (prev === null ? prev : null))
+    setMentionActiveIndex(prev => (prev === 0 ? prev : 0))
   }, [])
 
   useEffect(() => {

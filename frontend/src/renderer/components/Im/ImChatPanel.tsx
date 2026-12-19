@@ -123,7 +123,9 @@ export function ImChatPanel({ conversation, pendingPeer, narrow, onBack }: Props
     ignoreScrollRef.current = true
     node.scrollTo({ top: node.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
     atBottomRef.current = true
-    setAtBottom(true)
+    // 同值不更新：ResizeObserver / 滚动回调会在一帧内多次触发这里，
+    // 旧写法每次都新建 true 状态，叠加下面的 atBottom effect 会形成更新链。
+    setAtBottom(prev => (prev ? prev : true))
     window.setTimeout(() => { ignoreScrollRef.current = false }, 150)
   }, [])
 
@@ -149,7 +151,7 @@ export function ImChatPanel({ conversation, pendingPeer, narrow, onBack }: Props
       loadedFor.current = conversation.id
       // 打开/切换会话一律先看最新消息：清掉上一个会话遗留的"停留在历史位置"状态
       atBottomRef.current = true
-      setAtBottom(true)
+      setAtBottom(prev => (prev ? prev : true))
       window.requestAnimationFrame(() => scrollToBottom())
     }
   }, [conversation, messages.length, scrollToBottom])
@@ -167,7 +169,7 @@ export function ImChatPanel({ conversation, pendingPeer, narrow, onBack }: Props
     const distance = node.scrollHeight - node.scrollTop - node.clientHeight
     const next = distance < 80
     atBottomRef.current = next
-    setAtBottom(next)
+    setAtBottom(prev => (prev === next ? prev : next))
     if (node.scrollTop < 40 && cursor?.hasMore && conversation) {
       const before = node.scrollHeight
       void loadMessages(conversation.id, 'older').then(() => {

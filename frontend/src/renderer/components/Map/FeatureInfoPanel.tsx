@@ -63,8 +63,11 @@ export function FeatureInfoPanel({ title, subtitle, properties, visible, onClose
     }, [showAddForm])
     useEffect(() => {
         if (!visible) return
-        setShowAddForm(false)
-        setNewKey(''); setNewVal(''); setAddError('')
+        // 同一值保持原引用，避免父组件传入新 properties 对象时陷入"effect→setState→重渲染"循环
+        setShowAddForm(prev => (prev ? false : prev))
+        setNewKey(prev => (prev === '' ? prev : ''))
+        setNewVal(prev => (prev === '' ? prev : ''))
+        setAddError(prev => (prev === '' ? prev : ''))
     }, [visible, properties])
 
     const resetAddForm = () => {
@@ -101,7 +104,7 @@ export function FeatureInfoPanel({ title, subtitle, properties, visible, onClose
         if (!visible) return
         draftRef.current = {}
         committedRef.current = {}
-        setDraft({})
+        setDraft(prev => (Object.keys(prev).length > 0 ? {} : prev))
     }, [visible, properties])
 
     const updateDraft = (key: string, value: string) => {
