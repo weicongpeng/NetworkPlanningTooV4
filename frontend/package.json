@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@baidumap/mapv-three": "^1.8.0",
     "@radix-ui/react-dialog": "^1.0.5",
     "@radix-ui/react-dropdown-menu": "^2.0.6",
     "@radix-ui/react-label": "^2.0.2",
@@ -42,6 +43,7 @@
     "react-router-dom": "^6.20.0",
     "tailwind-merge": "^2.1.0",
     "terser": "^5.47.1",
+    "three": "^0.179.1",
     "xlsx": "^0.18.5",
     "zustand": "^4.4.0"
   },

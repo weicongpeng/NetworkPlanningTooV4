@@ -38,8 +38,6 @@ import {
   transformFeatureCollection,
   transformFeatureCollectionAsync,
   transformGeometry,
-  geoDataSectorRing,
-  isGeoDataDot,
   GEO_DATA_SECTOR_LOD_ZOOM,
   featureSelectionId,
   geometryCentroid,
@@ -93,6 +91,7 @@ import { heatSettingsSignature } from '../HeatmapLayerManager'
 import type { HeatPoint } from '../../../utils/heatmap'
 import { getFieldValue, toNumber } from '../../../utils/fieldValue'
 import { resolveSectorField } from '../../../config/sector-config'
+import { buildGeoDataFeature } from '../geoDataFeature'
 
 type CesiumMapProps = ComponentProps<typeof OnlineMap>
 
@@ -236,39 +235,6 @@ function pickGeo(picked: any): {
     }
   }
   return null
-}
-
-/**
- * 单行地理化数据 → GeoJSON Feature（WGS84）。
- *
- * 对等 2D `GeoDataLayer._renderSectors`：
- * - 扇区型文件（`geometryType/type === 'sector'`）且非全向/非室内/非低 zoom → 扇形（半径 80 米）
- * - 其余（点型文件、方位角 360°、室内小区、低 zoom）→ 点
- * 2D 侧走 `getCellCoverStyle` 之外的独立规则，这里保持一致。
- */
-function buildGeoDataFeature(
-  file: { geometryType?: string; type?: string },
-  row: any,
-  zoom: number,
-): any {
-  const isSectorFile = file.geometryType === 'sector' || file.type === 'sector'
-  if (isSectorFile && !isGeoDataDot(row, zoom)) {
-    const azimuth = row.azimuth ?? 0
-    const beamwidth = row.beamwidth || 65
-    return {
-      type: 'Feature',
-      geometry: {
-        type: 'Polygon',
-        coordinates: [geoDataSectorRing(row.latitude, row.longitude, azimuth, beamwidth)],
-      },
-      properties: row,
-    }
-  }
-  return {
-    type: 'Feature',
-    geometry: { type: 'Point', coordinates: [row.longitude, row.latitude] },
-    properties: row,
-  }
 }
 
 /** 扇区颜色设置（默认设置/PCI 渲染） */

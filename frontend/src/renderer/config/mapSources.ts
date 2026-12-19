@@ -1,8 +1,8 @@
 /**
  * 地图源（底图）配置——纯函数，不依赖 Leaflet / Cesium。
  *
- * 十选一的地图源由工具栏「地图切换」下拉决定（store 的 `mapSource`）：
- *   高德/百度/腾讯/天地图 各矢量图与卫星图 / 3D地图（CesiumJS）/ 空地图
+ * 十一选一的地图源由工具栏「地图切换」下拉决定（store 的 `mapSource`）：
+ *   高德/百度/腾讯/天地图 各矢量图与卫星图 / Cesium3D、百度3D地图 / 空地图
  *
  * 坐标系注意：
  * - 高德瓦片是 GCJ02，本项目的显示链路（工参 displayLat/Lng、图层文件、装饰要素）整体也是 GCJ02，
@@ -24,6 +24,7 @@ export type MapSource =
   | 'tdt-vector'
   | 'tdt-satellite'
   | 'cesium'
+  | 'baidu3d'
   | 'none'
 
 /** 下拉顺序即此数组顺序 */
@@ -37,6 +38,7 @@ export const MAP_SOURCE_OPTIONS: MapSource[] = [
   'tdt-vector',
   'tdt-satellite',
   'cesium',
+  'baidu3d',
   'none',
 ]
 
@@ -73,6 +75,16 @@ export function crsFamilyOf(source: MapSource): CrsFamily {
 /** 是否 3D（CesiumJS） */
 export function isCesiumSource(source: MapSource): boolean {
   return source === 'cesium'
+}
+
+/** 是否 3D（百度地图 JSAPI Three，基于 Three.js） */
+export function isBaidu3dSource(source: MapSource): boolean {
+  return source === 'baidu3d'
+}
+
+/** 是否任一 3D 地图源 */
+export function is3dSource(source: MapSource): boolean {
+  return isCesiumSource(source) || isBaidu3dSource(source)
 }
 
 // ===== 高德瓦片 =====

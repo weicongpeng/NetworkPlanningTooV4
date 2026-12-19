@@ -11,12 +11,13 @@
  */
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Loader2, Search, X, MapPin, AlertTriangle, Database, Trash2, MousePointer2, Circle as CircleIcon, Pentagon, Hand, Map as MapIcon, Satellite, Globe, Square, Check, Settings, Move, Shrink, FilePlus2, Save, Download, Hexagon, Spline, Palette, PenLine, Undo2, BoxSelect, ClipboardPaste, Magnet, Combine, Merge, Split, Filter, ChevronRight, ChevronsRight, Table2 } from 'lucide-react'
+import { Loader2, Search, X, MapPin, AlertTriangle, Database, Trash2, MousePointer2, Circle as CircleIcon, Pentagon, Hand, Map as MapIcon, Satellite, Globe, Box, Square, Check, Settings, Move, Shrink, FilePlus2, Save, Download, Hexagon, Spline, Palette, PenLine, Undo2, BoxSelect, ClipboardPaste, Magnet, Combine, Merge, Split, Filter, ChevronRight, ChevronsRight, Table2 } from 'lucide-react'
 import { OnlineMap, OnlineMapRef, CustomLayerOption } from '../components/Map/OnlineMap'
 import {
   MAP_SOURCE_OPTIONS,
   layerKindOf,
   isCesiumSource,
+  is3dSource,
   crsFamilyOf,
   type MapSource,
 } from '../config/mapSources'
@@ -24,6 +25,7 @@ import { MapSearchDialog } from '../components/Map/MapSearchDialog'
 import { LayerControl, clearLayerFieldCache, SectorLayerOption, LayerFileOption, DecorationLayerOption } from '../components/Map/LayerControl'
 import { OfflineMap, createDefaultLayers } from '../components/Map'
 import { CesiumMap } from '../components/Map/cesium/CesiumMap'
+import { Baidu3DMap } from '../components/Map/baidu3d/Baidu3DMap'
 import { MapSettingsPanel } from '../components/Map/MapSettingsPanel'
 import type { LayerOption, FrequencyOption } from '../components/Map'
 import { CoordinateTransformer } from '../utils/coordinate'
@@ -3012,6 +3014,7 @@ export function MapPage() {
     'tdt-vector': <MapIcon size={14} />,
     'tdt-satellite': <Satellite size={14} />,
     cesium: <Globe size={14} />,
+    baidu3d: <Box size={14} />,
     none: <Square size={14} />,
   }
   const mapSourceLabel: Record<MapSource, string> = {
@@ -3023,7 +3026,8 @@ export function MapPage() {
     'tencent-satellite': t('map.sourceTencentSatellite') || '腾讯卫星图',
     'tdt-vector': t('map.sourceTdtVector') || '天地图矢量图',
     'tdt-satellite': t('map.sourceTdtSatellite') || '天地图卫星图',
-    cesium: t('map.sourceCesium3d') || '3D地图',
+    cesium: t('map.sourceCesium3d') || 'Cesium3D地图',
+    baidu3d: t('map.sourceBaidu3d') || '百度3D地图',
     none: t('map.sourceNone') || '空地图',
   }
 
@@ -3448,7 +3452,7 @@ export function MapPage() {
       </button>
     ),
 
-    /* 地图切换下拉：高德/天地图矢量·卫星、3D地图（CesiumJS）、空地图 */
+    /* 地图切换下拉：高德/百度/腾讯/天地图矢量·卫星、Cesium3D地图、百度3D地图、空地图 */
     maptype: (
       <div className="relative" ref={mapSourceMenuRef}>
         <button
@@ -3668,6 +3672,36 @@ export function MapPage() {
         onSelect: () => handleMapSourceChange(src),
       })),
     },
+  }
+
+  /** 3D 引擎（Cesium / 百度 3D）共用的 props */
+  const map3dCommonProps = {
+    layerFiles,
+    pointFiles,
+    measureMode,
+    onMeasureModeEnd: () => setMeasureMode(false),
+    frequencies,
+    customLayers,
+    onViewModeChange: setViewMode,
+    initialLayerVisibility: {
+      lte: layers.find(l => l.id === 'lte-sectors')?.visible ?? false,
+      nr: layers.find(l => l.id === 'nr-sectors')?.visible ?? false
+    },
+    sectorLabelVisibility,
+    labelSettingsMap,
+    selectionMode,
+    onSelectionModeEnd: () => setSelectionMode('none'),
+    mapDragTool,
+    captureMode,
+    onCaptureCoord: (lng: number, lat: number) => setCaptureCoord({ lng, lat }),
+    onCaptureBlocked: handleCaptureBlocked,
+    decorationLayerVisible: decorationLayer.visible,
+    decorationLabelVisible,
+    layerOrder: mapSettings.layerOrder,
+    selectableMap: mapSettings.selectableMap,
+    mapSource,
+    tiandituApiKey: mapSettings.tiandituApiKey,
+    tiandituAnnotations: mapSettings.tiandituAnnotations,
   }
 
   return (
@@ -4018,37 +4052,13 @@ export function MapPage() {
       <div ref={mapAreaRef} className="flex-1 relative min-h-0 bg-muted/20 map-container" style={{ overflow: 'hidden' }}>
         {viewMode === 'online' ? (
           <>
-            {/* 地图引擎：2D（高德/天地图，含空地图）/ CesiumJS 3D，二者同构（同 props/ref） */}
-            {isCesiumSource(mapSource) ? (
-              <CesiumMap
-                ref={onlineMapRef}
-                layerFiles={layerFiles}
-                pointFiles={pointFiles}
-                measureMode={measureMode}
-                onMeasureModeEnd={() => setMeasureMode(false)}
-                frequencies={frequencies}
-                customLayers={customLayers}
-                onViewModeChange={setViewMode}
-                initialLayerVisibility={{
-                  lte: layers.find(l => l.id === 'lte-sectors')?.visible ?? false,
-                  nr: layers.find(l => l.id === 'nr-sectors')?.visible ?? false
-                }}
-                sectorLabelVisibility={sectorLabelVisibility}
-                labelSettingsMap={labelSettingsMap}
-                selectionMode={selectionMode}
-                onSelectionModeEnd={() => setSelectionMode('none')}
-                mapDragTool={mapDragTool}
-                captureMode={captureMode}
-                onCaptureCoord={(lng, lat) => setCaptureCoord({ lng, lat })}
-                onCaptureBlocked={handleCaptureBlocked}
-                decorationLayerVisible={decorationLayer.visible}
-                decorationLabelVisible={decorationLabelVisible}
-                layerOrder={mapSettings.layerOrder}
-                selectableMap={mapSettings.selectableMap}
-                mapSource={mapSource}
-                tiandituApiKey={mapSettings.tiandituApiKey}
-                tiandituAnnotations={mapSettings.tiandituAnnotations}
-              />
+            {/* 地图引擎：2D（高德/天地图，含空地图）/ Cesium3D / 百度3D，同构（同 props/ref） */}
+            {is3dSource(mapSource) ? (
+              isCesiumSource(mapSource) ? (
+                <CesiumMap ref={onlineMapRef} {...map3dCommonProps} />
+              ) : (
+                <Baidu3DMap ref={onlineMapRef} {...map3dCommonProps} />
+              )
             ) : (
               <OnlineMap
                 key={crsFamilyOf(mapSource)} // Leaflet CRS 创建后不可换：跨百度/标准家族强制重挂载

@@ -176,8 +176,11 @@ export function MapSettingsPanel({
 
   // 顶层页签：默认地图设置
   const [mainTab, setMainTab] = useState<SettingsTab>('map')
-  // 配置页签：默认跟随当前地图源对应的引擎（3D / 空地图落到 CesiumJS / 高德）
-  const [tab, setTab] = useState<EngineTab>(() => engineOf(mapSettings.mapSource) ?? 'cesium')
+  // 配置页签：默认跟随当前地图源对应的引擎（百度3D 落到百度 AK 页签；3D / 空地图落到 CesiumJS）
+  const [tab, setTab] = useState<EngineTab>(() => {
+    if (mapSettings.mapSource === 'baidu3d') return 'baidu'
+    return engineOf(mapSettings.mapSource) ?? 'cesium'
+  })
 
   const tabs: { id: EngineTab; label: string; icon: React.ReactNode }[] = [
     { id: 'amap', label: t('map.providerAmap') || '高德地图', icon: <MapIcon size={14} /> },

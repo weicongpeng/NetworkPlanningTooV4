@@ -7,6 +7,8 @@ import {
   engineOf,
   layerKindOf,
   isCesiumSource,
+  isBaidu3dSource,
+  is3dSource,
   lngToTileX,
   latToTileY,
   tileXToLng,
@@ -36,15 +38,24 @@ import {
 import { gcj02ToBd09, gcj02ToWgs84 } from '../../utils/coordinate'
 
 describe('地图源枚举', () => {
-  it('下拉顺序覆盖十项且不重复', () => {
-    expect(MAP_SOURCE_OPTIONS).toHaveLength(10)
-    expect(new Set(MAP_SOURCE_OPTIONS).size).toBe(10)
+  it('下拉顺序覆盖十一项且不重复', () => {
+    expect(MAP_SOURCE_OPTIONS).toHaveLength(11)
+    expect(new Set(MAP_SOURCE_OPTIONS).size).toBe(11)
     expect(MAP_SOURCE_OPTIONS).toContain('baidu-vector')
     expect(MAP_SOURCE_OPTIONS).toContain('baidu-satellite')
     expect(MAP_SOURCE_OPTIONS).toContain('tencent-vector')
     expect(MAP_SOURCE_OPTIONS).toContain('tencent-satellite')
     expect(MAP_SOURCE_OPTIONS).toContain('cesium')
+    expect(MAP_SOURCE_OPTIONS).toContain('baidu3d')
     expect(MAP_SOURCE_OPTIONS).toContain('none')
+  })
+
+  it('cesium / baidu3d 同属 3D 源，其余非 3D', () => {
+    for (const s of MAP_SOURCE_OPTIONS) {
+      expect(isCesiumSource(s)).toBe(s === 'cesium')
+      expect(isBaidu3dSource(s)).toBe(s === 'baidu3d')
+      expect(is3dSource(s)).toBe(s === 'cesium' || s === 'baidu3d')
+    }
   })
 
   it('2D 引擎与底图类型解析正确', () => {
@@ -70,7 +81,7 @@ describe('地图源枚举', () => {
     expect(layerKindOf('none')).toBeNull()
   })
 
-  it('只有 cesium 是 3D 源', () => {
+  it('只有 cesium 是 Cesium 3D 源', () => {
     for (const s of MAP_SOURCE_OPTIONS) {
       expect(isCesiumSource(s)).toBe(s === 'cesium')
     }

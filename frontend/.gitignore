@@ -41,3 +41,6 @@ coverage
 # Electron
 out/
 app/
+
+# mapv-three static assets copied at build/dev start
+public/mapvthree/

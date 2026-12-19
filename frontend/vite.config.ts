@@ -2,6 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 import { resolveViteDevOptions } from './viteDevOptions'
+import { mapvThreeAssetsPlugin } from './vite-plugin-mapvthree'
 
 /**
  * 桌面壳开发调试：NPT_DESKTOP_DEV_URL 同时由 launcher 与 vite 读取。
@@ -17,7 +18,7 @@ export default defineConfig(({ command }) => {
     // 生产环境由 FastAPI 提供静态文件服务，支持 /assets/ 路径
     // Electron 构建时需单独处理（使用 base: './' 或自定义协议）
     base: '/',
-    plugins: [react()],
+    plugins: [react(), mapvThreeAssetsPlugin()],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),

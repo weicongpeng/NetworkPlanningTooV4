@@ -3,7 +3,7 @@
  * 供参数规划/参数核查等内嵌地图的工具栏使用。
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Check, Globe, Map as MapIcon, Satellite, Square } from 'lucide-react'
+import { Box, Check, Globe, Map as MapIcon, Satellite, Square } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { MAP_SOURCE_OPTIONS, type MapSource } from '../../config/mapSources'
 import { useMapStore } from '../../store/mapStore'
@@ -34,6 +34,7 @@ export function MapSourceSwitch() {
     'tdt-vector': <MapIcon size={14} />,
     'tdt-satellite': <Satellite size={14} />,
     cesium: <Globe size={14} />,
+    baidu3d: <Box size={14} />,
     none: <Square size={14} />,
   }
   const mapSourceLabel: Record<MapSource, string> = {
@@ -45,7 +46,8 @@ export function MapSourceSwitch() {
     'tencent-satellite': t('map.sourceTencentSatellite') || '腾讯卫星图',
     'tdt-vector': t('map.sourceTdtVector') || '天地图矢量图',
     'tdt-satellite': t('map.sourceTdtSatellite') || '天地图卫星图',
-    cesium: t('map.sourceCesium3d') || '3D地图',
+    cesium: t('map.sourceCesium3d') || 'Cesium3D地图',
+    baidu3d: t('map.sourceBaidu3d') || '百度3D地图',
     none: t('map.sourceNone') || '空地图',
   }
 
