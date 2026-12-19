@@ -2988,17 +2988,11 @@ export class SectorSVGLayer extends L.Layer {
     // 获取当前缩放级别用于动态调整渲染质量
     const currentZoom = this.mapInstance ? this.mapInstance.getZoom() : 12
 
-    // 选中红框扇区在高缩放级别也保持粗红边，不被压缩为 0.3px（否则圈选/搜索高亮几乎不可见）
-    const isSelHL = !!(this.selectionHighlightIds && this.selectionHighlightIds.size > 0 && (
-      this.selectionHighlightIds.has(String(sector.id)) ||
-      (sector.siteId && sector.sectorId && this.selectionHighlightIds.has(`${sector.siteId}_${sector.sectorId}`)) ||
-      (sector.name && this.selectionHighlightIds.has(sector.name))
-    ))
-
     // 创建多边形 - PCI模式下禁用平滑处理以提升性能
     const polygon = L.polygon(latLngs, {
       color: strokeColor,
-      weight: (currentZoom >= 17 && !isSelHL) ? 0.3 : strokeWidth,
+      // 边框宽度始终取图形设置值；选中高亮的加粗已体现在 strokeWidth 中，不随缩放改变
+      weight: strokeWidth,
       opacity: 1,
       fillColor: fillColor,
       fillOpacity: fillOpacity,

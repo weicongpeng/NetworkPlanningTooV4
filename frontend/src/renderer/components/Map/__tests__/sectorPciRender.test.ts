@@ -226,3 +226,25 @@ describe('SectorSVGLayer 小区PCI渲染', () => {
     expect(layer.getPciRenderStats()).toBeNull()
   })
 })
+
+describe('SectorSVGLayer 扇区边框宽度', () => {
+  const sector = makeSector('bw1', 'LTE', { displayLat: 31.2, displayLng: 121.5, azimuth: 0 })
+
+  function weightAtZoom(borderWidth: number, zoom: number): number {
+    const layer = setupLayer([sector])
+    layer.setColorOverrides({ fillOpacity: 1, borderWidth })
+    ;(layer as any).mapInstance = { getZoom: () => zoom }
+    return (layer as any)._createSectorPolygon(sector, 100).options.weight
+  }
+
+  it('默认边框宽度为 2px', () => {
+    const layer = setupLayer([sector])
+    expect((layer as any)._sectorBaseStyle(sector).strokeWidth).toBe(2)
+  })
+
+  it('缩放跨过 17 级后仍按用户设置渲染，不压缩为 0.3px', () => {
+    expect(weightAtZoom(5, 12)).toBe(5)
+    expect(weightAtZoom(5, 18)).toBe(5)
+    expect(weightAtZoom(2, 18)).toBe(2)
+  })
+})

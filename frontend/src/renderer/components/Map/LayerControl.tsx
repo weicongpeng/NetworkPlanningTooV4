@@ -1272,14 +1272,14 @@ export function LayerControl({
       const ds = node.type === 'layer-file' ? node.layerFile?.defaultStyle : undefined
       const geomType = node.type === 'layer-file' ? node.layerFile?.type : undefined
       const defaultColor: LayerColorSettings = (node.type === 'sector-layer'
-        // 基站（扇区）图层默认设置：图形透明度 100%、边框宽度 1px（与 SECTOR_CONFIG 默认渲染一致）；
+        // 基站（扇区）图层默认设置：图形透明度 100%、边框宽度 2px（与 SECTOR_CONFIG 默认渲染一致）；
         // 小区PCI渲染默认关闭，开启后 LTE 默认模3、NR 默认模30
         ? {
           // 默认填充色按制式取（与 SECTOR_CONFIG 渲染默认一致：LTE 蓝 / NR 绿），
-          // 否则 NR 图层一保存就被刷成蓝色；不透明度 100%、边框 1px 同口径
+          // 否则 NR 图层一保存就被刷成蓝色；不透明度 100%、边框 2px 同口径
           fillColor: node.sectorLayer?.type === 'NR' ? '#10b981' : 'hsl(var(--primary))',
           fillOpacity: 1,
-          borderWidth: 1,
+          borderWidth: 2,
           borderColor: '#000000',
           pciRenderEnabled: false,
           pciMod: node.sectorLayer?.type === 'NR' ? 30 : 3

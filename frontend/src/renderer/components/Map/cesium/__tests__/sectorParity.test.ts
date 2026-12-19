@@ -171,10 +171,11 @@ describe('扇区配色：默认 100% 不透明，用户保存的设置可覆盖'
     thematic: null,
   } as any)
 
-  it('无用户设置时填充不透明度 = 100%（SECTOR_CONFIG 默认）', () => {
+  it('无用户设置时填充不透明度 = 100%、边框宽度 = 2px（SECTOR_CONFIG 默认）', () => {
     for (const net of ['LTE', 'NR'] as const) {
       const st = resolveSectorStyle(sector({ networkType: net }), ctx(null))
       expect(st.fillOpacity).toBe(1)
+      expect(st.strokeWidth).toBe(2)
     }
   })
 
