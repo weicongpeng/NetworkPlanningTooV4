@@ -103,13 +103,20 @@ def _kpi_block(cell: str, network_type: Optional[str], metrics: List[str],
     gran = granularity or _preferred_granularity(network_type)
 
     def _jobs(g: Optional[str]):
-        return (
+        jobs = [
             ("summary", _plan(metrics, cell=cell, start=start, end=end, granularity=g)),
             ("trend", _plan(metrics, cell=cell, start=start, end=end, granularity=g,
                             dimensions=[{"field": "metric_time", "bucket": "day"}])),
             ("baseline", _plan(metrics, network_type=network_type,
                                start=start, end=end, granularity=g)),
-        )
+        ]
+        if g == "busy_hour":
+            # 小时只用于表头展示真实忙时段，单独轻量取数；不能混进趋势维度，
+            # 否则 chart_spec 会按小时拆成单点 series，折线图变成几个孤立散点。
+            jobs.append(("hours", _plan(
+                metrics[:1], cell=cell, start=start, end=end, granularity=g,
+                dimensions=[{"field": "metric_time", "bucket": "hour"}])))
+        return tuple(jobs)
 
     jobs = _jobs(gran)
     for name, plan in jobs:
@@ -131,14 +138,15 @@ def _kpi_block(cell: str, network_type: Optional[str], metrics: List[str],
         }
         if result.get("recipe"):
             block["recipes"].append(result["recipe"])
-        for chart in (result.get("artifacts") or {}).get("charts") or []:
-            block["charts"].append({"slot": name, **chart})
+        if name != "hours":
+            for chart in (result.get("artifacts") or {}).get("charts") or []:
+                block["charts"].append({"slot": name, **chart})
 
     # 降级：目标粒度下本小区无任何行（如未传忙时工作簿），退回全粒度重跑
     if gran and not (block.get("summary") or {}).get("rows"):
         block["notes"].append(
             f"本小区缺少 {gran} 粒度指标，KPI 降级为全粒度聚合（与规则阈值口径可能不一致）")
-        block.update({"summary": {}, "trend": {}, "baseline": {},
+        block.update({"summary": {}, "trend": {}, "baseline": {}, "hours": {},
                       "charts": [], "recipes": []})
         block.setdefault("notes", [])
         for name, plan in _jobs(None):

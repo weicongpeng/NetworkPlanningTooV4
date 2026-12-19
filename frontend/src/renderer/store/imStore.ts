@@ -233,16 +233,28 @@ interface MessagePage {
   prev_cursor: number | null
 }
 
-/** 乐观消息 id 为负数（临时），按 id 升序会排到列表顶部；把它们排到末尾 */
-function messageOrder(message: ImMessage): number {
-  return message.id > 0 ? message.id : Number.MAX_SAFE_INTEGER + message.id
+/** 按真实时间排序；负数临时 id 不能决定位置，否则失败消息会被钉在列表一端。 */
+function messageTime(message: ImMessage): number {
+  const timestamp = Date.parse(message.created_at)
+  return Number.isFinite(timestamp) ? timestamp : 0
+}
+
+/** 同一毫秒内：服务端消息在前，乐观消息按临时 id 升序（早发的在前）。 */
+function compareMessageId(a: number, b: number): number {
+  if (a > 0 && b <= 0) return -1
+  if (a <= 0 && b > 0) return 1
+  return a - b
 }
 
 function mergeMessages(existing: ImMessage[], incoming: ImMessage[]): ImMessage[] {
   const map = new Map<number, ImMessage>()
   existing.forEach(item => map.set(item.id, item))
   incoming.forEach(item => map.set(item.id, item))
-  const merged = Array.from(map.values()).sort((a, b) => messageOrder(a) - messageOrder(b))
+  const merged = Array.from(map.values()).sort((a, b) => {
+    // 服务端消息仍以权威 id 为准；只在含乐观/失败消息时按时间归位。
+    if (a.id > 0 && b.id > 0) return a.id - b.id
+    return messageTime(a) - messageTime(b) || compareMessageId(a.id, b.id)
+  })
   return merged.length > MESSAGE_WINDOW_SIZE
     ? merged.slice(merged.length - MESSAGE_WINDOW_SIZE)
     : merged

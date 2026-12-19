@@ -72,7 +72,8 @@ const RESULT = {
   results: { too_far: [PAIR_ROW], external_mismatch: [EXTERNAL_ROW] },
 }
 
-const renderPanel = (activeCategory: 'too_far' | 'external_mismatch' | 'none') => {
+const renderPanel = (activeCategory: 'too_far' | 'external_mismatch' | 'none',
+  loadingFlags: { pagedLoading?: boolean; preparing?: boolean } = {}) => {
   const onExportAll = vi.fn()
   const onExportCsv = vi.fn()
   const view = render(
@@ -87,8 +88,8 @@ const renderPanel = (activeCategory: 'too_far' | 'external_mismatch' | 'none') =
       pagedTotal={1}
       pagedPage={1}
       pageSize={200}
-      pagedLoading={false}
-      preparing={false}
+      pagedLoading={loadingFlags.pagedLoading ?? false}
+      preparing={loadingFlags.preparing ?? false}
       onPageChange={vi.fn()}
       onFiltersChange={vi.fn()}
       exportState="idle"
@@ -158,5 +159,11 @@ describe('NeighborCheckResultPanel', () => {
     fireEvent.click(exportButton)
     fireEvent.click(screen.getByRole('button', { name: '全部导出' }))
     expect(onExportAll).toHaveBeenCalledTimes(1)
+  })
+
+  it('明细索引准备中显示转圈提示，不误报无异常', () => {
+    renderPanel('none', { preparing: true })
+    expect(screen.getByText('明细索引构建中，稍后自动加载…')).toBeTruthy()
+    expect(screen.queryByText('未发现邻区配置问题')).toBeNull()
   })
 })

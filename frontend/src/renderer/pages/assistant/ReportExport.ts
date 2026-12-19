@@ -6,11 +6,9 @@ import {
   AlignmentType, BorderStyle, Document, HeadingLevel, ImageRun, Packer, Paragraph,
   Table, TableCell, TableRow, TextRun, WidthType,
 } from 'docx'
-import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { toPng } from 'html-to-image'
 import html2canvas from 'html2canvas'
 import { jsPDF } from 'jspdf'
-import * as XLSX from 'xlsx'
 import type { DiagnosisReport } from '../../services/api'
 
 type Cell = string | number | null | undefined
@@ -254,14 +252,19 @@ export function buildExportContent(report: DiagnosisReport,
     const relations = planning.neighbor_relations
     tables.push({
       title: '邻区关系列表',
-      headers: ['源小区主键', '源小区名称', '目标小区', '邻区主键', '关系类型', '厂家-源', '厂家-目标'],
+      headers: ['源小区主键', '源小区名称', '目标小区', '邻区主键', '关系类型', '厂家-源', '厂家-目标', '源频点-目标频点'],
       rows: relations?.found
-        ? (relations.rows || []).map(n => [
-          n.source_key ?? n.source_site_id, n.source_cell_name, n.cell_name,
-          n.target_key, n.relation_type, n.source_vendor, n.target_vendor,
-        ])
+        ? (relations.rows || []).map(n => {
+          const sourceFreq = String(n.source_frequency ?? '').trim().replace(/\.0+$/, '')
+          const targetFreq = String(n.target_frequency ?? '').trim().replace(/\.0+$/, '')
+          return [
+            n.source_key ?? n.source_site_id, n.source_cell_name, n.cell_name,
+            n.target_key, n.relation_type, n.source_vendor, n.target_vendor,
+            sourceFreq && targetFreq ? `${sourceFreq}>${targetFreq}` : null,
+          ]
+        })
         : [[relations?.message || '未导入网管邻区关系数据',
-          null, null, null, null, null, null]],
+          null, null, null, null, null, null, null]],
     })
   }
   tables.push({
@@ -299,12 +302,15 @@ export function buildExportContent(report: DiagnosisReport,
   }
 }
 
-function dataUrlBytes(dataUrl: string): Uint8Array {
-  const base64 = dataUrl.split(',')[1] || ''
+function base64Bytes(base64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(base64)
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
   return bytes
+}
+
+function dataUrlBytes(dataUrl: string): Uint8Array {
+  return base64Bytes(dataUrl.split(',')[1] || '')
 }
 
 const BODY_SPACING = { after: 120, line: 360 }
@@ -313,75 +319,6 @@ const GRID_LINE = { style: BorderStyle.SINGLE, size: 4, color: 'BFBFBF' }
 const TABLE_BORDERS = {
   top: GRID_LINE, bottom: GRID_LINE, left: GRID_LINE, right: GRID_LINE,
   insideHorizontal: GRID_LINE, insideVertical: GRID_LINE,
-}
-
-export const NEIGHBOR_ATTACHMENT_MARKER = '__NPT_NEIGHBOR_ATTACHMENT__'
-const NEIGHBOR_ATTACHMENT_PART = 'word/embeddings/neighbor_relations.xlsx'
-
-function buildNeighborWorkbook(table: ExportTable): Uint8Array<ArrayBuffer> {
-  const sheet = XLSX.utils.aoa_to_sheet([
-    table.headers,
-    ...table.rows.map(row => row.map(cell => cell ?? '')),
-  ])
-  const book = XLSX.utils.book_new()
-  XLSX.utils.book_append_sheet(book, sheet, '邻区关系')
-  const data = new Uint8Array(XLSX.write(book, {
-    bookType: 'xlsx', type: 'array',
-  }) as ArrayBuffer)
-  const bytes = new Uint8Array(data.byteLength)
-  bytes.set(data)
-  return bytes
-}
-
-function nextRelationshipId(rels: string): string {
-  const ids = Array.from(rels.matchAll(/Id="rId(\d+)"/g), match => Number(match[1]))
-  return `rId${Math.max(0, ...ids) + 1}`
-}
-
-/** 把邻区 XLSX 作为 OLE 表格附件嵌入 docx，正文只保留一个可双击的附件对象。 */
-export function embedNeighborAttachment(docx: ArrayBuffer,
-  table: ExportTable): Uint8Array<ArrayBuffer> {
-  const files = unzipSync(new Uint8Array(docx))
-  const relId = nextRelationshipId(strFromU8(files['word/_rels/document.xml.rels']))
-
-  let documentXml = strFromU8(files['word/document.xml'])
-  const objectXml = '<w:object w:dxaOrig="9360" w:dyaOrig="5400">'
-    + '<v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" '
-    + 'o:preferrelative="t" path="m@4@5l@4@11@9@11@9@5xe" filled="f" stroked="f">'
-    + '<v:stroke joinstyle="miter"/><v:formulas><v:f eqn="if lineDrawn pixelLineWidth 0"/>'
-    + '<v:f eqn="sum @0 1 0"/><v:f eqn="sum 0 0 @1"/><v:f eqn="prod @2 1 2"/>'
-    + '<v:f eqn="prod @3 21600 pixelWidth"/><v:f eqn="prod @3 21600 pixelHeight"/>'
-    + '<v:f eqn="sum @0 0 1"/><v:f eqn="prod @6 1 2"/><v:f eqn="prod @7 21600 pixelWidth"/>'
-    + '<v:f eqn="sum @8 21600 0"/><v:f eqn="prod @7 21600 pixelHeight"/>'
-    + '<v:f eqn="sum @10 21600 0"/></v:formulas>'
-    + '<v:path o:extrusionok="f" gradientshapeok="t" o:connecttype="rect"/></v:shapetype>'
-    + '<v:shape id="_x0000_S1026" type="#_x0000_t75" style="width:460pt;height:220pt" '
-    + 'o:allowincell="f" stroke="t" strokecolor="#7F7F7F">'
-    + '<v:fill color="#F8FAFC"/></v:shape>'
-    + `<o:OLEObject Type="Embed" ProgID="Excel.Sheet.12" ShapeID="_x0000_S1026" `
-    + `DrawAspect="Content" ObjectMode="Once" r:id="${relId}"/></w:object>`
-  documentXml = documentXml.replace(
-    new RegExp(`<w:t[^>]*>${NEIGHBOR_ATTACHMENT_MARKER}</w:t>`), objectXml)
-  files['word/document.xml'] = strToU8(documentXml)
-
-  const relPath = 'word/_rels/document.xml.rels'
-  let rels = strFromU8(files[relPath])
-  rels = rels.replace('</Relationships>',
-    `<Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/package" Target="embeddings/neighbor_relations.xlsx"/></Relationships>`)
-  files[relPath] = strToU8(rels)
-
-  const typesPath = '[Content_Types].xml'
-  let types = strFromU8(files[typesPath])
-  if (!types.includes('Extension="xlsx"')) {
-    types = types.replace('</Types>',
-      '<Default Extension="xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/></Types>')
-  }
-  files[typesPath] = strToU8(types)
-  files[NEIGHBOR_ATTACHMENT_PART] = buildNeighborWorkbook(table)
-  const zipped = zipSync(files, { level: 6 })
-  const output = new Uint8Array(zipped.byteLength)
-  output.set(zipped)
-  return output
 }
 
 /** Word：结构化表格 + 内嵌 PNG，文字可选中 */
@@ -408,16 +345,6 @@ export async function exportReportWord(report: DiagnosisReport, kpi = report.kpi
       addImage(snapshots.mapUrl, '周边扇区地图', 320)
     }
     children.push(new Paragraph({ text: table.title, heading: HeadingLevel.HEADING_2 }))
-    if (table.title === '邻区关系列表') {
-      children.push(new Paragraph({
-        children: [new TextRun({
-          text: `共 ${table.rows.length} 对邻区，完整关系见下表附件（双击打开）`,
-          size: 20,
-        })], spacing: BODY_SPACING,
-      }))
-      children.push(new Paragraph({ text: NEIGHBOR_ATTACHMENT_MARKER, spacing: BODY_SPACING }))
-      return
-    }
     children.push(new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
       borders: TABLE_BORDERS,
@@ -455,10 +382,7 @@ export async function exportReportWord(report: DiagnosisReport, kpi = report.kpi
       children,
     }],
   }))
-  const neighborTable = content.tables.find(table => table.title === '邻区关系列表')
-  const finalBuffer = neighborTable
-    ? embedNeighborAttachment(packed, neighborTable) : packed
-  downloadBlob(new Blob([finalBuffer as BlobPart], {
+  downloadBlob(new Blob([packed as BlobPart], {
     type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   }), `${report.cell_name || 'cell'}_诊断报告.docx`)
 }

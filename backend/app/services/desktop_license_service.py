@@ -180,7 +180,8 @@ class DesktopLicenseService:
                 | (DesktopLicense.hostname.like(like))
             )
         # 历史数据里同账号 + 同机器可能留下共享 / 单机两条记录；管理页已不区分模式，
-        # 这里按 (账号, 机器码) 去重，只展示最新一条，避免管理员重复操作。
+        # 只对 active 行去重。disabled/rejected 等异常状态必须逐条展示，
+        # 否则同机还有一条 active 时禁用行被隐藏，管理员看不到也无法启用。
         rows = sorted(
             query.all(), key=lambda row: (row.status == "active", row.id), reverse=True
         )
@@ -188,7 +189,7 @@ class DesktopLicenseService:
         deduped = []
         for row in rows:
             key = (row.username or row.licensee_username, row.machine_code)
-            if key[1] is not None:
+            if key[1] is not None and row.status == "active":
                 if key in seen:
                     continue
                 seen.add(key)
@@ -425,6 +426,9 @@ class DesktopLicenseService:
             raise DesktopLicenseError(409, f"当前状态不是已禁用：{record.status}")
         record.status = "active" if record.machine_code else "issued"
         record.disabled_at = None
+        # 否则列表仍显示上次的「已被管理员禁用」备注，管理员以为禁用未解除
+        if "禁用" in str(record.review_note or ""):
+            record.review_note = None
         record.updated_at = _iso()
         db.commit()
         db.refresh(record)

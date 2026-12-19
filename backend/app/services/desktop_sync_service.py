@@ -559,6 +559,21 @@ def _pull(
     return {"data_id": data_id, "action": "pull", "rev": server_rev}
 
 
+def _full_params_db_rows_missing(data_id: str) -> bool:
+    """索引说 ready 但本机 SQLite 没有可用工参行（空心条目）。"""
+    from app.core.database import SessionLocal
+    from app.models.database import Site, Workbook
+
+    db = SessionLocal()
+    try:
+        wb = db.query(Workbook).filter(Workbook.id == data_id).first()
+        if wb is None or wb.deleted_at is not None or wb.status != "ready":
+            return True
+        return db.query(Site).filter(Site.workbook_id == data_id).count() == 0
+    finally:
+        db.close()
+
+
 def repair_dataset(data_id: str) -> Dict[str, Any]:
     """共享模式：把某数据集从服务器整包补拉一次（本机镜像数据体缺失/损坏时用）。
 
@@ -614,7 +629,8 @@ def _push(data_id: str, expected_rev: int, changed_at: Optional[str] = None) -> 
         except Exception:
             pass
     rev = int((result or {}).get("rev") or 0)
-    record_synced(data_id, rev)
+    # 用服务器本次更新时间覆盖基线：沿用旧值会让上传端的 LWW 误判（见 record_synced）。
+    record_synced(data_id, rev, server_updated_at=(result or {}).get("updated_at"))
     return {"data_id": data_id, "action": "push", "rev": rev}
 
 
@@ -1021,7 +1037,9 @@ def sync_once() -> Dict[str, Any]:
                 continue
             local_rev = int((local_entry or {}).get("rev") or 0)
             name = (data_service.index.get(data_id) or {}).get("name") or data_id
-            dirty = (local_entry or {}).get("dirty") or local_entry is None
+            # 无 sync_state 记录的存量条目不算本地改动：否则缺 changed_at 时
+            # LWW 无法判定，每个数据集都会落人工冲突、既 pull 也不 push。
+            dirty = bool((local_entry or {}).get("dirty"))
 
             if dirty:
                 # 本地改过：服务器版本也变了 → 按「最后更新时间」自动选边（LWW），
@@ -1070,6 +1088,21 @@ def sync_once() -> Dict[str, Any]:
                 continue
 
             if server_rev == local_rev:
+                # 两边修订号相同不代表本机数据体还在：历史竞态可能留下
+                # 「index ready + DB 无站点行」的空心条目，此时必须强制重拉一次。
+                local_entry = data_service.index.get(data_id) or {}
+                is_full = (local_entry.get("fileType") == "full_params"
+                           or item.get("fileType") == "full_params")
+                if is_full and _full_params_db_rows_missing(data_id):
+                    try:
+                        _pull(data_id, user, city, operator, server_rev, server_updated_at)
+                        summary["pulled"] += 1
+                        summary.setdefault("details", []).append({
+                            "name": name, "action": "pull-repair",
+                            "note": "本机工参数据体缺失，已按修订号强制重拉",
+                        })
+                    except Exception as exc:  # noqa: BLE001
+                        summary["errors"].append(f"修复「{name}」失败：{exc}")
                 continue  # 两边都没动
 
             try:

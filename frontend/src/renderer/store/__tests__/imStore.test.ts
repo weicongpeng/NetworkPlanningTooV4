@@ -127,6 +127,25 @@ describe('imStore', () => {
     expect(list[0].content_text).toBe('重试消息')
   })
 
+  it('失败消息留在原时间位置，后续新消息排在其后', async () => {
+    localStorage.setItem('auth-storage', JSON.stringify({ state: { user: { id: 1 } } }))
+    const failedMessage: ImMessage = {
+      ...message(-123456, '失败消息'),
+      created_at: new Date(Date.now() - 60000).toISOString(),
+      pending: false, failed: true,
+    }
+    useImStore.setState({ activeConversationId: 7, messages: { 7: [failedMessage] } })
+    vi.mocked(imApi.send).mockResolvedValue({
+      success: true, data: { ...message(31, '新消息'),
+        created_at: new Date().toISOString() },
+    } as any)
+
+    expect(await useImStore.getState().sendText('新消息')).toBe(true)
+    const list = useImStore.getState().messages[7]
+    expect(list.map(m => m.content_text)).toEqual(['失败消息', '新消息'])
+    expect(list[0].failed).toBe(true)
+  })
+
   it('在线状态事件同时更新 online / 通讯录 / 单聊会话', () => {
     useImStore.setState({
       contacts: { users: [{ id: 5, username: 'bob', is_online: false, city: '', operator: '' }],

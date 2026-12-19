@@ -26,9 +26,10 @@ vi.mock('../../../services/api', () => ({
   },
 }))
 
+import { useAuthStore } from '../../../store/authStore'
 import { useImStore } from '../../../store/imStore'
 import { ImSidebar } from '../ImSidebar'
-import type { ImContactsData, ImGroup, ImUser } from '../types'
+import type { ImContactsData, ImConversation, ImGroup, ImUser } from '../types'
 
 const joinedGroup: ImGroup = {
   id: 6, kind: 'custom_group', name: '三网沟通群', member_count: 3,
@@ -69,6 +70,28 @@ function resetStore(openGroup: () => Promise<boolean> = async () => true) {
 /** 永不返回的 Promise：用来证明点击后不再等待网络请求 */
 function never<T>(): Promise<T> {
   return new Promise<T>(() => {})
+}
+
+const conversation: ImConversation = {
+  id: 5, kind: 'direct', name: null, group_key: null,
+  other_user: { id: 11, username: 'zhangsan', nickname: '张三', is_online: true },
+  member_count: 2,
+  last_message: {
+    id: 1, kind: 'text', preview: '上一条已发送消息', sender_id: 11,
+    sender_name: '张三', created_at: '2026-11-24T15:53:00Z',
+  },
+  last_message_at: '2026-11-24T15:53:00Z', unread: 0, muted: false,
+}
+
+/** 切到消息 Tab 并布置一个会话与草稿；currentUser 用 im_user_id=100 对应草稿分桶。 */
+function resetToMessages(drafts: Record<number, Record<number, string>>) {
+  useAuthStore.setState({ user: { id: 100, im_user_id: 100 } } as never)
+  useImStore.setState({
+    activeTab: 'messages',
+    conversations: [conversation],
+    drafts,
+    online: {},
+  } as unknown as Partial<ReturnType<typeof useImStore.getState>>)
 }
 
 describe('协作沟通通讯录', () => {
@@ -114,5 +137,34 @@ describe('协作沟通通讯录', () => {
     fireEvent.click(screen.getByText('张三'))
     expect(onOpenChat).toHaveBeenCalledTimes(1)
     expect(openDirect).toHaveBeenCalledWith(11)
+  })
+})
+
+describe('会话列表草稿标识', () => {
+  it('有未发送草稿时显示红色 [草稿] 与内容，并覆盖最后一条消息预览', () => {
+    resetToMessages({ 100: { 5: '待发送的内容' } })
+    render(<ImSidebar onOpenChat={vi.fn()} />)
+    const label = screen.getByText('[草稿]')
+    expect(label.className).toContain('text-red-500')
+    expect(label.parentElement?.textContent).toBe('[草稿]待发送的内容')
+    expect(screen.queryByText('上一条已发送消息')).toBeNull()
+  })
+
+  it('草稿只取当前账号分桶，其它账号的草稿不显示', () => {
+    resetToMessages({ 999: { 5: '别人的草稿' } })
+    render(<ImSidebar onOpenChat={vi.fn()} />)
+    expect(screen.queryByText(/草稿/)).toBeNull()
+    expect(screen.getByText('上一条已发送消息')).toBeTruthy()
+  })
+
+  it('草稿换行折叠为空格，纯空白草稿不显示标识', () => {
+    resetToMessages({ 100: { 5: '第一行\n第二行' } })
+    const { rerender } = render(<ImSidebar onOpenChat={vi.fn()} />)
+    expect(screen.getByText('[草稿]').parentElement?.textContent).toBe('[草稿]第一行 第二行')
+
+    useImStore.setState({ drafts: { 100: { 5: '   \n  ' } } } as never)
+    rerender(<ImSidebar onOpenChat={vi.fn()} />)
+    expect(screen.queryByText(/\[草稿\]/)).toBeNull()
+    expect(screen.getByText('上一条已发送消息')).toBeTruthy()
   })
 })

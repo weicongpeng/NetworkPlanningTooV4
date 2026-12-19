@@ -109,10 +109,11 @@ def test_vendor_and_full_count_from_query(env):
     db = env["session"]()
     src = db.query(Sector).filter(Sector.name == "小区A").first()
     src.first_group = "电信中兴"
+    src.frequency = 1870.0
     for i in range(3):
         db.add(Sector(workbook_id="wb-full", user_id=1, city=CITY, operator=OPERATOR,
                       site_id_fk=src.site_id_fk, sector_id=f"541028_2{i}",
-                      name=f"邻区{i}", first_group="电信华为"))
+                      name=f"邻区{i}", first_group="电信华为", frequency=874.2))
     db.commit()
     db.close()
     for i in range(3):
@@ -125,13 +126,44 @@ def test_vendor_and_full_count_from_query(env):
     assert len(full["neighbors"]) == 3
     assert full["neighbors"][0]["source_vendor"] == "电信中兴"
     assert full["neighbors"][0]["target_vendor"] == "电信华为"
+    assert full["neighbors"][0]["source_frequency"] == "1870"
+    assert full["neighbors"][0]["target_frequency"] == "874.2"
+
+
+def test_report_vendors_backfilled_from_current_workparams(env):
+    """历史报告快照里厂家/频点为空时，读取时按当前全量工参回填。"""
+    from app.services.assistant import neighbor_query
+
+    db = env["session"]()
+    src = db.query(Sector).filter(Sector.name == "小区A").first()
+    src.first_group = "电信中兴"
+    src.frequency = 1870.0
+    db.add(Sector(workbook_id="wb-full", user_id=1, city=CITY, operator=OPERATOR,
+                  site_id_fk=src.site_id_fk, sector_id="541028_20",
+                  name="邻区0", first_group="电信华为", frequency=874.2))
+    db.commit()
+    db.close()
+
+    report = {"planning": {"neighbor_relations": {"rows": [
+        {"source_cell_name": "小区A", "cell_name": "邻区0"},
+        {"source_cell_name": "小区A", "cell_name": "不在工参"},
+    ]}}}
+    neighbor_query.fill_report_vendors(report, FakeUser())
+    first, second = report["planning"]["neighbor_relations"]["rows"]
+    assert first["source_vendor"] == "电信中兴"
+    assert first["target_vendor"] == "电信华为"
+    assert first["source_frequency"] == "1870"
+    assert first["target_frequency"] == "874.2"
+    assert second["target_vendor"] is None
+    assert second["target_frequency"] is None
 
 
 def test_diagnosis_slot_uses_nms_neighbors(env):
     """诊断邻区槽位：有网管邻区时 source=nms，报告行含关系类型与主键。"""
     from app.services.assistant.diagnosis import collector, report_schema
     _nbr(env, source_cell_name="小区A", source_enb_id="541028", source_cell_id="16",
-         target_cell_name="小区B", target_enb_id="541341", target_cell_id="16")
+         target_cell_name="小区B", target_enb_id="541341", target_cell_id="16",
+         source_frequency="1870", target_frequency="874.2")
     collected = collector.collect("小区A", "LTE", user=FakeUser())
     assert collected["neighbors"].get("source") == "nms"
     slot = report_schema._neighbors(collected)
@@ -140,6 +172,8 @@ def test_diagnosis_slot_uses_nms_neighbors(env):
     assert slot["rows"][0]["target_key"] == "541341_16"
     assert slot["rows"][0]["source_key"] == "541028_16"
     assert slot["rows"][0]["source_cell_name"] == "小区A"
+    assert slot["rows"][0]["source_frequency"] == "1870"
+    assert slot["rows"][0]["target_frequency"] == "874.2"
 
 
 def test_nr_source_key_includes_plmn(env):

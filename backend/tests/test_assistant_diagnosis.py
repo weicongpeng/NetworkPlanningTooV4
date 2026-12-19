@@ -99,6 +99,16 @@ def test_report_has_all_fixed_slots_and_numbers_match_tools(diag_db):
     assert row["value"] == pytest.approx(expected)
     assert report["alarms"]["available"] is False   # 未导入告警，显式占位
     assert report["params"]["found"] is False
+    # 忙时口径：时段取自数据自带的小时桶，不编造固定窗口
+    assert report["kpi"]["granularity"] == "busy_hour"
+    trend_row = report["kpi"]["trend"][0]
+    assert trend_row["时间(小时)"].endswith("00:00")
+    assert trend_row["忙时时段"] == "00:00-01:00"
+    # 忙时段不能把折线图拆成按小时的单点 series
+    trend_chart = next(c for c in report["kpi"]["charts"] if c.get("slot") == "trend")
+    metric_names = {r["name"] for r in report["kpi"]["rows"]}
+    assert trend_chart["series"]
+    assert all(series["name"] in metric_names for series in trend_chart["series"])
 
 
 def test_rules_hit_and_threshold_status_draft(diag_db):
@@ -129,7 +139,7 @@ def test_report_persisted_and_group_isolated(diag_db):
 
 
 def test_im_report_endpoint_uses_relay_in_shared_desktop(diag_db, monkeypatch):
-    """IM 分享的报告在桌面共享模式必须回服务器读，不能查本机库。"""
+    """桌面共享模式的报告读取必须回服务器（本机库不同步 assistant_reports）。"""
     import asyncio
 
     from app.api.v1.endpoints import assistant
@@ -154,8 +164,84 @@ def test_im_report_endpoint_uses_relay_in_shared_desktop(diag_db, monkeypatch):
     calls.clear()
     result = asyncio.run(assistant.get_report(
         report["report_id"], from_im=0, current_user=FakeUser()))
-    assert calls == []
+    assert calls == [("assistant_report_get", {"report_id": report["report_id"]})]
     assert result["report_id"] == report["report_id"]
+
+
+def test_assistant_endpoints_relay_in_shared_desktop(diag_db, monkeypatch):
+    """共享桌面模式的诊断/KPI/规则配置必须回服务器，不能用本机空库。"""
+    import asyncio
+
+    from app.api.v1.endpoints import assistant
+    from app.services import im_desktop_proxy, im_ops
+
+    expected_ops = {
+        "assistant_reports_list", "assistant_diagnose", "assistant_kpi", "assistant_rules_list",
+        "assistant_rule_update", "assistant_rule_reset",
+        "assistant_planning_config_get", "assistant_planning_config_update",
+        "assistant_planning_config_reset",
+    }
+    assert expected_ops <= set(im_ops.OPS)
+
+    calls = []
+    replies = {
+        "assistant_reports_list": [{"report_id": 1, "cell_name": CELL}],
+        "assistant_diagnose": {"ok": True, "cell_name": CELL},
+        "assistant_kpi": {"rows": [{"name": "x", "value": 1}]},
+        "assistant_rules_list": [],
+        "assistant_rule_update": [],
+        "assistant_rule_reset": [],
+        "assistant_planning_config_get": {"pci_reuse_distance_macro_m": 1000},
+        "assistant_planning_config_update": {"pci_reuse_distance_macro_m": 500},
+        "assistant_planning_config_reset": {"pci_reuse_distance_macro_m": 1000},
+    }
+
+    def fake_forward(op, args, timeout=None):
+        calls.append((op, args, timeout))
+        return replies[op]
+
+    monkeypatch.setattr(im_desktop_proxy, "is_shared_desktop", lambda: True)
+    monkeypatch.setattr(im_desktop_proxy, "forward", fake_forward)
+    user = FakeUser()
+
+    listed = asyncio.run(assistant.list_reports(current_user=user))
+    assert listed["data"][0]["cell_name"] == CELL
+    report = asyncio.run(assistant.diagnose(
+        {"cell_name": CELL, "start": "2026-12-01"}, current_user=user))
+    assert report["success"] is True and report["cell_name"] == CELL
+    kpi = asyncio.run(assistant.recompute_kpi(
+        {"cell_name": CELL, "granularity": "busy_hour"}, current_user=user))
+    assert kpi["kpi"]["rows"][0]["value"] == 1
+    assert asyncio.run(assistant.list_rules(current_user=user))["data"] == []
+    assert asyncio.run(assistant.get_planning_config(current_user=user))["data"][
+        "pci_reuse_distance_macro_m"] == 1000
+    assert asyncio.run(assistant.update_rule(
+        "lte_drop_high", {"enabled": False}, current_user=user))["data"] == []
+    assert asyncio.run(assistant.reset_rule("lte_drop_high", current_user=user))["data"] == []
+    assert asyncio.run(assistant.update_planning_config(
+        {"pci_reuse_distance_macro_m": 500}, current_user=user))["data"][
+            "pci_reuse_distance_macro_m"] == 500
+    assert asyncio.run(assistant.reset_planning_config(current_user=user))["data"][
+        "pci_reuse_distance_macro_m"] == 1000
+
+    assert [c[0] for c in calls] == [
+        "assistant_reports_list", "assistant_diagnose", "assistant_kpi", "assistant_rules_list",
+        "assistant_planning_config_get", "assistant_rule_update", "assistant_rule_reset",
+        "assistant_planning_config_update", "assistant_planning_config_reset",
+    ]
+
+
+def test_get_report_backfills_neighbor_vendors(diag_db, monkeypatch):
+    """读取历史报告时按当前工参回填邻区厂家。"""
+    from app.services.assistant import neighbor_query
+    from app.services.assistant.diagnosis import service
+
+    report = _build(diag_db)
+    calls = []
+    monkeypatch.setattr(neighbor_query, "fill_report_vendors",
+                        lambda r, user=None: calls.append(r.get("report_id")))
+    got = service.get_report(report["report_id"], FakeUser())
+    assert got["ok"] and calls == [report["report_id"]]
 
 
 def test_unknown_cell_is_reported_with_candidates(diag_db):
@@ -163,6 +249,17 @@ def test_unknown_cell_is_reported_with_candidates(diag_db):
 
     result = service.build_report("不存在的超长小区名XYZ", user=FakeUser(), use_llm=False)
     assert result["ok"] is False and result["found"] is False
+
+
+def test_evidence_percent_uses_two_decimals_and_integer_extremes():
+    """规则证据百分比：13.22%，0%，100%，与报告页一致。"""
+    from app.services.assistant.diagnosis import report_schema
+
+    fmt = report_schema._fmt_evidence_value
+    assert fmt({"value": 13.2217, "unit": "percent"}) == "13.22%"
+    assert fmt({"value": 0, "unit": "percent"}) == "0%"
+    assert fmt({"value": 100, "unit": "%"}) == "100%"
+    assert fmt({"value": -116.3042, "unit": "dBm"}).startswith("-116.30")
 
 
 def test_markdown_export_contains_all_slots(diag_db):
@@ -423,6 +520,93 @@ def test_narrative_rejects_unhit_evidence_as_exception():
     wrong = "F1 LTE上行干扰偏高（载波平均噪声干扰-117.432dBm超-105dBm门槛）"
     assert narrative._validate([wrong], findings) is not None
     assert narrative._validate(["F1 LTE上行干扰偏高，依据 K2"], findings) is None
+
+
+def test_zero_hits_never_call_llm_for_conclusion(monkeypatch):
+    """0 命中时结论只能是模板，不能让 LLM 拿正常指标的基线编造命中。"""
+    from app.services.assistant import llm_client
+    from app.services.assistant.diagnosis import narrative
+
+    calls = []
+
+    def _fake_chat(*args, **kwargs):
+        calls.append(1)
+        return {"content": json.dumps({
+            "conclusion": "命中：E-RAB掉话率异常，实测 0.0232% 高于基线 0.0173%（lower_better 方向）",
+            "suggestions": [],
+        }, ensure_ascii=False)}
+
+    monkeypatch.setattr(llm_client, "is_configured", lambda: True)
+    monkeypatch.setattr(llm_client, "chat", _fake_chat)
+
+    findings = [{
+        "id": "F1", "scene": "LTE 掉话率偏高", "status": "ok", "status_label": "未见异常",
+        "severity": "high", "evidence": [{
+            "id": "K1", "metric_id": "lte_erab_drop_rate", "label": "E-RAB掉话率",
+            "value": 0.0232, "threshold": 1.0, "baseline": 0.0173, "hit": False,
+            "op": ">", "unit": "percent",
+        }], "root_causes": [], "suggestions": [], "references": [],
+    }]
+    report = {"cell_name": "A1", "network_type": "LTE", "kpi": {"rows": []}}
+    result = narrative.compose(report, findings, model="fake")
+    assert calls == []
+    assert result["source"] == "template"
+    assert result["conclusion"] == "未命中预设异常规则。"
+    assert "0.0173" not in result["conclusion"]
+
+
+def test_narrative_rejects_unhit_baseline_as_evidence():
+    """未命中证据的 value+baseline 不能作为异常依据（复现截图误判）。"""
+    from app.services.assistant.diagnosis import narrative
+
+    findings = [{
+        "id": "F1", "scene": "LTE 掉话率偏高", "status": "hit", "severity": "high",
+        "evidence": [
+            {"id": "K1", "value": 0.0232, "threshold": 1.0, "baseline": 0.0173,
+             "hit": False, "op": ">", "label": "E-RAB掉话率", "unit": "percent",
+             "metric_id": "lte_erab_drop_rate"},
+            {"id": "K2", "value": 19.0, "threshold": 5.0, "hit": True, "op": ">",
+             "label": "PUSCH上行SINR小于2占比", "unit": "%", "metric_id": "x"},
+        ],
+    }]
+    wrong = "命中 E-RAB掉话率异常，实测 0.0232% 高于基线 0.0173%"
+    assert narrative._validate([wrong], findings) is not None
+    assert narrative._validate(["F1 LTE掉话率偏高，依据 K2"], findings) is None
+
+
+def test_compose_payload_hides_baseline_and_direction(monkeypatch):
+    """给 LLM 的 KPI 上下文不含 baseline/direction，杜绝基线比较。"""
+    from app.services.assistant import llm_client
+    from app.services.assistant.diagnosis import narrative
+
+    captured = {}
+
+    def _fake(messages, tools=None, temperature=0.1):
+        captured["payload"] = json.loads(messages[-1]["content"])
+        return {"content": json.dumps({"conclusion": "命中 F1", "suggestions": []},
+                                      ensure_ascii=False)}
+
+    monkeypatch.setattr(llm_client, "is_configured", lambda: True)
+    monkeypatch.setattr(llm_client, "chat", _fake)
+
+    findings = [{
+        "id": "F1", "scene": "掉话率偏高", "status": "hit", "severity": "high",
+        "evidence": [{"id": "K1", "value": 5.0, "threshold": 1.0, "hit": True,
+                      "op": ">", "label": "掉话率", "unit": "percent",
+                      "metric_id": "lte_erab_drop_rate"}],
+        "root_causes": [], "suggestions": [], "references": [],
+    }]
+    report = {
+        "cell_name": "A1", "network_type": "LTE",
+        "kpi": {"rows": [{"metric_id": "lte_erab_drop_rate", "name": "E-RAB掉话率",
+                          "value": 0.0232, "baseline": 0.0173,
+                          "direction": "lower_better", "unit": "percent"}]},
+    }
+    narrative.compose(report, findings, model="fake")
+    assert captured["payload"]["kpi_rows"] == [{
+        "metric_id": "lte_erab_drop_rate", "name": "E-RAB掉话率",
+        "value": 0.0232, "unit": "percent",
+    }]
 
 
 def test_balanced_dual_carriers_still_get_direction(diag_db):

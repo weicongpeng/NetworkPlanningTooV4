@@ -273,6 +273,109 @@ def op_assistant_report_get(db: Session, user_id: int, *, report_id: int, **_: A
     return report
 
 
+def _assistant_relay_user(db: Session, user_id: int):
+    from fastapi import HTTPException
+
+    from app.models.database import User
+
+    user = db.query(User).filter(User.id == int(user_id)).first()
+    if user is None:
+        raise HTTPException(status_code=404, detail="IM_RELAY_NO_USER")
+    return user
+
+
+def op_assistant_reports_list(db: Session, user_id: int, *,
+                              cell_name: str | None = None, limit: int = 50, **_: Any) -> list:
+    """桌面共享模式的历史报告清单：服务器库才保存同组报告。"""
+    from app.services.assistant.diagnosis import service as diagnosis_service
+
+    return diagnosis_service.list_reports(
+        _assistant_relay_user(db, user_id), cell_name, int(limit))
+
+
+def op_assistant_diagnose(db: Session, user_id: int, *, cell_name: str,
+                          start: str | None = None, end: str | None = None, **_: Any) -> dict:
+    """桌面共享模式生成诊断报告：用服务器数据和真实用户组取数。"""
+    from fastapi import HTTPException
+
+    from app.services.assistant.diagnosis import service as diagnosis_service
+
+    if not str(cell_name or "").strip():
+        raise HTTPException(status_code=400, detail="缺少小区名称")
+    return diagnosis_service.build_report(
+        str(cell_name).strip(), _assistant_relay_user(db, user_id), start, end)
+
+
+def op_assistant_kpi(db: Session, user_id: int, *, cell_name: str, granularity: str,
+                     start: str | None = None, end: str | None = None, **_: Any) -> dict:
+    from fastapi import HTTPException
+
+    from app.services.assistant.diagnosis import service as diagnosis_service
+
+    if not str(cell_name or "").strip():
+        raise HTTPException(status_code=400, detail="缺少小区名称")
+    if granularity not in ("busy_hour", "day"):
+        raise HTTPException(status_code=400, detail="指标口径仅支持 busy_hour 或 day")
+    return diagnosis_service.recompute_kpi(
+        str(cell_name).strip(), granularity, _assistant_relay_user(db, user_id), start, end)
+
+
+def op_assistant_rules_list(db: Session, user_id: int, **_: Any) -> list:
+    from app.services.assistant import rule_admin
+
+    _assistant_relay_user(db, user_id)
+    return rule_admin.list_rules()
+
+
+def op_assistant_rule_update(db: Session, user_id: int, *, rule_id: str,
+                             patch: Dict[str, Any], **_: Any) -> list:
+    from fastapi import HTTPException
+
+    from app.services.assistant import rule_admin
+
+    _assistant_relay_user(db, user_id)
+    try:
+        return rule_admin.update_rule(str(rule_id), patch or {})
+    except KeyError:
+        raise HTTPException(status_code=404, detail="规则不存在，仅支持调整内置规则")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+def op_assistant_rule_reset(db: Session, user_id: int, *, rule_id: str, **_: Any) -> list:
+    from app.services.assistant import rule_admin
+
+    _assistant_relay_user(db, user_id)
+    return rule_admin.reset_rule(str(rule_id))
+
+
+def op_assistant_planning_config_get(db: Session, user_id: int, **_: Any) -> dict:
+    from app.services.assistant import planning_config
+
+    _assistant_relay_user(db, user_id)
+    return planning_config.get_config()
+
+
+def op_assistant_planning_config_update(db: Session, user_id: int,
+                                        patch: Dict[str, Any], **_: Any) -> dict:
+    from fastapi import HTTPException
+
+    from app.services.assistant import planning_config
+
+    _assistant_relay_user(db, user_id)
+    try:
+        return planning_config.update_config(patch or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+def op_assistant_planning_config_reset(db: Session, user_id: int, **_: Any) -> dict:
+    from app.services.assistant import planning_config
+
+    _assistant_relay_user(db, user_id)
+    return planning_config.reset_config()
+
+
 OPS: Dict[str, Callable] = {
     "list_conversations": op_list_conversations,
     "get_conversation": op_get_conversation,
@@ -301,6 +404,15 @@ OPS: Dict[str, Callable] = {
     "attachment_download": op_attachment_download,
     "attachment_urls": op_attachment_urls,
     "assistant_report_get": op_assistant_report_get,
+    "assistant_reports_list": op_assistant_reports_list,
+    "assistant_diagnose": op_assistant_diagnose,
+    "assistant_kpi": op_assistant_kpi,
+    "assistant_rules_list": op_assistant_rules_list,
+    "assistant_rule_update": op_assistant_rule_update,
+    "assistant_rule_reset": op_assistant_rule_reset,
+    "assistant_planning_config_get": op_assistant_planning_config_get,
+    "assistant_planning_config_update": op_assistant_planning_config_update,
+    "assistant_planning_config_reset": op_assistant_planning_config_reset,
 }
 
 

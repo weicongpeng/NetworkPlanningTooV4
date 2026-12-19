@@ -1,9 +1,10 @@
 /** 诊断报告消息：气泡内只显示摘要，点击后才按需加载并展开完整报告。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 const mocks = vi.hoisted(() => ({
   getReport: vi.fn(),
+  getSharedReportData: vi.fn(),
   desktopMode: { value: false },
 }))
 
@@ -23,7 +24,12 @@ vi.mock('react-i18next', () => ({
   }),
 }))
 
-vi.mock('../../../services/api', () => ({ assistantApi: { getReport: mocks.getReport } }))
+vi.mock('../../../services/api', () => ({
+  assistantApi: {
+    getReport: mocks.getReport,
+    getSharedReportData: mocks.getSharedReportData,
+  },
+}))
 vi.mock('../../../store/authStore', () => ({
   useAuthStore: (selector: (state: { desktopMode: boolean }) => unknown) =>
     selector({ desktopMode: mocks.desktopMode.value }),
@@ -42,6 +48,7 @@ describe('ImReportCard 摘要与展开', () => {
   beforeEach(() => {
     mocks.desktopMode.value = false
     mocks.getReport.mockReset()
+    mocks.getSharedReportData.mockReset()
   })
   afterEach(() => { vi.clearAllMocks() })
 
@@ -58,6 +65,23 @@ describe('ImReportCard 摘要与展开', () => {
 
     fireEvent.click(screen.getByTitle('关闭'))
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('带分享令牌时在应用内弹层打开快照，不跳浏览器', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const token = 'abcDEF123456ghijkLMNOP78'
+    mocks.getSharedReportData.mockResolvedValue({
+      success: true, data: { report: { cell_name: 'A1' }, view_state: {} },
+    })
+    render(<ImReportCard contentText={JSON.stringify({ report_id: 7, cell_name: 'A1', share_token: token })} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /诊断报告 · A1/ }))
+    const detail = await screen.findByTestId('report-detail')
+    expect(detail.textContent).toBe('A1')
+    expect(mocks.getSharedReportData).toHaveBeenCalledWith(token)
+    expect(open).not.toHaveBeenCalled()
+    expect(mocks.getReport).not.toHaveBeenCalled()
+    open.mockRestore()
   })
 
   it('业务失败也结束加载态并提示不可用', async () => {

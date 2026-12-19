@@ -5,6 +5,7 @@ import { ProtectedRoute } from './components/ProtectedRoute'
 import { AuthGuard } from './components/AuthGuard'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LoadingSpinner } from './components/LoadingSpinner'
+import { SharedReportPage } from './pages/SharedReportPage'
 import { HomePage } from './pages/HomePage'
 import {
   DataPage,
@@ -33,6 +34,14 @@ import { useAuthStore } from './store/authStore'
 import { saveLastRoute } from './utils/lastRoute'
 import { WindowTitleBar } from './components/WindowTitleBar'
 import { enableTableColumnResize } from './utils/tableColumnResize'
+
+/** 匿名分享页不需要应用外壳（侧边栏/IM/授权门禁），单独渲染 */
+function SharedRouteGate({ children }: { children: React.ReactNode }) {
+  const location = useLocation()
+  if (!location.pathname.startsWith('/shared-report/')) return <>{children}</>
+  const token = location.pathname.slice('/shared-report/'.length).split('/')[0]
+  return <SharedReportPage token={token} />
+}
 
 /** 记录已登录用户当前所在页面，重新登录后可恢复到该页面 */
 function LastRouteTracker() {
@@ -67,6 +76,7 @@ function App() {
         <WindowTitleBar />
         <div className="min-h-0 flex-1">
           <LastRouteTracker />
+          <SharedRouteGate>
           <AuthGuard>
         {/* 顶层错误边界：页面渲染抛错时给出可恢复界面，不再整树卸载白屏 */}
         <ErrorBoundary>
@@ -244,6 +254,7 @@ function App() {
           </MainLayout>
         </ErrorBoundary>
       </AuthGuard>
+          </SharedRouteGate>
         </div>
       </div>
     </Router>

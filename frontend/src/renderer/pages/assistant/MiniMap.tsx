@@ -14,9 +14,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { assistantApi, type MapSector } from '../../services/api'
+import { assistantApi, type MapSector, type NearbyMapResponse } from '../../services/api'
 import { wgs84ToGcj02 } from '../../utils/coordinate'
 import { buildPciModPalette, getPciModColor, type PciMod } from '../../utils/pciModColor'
+
+export function filterSectorsByNetwork<T extends { network_type?: string | null }>(
+  sectors: T[], types: Record<string, boolean>): T[] {
+  return sectors.filter(s => types[s.network_type || ''] !== false)
+}
 
 type ColorMode = 'net' | 'mod3' | 'mod30'
 type MapStyle = 'normal' | 'satellite'
@@ -89,32 +94,54 @@ function fullTooltip(s: MapSector): string {
   return rows.join('<br/>')
 }
 
-export function MiniMap({ cellName }: { cellName: string }) {
+export interface MapViewState { center: [number, number]; zoom: number }
+
+export function MiniMap({ cellName, initialView, onViewChange, initialNetworkTypes,
+  onNetworkTypesChange, initialNearbyData, onNearbyData }: {
+  cellName: string
+  initialView?: MapViewState | null
+  onViewChange?: (view: MapViewState) => void
+  initialNetworkTypes?: Record<string, boolean> | null
+  onNetworkTypesChange?: (types: Record<string, boolean>) => void
+  /** 分享页用快照数据渲染，匿名访问无需 /assistant/map/nearby 鉴权 */
+  initialNearbyData?: NearbyMapResponse | null
+  onNearbyData?: (data: NearbyMapResponse) => void
+}) {
   const { t } = useTranslation()
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
+  const appliedInitialViewRef = useRef(false)
   const layerRef = useRef<L.LayerGroup | null>(null)
   const labelLayerRef = useRef<L.LayerGroup | null>(null)
   const normalTileRef = useRef<L.TileLayer | null>(null)
   const satTileRef = useRef<L.TileLayer | null>(null)
 
   const [sectors, setSectors] = useState<MapSector[]>([])
+  const [networkTypes, setNetworkTypes] = useState<Record<string, boolean>>(
+    initialNetworkTypes ?? { LTE: true, NR: true })
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
   const [noData, setNoData] = useState(false)
-  const [radius, setRadius] = useState(1)
+  const [radius, setRadius] = useState(
+    initialNearbyData?.radius_km && initialNearbyData.radius_km > 0
+      ? initialNearbyData.radius_km : 1)
   const [colorMode, setColorMode] = useState<ColorMode>('net')
   const [mapStyle, setMapStyle] = useState<MapStyle>('normal')
   const [fullscreen, setFullscreen] = useState(false)
   // 标签字段开关：每个标签只显示单个字段的内容（小区名 / 频点 / PCI）
   const [labels, setLabels] = useState({ showName: true, showFreq: false, showPci: false })
+  const visibleSectors = useMemo(
+    () => filterSectorsByNetwork(sectors, networkTypes), [sectors, networkTypes])
 
   // 初始化地图（只一次）。地图在 <details> 折叠时容器尺寸为 0，
   // 用 ResizeObserver 在展开/尺寸变化时 invalidateSize，纠正瓦片与视野。
   useEffect(() => {
-    if (!containerRef.current || mapRef.current) return
-    const map = L.map(containerRef.current, {
+    const container = containerRef.current
+    if (!container || mapRef.current) return
+    const map = L.map(container, {
       center: [23.75, 114.7], zoom: 15, zoomControl: true, attributionControl: false,
+      // 滚轮默认只滚动整页：光标经过报告内嵌地图时不应误缩放，点击地图后才接管滚轮
+      scrollWheelZoom: false,
     })
     // 卫星层只创建不入图；切换时 addLayer/removeLayer，避免两层同时请求瓦片
     normalTileRef.current = L.tileLayer(TILE_URL, { subdomains: ['1', '2', '3', '4'] }).addTo(map)
@@ -122,26 +149,41 @@ export function MiniMap({ cellName }: { cellName: string }) {
     layerRef.current = L.layerGroup().addTo(map)
     mapRef.current = map
     // 导出快照用：暴露地图实例与纠偏后的扇区几何，避免截图时反推 DOM 变换
-    ;(containerRef.current as any).__nptMapSnapshot = {
+    ;(container as any).__nptMapSnapshot = {
       map, sectors: [], targetColor: TARGET_COLOR, tileUrl: TILE_URL,
     }
 
+    // 滚轮缩放需先点击地图激活；光标移出地图即失活，保证随后滚动页面不再缩放地图
+    const onMapClick = () => map.scrollWheelZoom.enable()
+    const onContainerLeave = () => map.scrollWheelZoom.disable()
+    map.on('click', onMapClick)
+    container.addEventListener('mouseleave', onContainerLeave)
+
     const ro = new ResizeObserver(() => {
       // 容器从 0 变为可见（details 展开）或窗口缩放时重算尺寸
-      if (containerRef.current && containerRef.current.clientHeight > 0) {
+      if (container.clientHeight > 0) {
         map.invalidateSize()
       }
     })
-    ro.observe(containerRef.current)
+    ro.observe(container)
 
     // 全屏状态变化（用户按 Esc 退出等）同步到按钮图标
     const onFsChange = () => setFullscreen(!!document.fullscreenElement)
     document.addEventListener('fullscreenchange', onFsChange)
+    const emitView = () => {
+      if (!onViewChange) return
+      const center = map.getCenter()
+      onViewChange({ center: [center.lat, center.lng], zoom: map.getZoom() })
+    }
+    map.on('moveend zoomend', emitView)
 
     return () => {
+      map.off('click', onMapClick)
+      container.removeEventListener('mouseleave', onContainerLeave)
+      map.off('moveend zoomend', emitView)
       ro.disconnect()
       document.removeEventListener('fullscreenchange', onFsChange)
-      if (containerRef.current) delete (containerRef.current as any).__nptMapSnapshot
+      delete (container as any).__nptMapSnapshot
       map.remove()
       mapRef.current = null
       layerRef.current = null
@@ -178,10 +220,20 @@ export function MiniMap({ cellName }: { cellName: string }) {
     }
   }
 
-  // 拉取数据（小区或半径变化）
+  // 拉取数据（小区或半径变化）；分享页直接使用快照，避免匿名 401
   useEffect(() => {
     let alive = true
     setLoading(true); setFailed(false); setNoData(false)
+    if (initialNearbyData) {
+      const data = initialNearbyData
+      if (!data.found || !data.sectors?.length) {
+        setNoData(true); setSectors([])
+      } else {
+        setSectors(data.sectors)
+      }
+      setLoading(false)
+      return () => { alive = false }
+    }
     assistantApi.getNearbyMap(cellName, radius)
       .then((res) => {
         if (!alive) return
@@ -190,11 +242,12 @@ export function MiniMap({ cellName }: { cellName: string }) {
         } else {
           setSectors(res.sectors)
         }
+        onNearbyData?.(res)
       })
       .catch(() => { if (alive) setFailed(true) })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-  }, [cellName, radius])
+  }, [cellName, radius, initialNearbyData, onNearbyData])
 
   // 模值配色调色板（按出现的频点排序编号）
   const paletteInfo = useMemo(() => {
@@ -225,10 +278,10 @@ export function MiniMap({ cellName }: { cellName: string }) {
     const group = layerRef.current
     if (!map || !group) return
     group.clearLayers()
-    if (!sectors.length) return
+    if (!visibleSectors.length) return
 
     const points: [number, number][] = []
-    sectors.forEach((s) => {
+    visibleSectors.forEach((s) => {
       const center = toLatLng(s)
       points.push(center)
       const color = colorOf(s)
@@ -242,17 +295,17 @@ export function MiniMap({ cellName }: { cellName: string }) {
         .addTo(group)
     })
     // 红圈最后绘制：否则后续扇区多边形会盖住它，放大后尤其明显
-    sectors.filter(s => s.is_target).forEach((s) => {
+    visibleSectors.filter(s => s.is_target).forEach((s) => {
       L.circleMarker(toLatLng(s), {
         radius: 13, color: TARGET_COLOR, weight: 1.5, fill: false,
       }).addTo(group)
     })
 
-    renderLabels(map, group, sectors, colorOf, labels)
+    renderLabels(map, group, visibleSectors, colorOf, labels)
 
     const snapshot = (containerRef.current as any).__nptMapSnapshot
     if (snapshot) {
-      snapshot.sectors = sectors.map(s => ({
+      snapshot.sectors = visibleSectors.map(s => ({
         ring: sectorRing(s), center: toLatLng(s), labelAnchor: labelAnchor(s),
         color: colorOf(s), isTarget: !!s.is_target, text: s.cell_name,
       }))
@@ -264,18 +317,29 @@ export function MiniMap({ cellName }: { cellName: string }) {
       if (zoomTimer) clearTimeout(zoomTimer)
       zoomTimer = setTimeout(() => {
         if (mapRef.current && layerRef.current) {
-          renderLabels(mapRef.current, layerRef.current, sectors, colorOf, labels)
+          renderLabels(mapRef.current, layerRef.current, visibleSectors, colorOf, labels)
         }
       }, 150)
     }
     map.on('zoomend moveend', onMove)
-    map.fitBounds(L.latLngBounds(points), { padding: [24, 24], maxZoom: 16 })
+    if (initialNearbyData) {
+      // 分享页按快照扇区自动居中：发布者的视野尺寸与接收方容器可能不同，
+      // 直接 setView 会让扇区落在视窗之外，接收方还得手动平移缩放。
+      if (points.length) {
+        map.fitBounds(L.latLngBounds(points), { padding: [24, 24], maxZoom: 16 })
+      }
+    } else if (initialView && !appliedInitialViewRef.current) {
+      map.setView(initialView.center, initialView.zoom)
+      appliedInitialViewRef.current = true
+    } else if (!initialView) {
+      map.fitBounds(L.latLngBounds(points), { padding: [24, 24], maxZoom: 16 })
+    }
 
     return () => {
       map.off('zoomend moveend', onMove)
       if (zoomTimer) clearTimeout(zoomTimer)
     }
-  }, [sectors, colorOf, labels])
+  }, [visibleSectors, colorOf, labels, initialView, initialNearbyData])
 
   // 屏幕像素空间贪心碰撞检测：目标小区标签常显，其余按距离近的优先，
   // 与已放置标签矩形相交则隐藏（Leaflet 无内置避让，等价于 hideOverlap 策略）。
@@ -369,13 +433,14 @@ export function MiniMap({ cellName }: { cellName: string }) {
           <select
             className="rounded border border-border bg-background px-1 py-0.5"
             value={radius}
+            disabled={!!initialNearbyData}
             onChange={(e) => setRadius(Number(e.target.value))}
           >
             {MINI_MAP_RADIUS_OPTIONS.map((r) => <option key={r} value={r}>{r} km</option>)}
           </select>
         </label>
         <span className="opacity-70">
-          {t('assistant.miniMapSectorCount')}: {sectors.length}
+          {t('assistant.miniMapSectorCount')}: {visibleSectors.length}
         </span>
         <span className="ml-auto flex items-center gap-1">
           {/* 卫星图/普通地图切换 */}
@@ -397,6 +462,19 @@ export function MiniMap({ cellName }: { cellName: string }) {
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-[11px]">
+        <span className="opacity-70">{t('assistant.miniMapNetworkLabel')}:</span>
+        {(['LTE', 'NR'] as const).map(net => (
+          <label key={net} className="flex items-center gap-1">
+            <input type="checkbox" checked={networkTypes[net] !== false}
+              onChange={(e) => {
+                const next = { ...networkTypes, [net]: e.target.checked }
+                setNetworkTypes(next)
+                onNetworkTypesChange?.(next)
+              }} />
+            {net}
+          </label>
+        ))}
+        <span className="opacity-70">|</span>
         <span className="opacity-70">{t('assistant.miniMapLayerLabel')}:</span>
         {([
           ['showName', 'miniMapShowName'],
@@ -435,12 +513,12 @@ export function MiniMap({ cellName }: { cellName: string }) {
         <div ref={containerRef} data-report-minimap="1"
           style={{ height: fullscreen ? '100%' : 320, width: '100%' }} />
         {loading && (
-          <div className="absolute inset-0 flex items-center justify-center bg-background/60 text-xs">
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background/60 text-xs">
             {t('assistant.miniMapLoading')}
           </div>
         )}
         {(failed || noData) && (
-          <div className="absolute inset-0 flex items-center justify-center bg-background/70 text-xs text-muted-foreground">
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background/70 text-xs text-muted-foreground">
             {failed ? t('assistant.miniMapLoadFailed') : t('assistant.miniMapNoData')}
           </div>
         )}

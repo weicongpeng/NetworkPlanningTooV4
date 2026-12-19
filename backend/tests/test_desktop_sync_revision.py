@@ -54,6 +54,40 @@ def _bind_group(client, license_file: str) -> None:
     assert resp.status_code == 200, resp.text
 
 
+def test_ensure_no_commit_when_nothing_changes(cloud_env, monkeypatch):  # noqa: F401
+    """长轮询每 2 秒调 ensure：全已存在且组信息齐全时绝不提交空事务。"""
+    from app.services import dataset_revision_service as revs
+
+    revs.ensure({"ds-exist": {"city": "广州", "operator": "移动"}})
+    assert revs.get("ds-exist") is not None
+
+    original_commit = revs._session
+
+    class _NoCommitSession:
+        def __init__(self, real):
+            self._real = real
+
+        def query(self, *a, **kw):
+            return self._real.query(*a, **kw)
+
+        def commit(self):  # pragma: no cover - 回归点：不应被调用
+            raise AssertionError("ensure 无变更时不得 commit")
+
+        def rollback(self):
+            self._real.rollback()
+
+        def close(self):
+            self._real.close()
+
+        def add(self, *_a, **_kw):  # pragma: no cover
+            raise AssertionError("ensure 无变更时不得 add")
+
+    monkeypatch.setattr(
+        revs, "_session", lambda: _NoCommitSession(original_commit()))
+    result = revs.ensure({"ds-exist": {"city": "广州", "operator": "移动"}})
+    assert result["ds-exist"] >= 1
+
+
 def test_push_bumps_revision(cloud_env, tmp_path, monkeypatch):  # noqa: F401
     """桌面端上传后 rev 必须 +1（他端据此判断"服务器有更新"）。"""
     from app.services import dataset_revision_service as revs
@@ -87,6 +121,37 @@ def test_push_bumps_revision(cloud_env, tmp_path, monkeypatch):  # noqa: F401
         after = resp.json()["data"]["rev"]
         assert after == before + 1
         assert int((revs.get(data_id) or {}).get("rev") or 0) == after
+    finally:
+        revs.remove(data_id)
+
+
+def test_push_returns_server_updated_at(cloud_env, tmp_path, monkeypatch):  # noqa: F401
+    """上传端点返回服务器本次 updated_at，供上传端更新 LWW 基线。"""
+    from app.services import dataset_revision_service as revs
+    from app.services.desktop_dataset_packager import install_package
+
+    data_id = "sync-rev-updated-at"
+    license_file = _issue(cloud_env)
+    client = cloud_env.client
+    _bind_group(client, license_file)
+
+    monkeypatch.setattr(
+        "app.services.desktop_dataset_packager.install_package",
+        lambda *a, **kw: {"data_id": data_id, "type": "excel"},
+    )
+    revs.ensure({data_id: {"city": "广州", "operator": "移动"}})
+
+    pkg = tmp_path / "push.zip"
+    with zipfile.ZipFile(pkg, "w") as zf:
+        zf.writestr("meta.json", "{}")
+    try:
+        resp = client.post(
+            f"/api/v1/desktop-cloud/data/dataset/{data_id}/package",
+            data={"license_file": license_file, "machine_code": MACHINE},
+            files={"file": ("push.zip", pkg.read_bytes(), "application/zip")},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"].get("updated_at")
     finally:
         revs.remove(data_id)
 

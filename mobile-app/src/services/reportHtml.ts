@@ -22,7 +22,8 @@ function attr(value: string): string {
   return esc(value);
 }
 
-function fmtValue(row: { value: number; unit?: string }): string {
+function fmtValue(row: { value: number | null | undefined; unit?: string }): string {
+  if (row.value === null || row.value === undefined) return '—';
   const v = Number(row.value);
   if (!Number.isFinite(v)) return String(row.value);
   const text = v.toFixed(2);
@@ -80,10 +81,24 @@ function chartHtmlBlock(chart: AssistantChart, index: number): string {
 
 function kpiHtml(kpi: DiagnosisReport['kpi']): string {
   if (!kpi) return '<p class="muted">未导入数据</p>';
-  const rows = (kpi.rows || []).map((row) => [esc(row.name), esc(fmtValue(row))]);
+  const metrics = kpi.rows || [];
+  const trend = kpi.trend || [];
+  const dates = trend.map((row) => String(row?.['时间(日)'] ?? '')).filter(Boolean);
+  const byDate = new Map(trend.map((row) => [String(row['时间(日)']), row]));
+  const rows = metrics.map((row) => dates.length
+    ? [
+        esc(row.name),
+        ...dates.map((date) => esc(fmtValue({
+          value: byDate.get(date)?.[row.metric_id] as number | undefined,
+          unit: row.unit,
+        }))),
+        esc(fmtValue(row)),
+      ]
+    : [esc(row.name), esc(fmtValue(row))]);
+  const headers = dates.length ? ['指标', ...dates, '值'] : ['指标', '值'];
   const charts = (kpi.charts || []).slice(0, 6).map(chartHtmlBlock).join('');
   const notes = (kpi.notes || []).map((note) => `<p class="warn">${esc(note)}</p>`).join('');
-  return table(['指标', '值'], rows) + charts + notes;
+  return table(headers, rows) + charts + notes;
 }
 
 function planningHtml(planning: DiagnosisReport['planning']): string {
@@ -284,8 +299,7 @@ export function buildReportHtml(report: DiagnosisReport, nearby: NearbyMapRespon
   const hits = (report.findings || []).filter((f) => f.status === 'hit').length;
   const cellName = report.cell_name || '小区诊断报告';
   const meta = `<div class="meta"><h1>${esc(cellName)}</h1>`
-    + `<p class="muted">${esc(report.window?.start)} ~ ${esc(report.window?.end)}`
-    + ` · ${esc(report.network_type)} · 命中 ${hits} 项 · #${esc(report.report_id)}</p></div>`;
+    + `<p class="muted">${esc(report.network_type)} · 命中 ${hits} 项</p></div>`;
   const body = [
     section('一、基础工参', identityHtml(report.identity), true),
     section('二、关键参数配置', paramsHtml(report.params)),

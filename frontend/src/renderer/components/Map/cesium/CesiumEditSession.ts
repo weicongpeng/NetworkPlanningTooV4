@@ -20,6 +20,7 @@ import {
 } from '../../../store/mapStore'
 import { layerApi } from '../../../services/api'
 import { useMapDataCacheStore } from '../../../store/mapDataCacheStore'
+import { computeEdgePanOffset, getLeftPanelInset } from '../edgePan'
 
 /** 装饰图层固定 id / 数据哨兵（与 OnlineMap 一致） */
 const DECORATION_LAYER_ID = 'decoration-layer'
@@ -58,6 +59,10 @@ export class CesiumEditSession {
   // 绘制临时态
   private drawPoints: Pos[] = [] // GCJ02
   private drawFinished = false
+  /** 绘制态贴边自动平移：rAF 帧 id、最近光标屏幕坐标、canvas 离开监听 */
+  private drawEdgePanRaf: number | null = null
+  private drawEdgePanPointer: { x: number; y: number } | null = null
+  private drawEdgePanLeaveHandler: (() => void) | null = null
   private drag: DragState | null = null
   private marqueeStart: Pos | null = null
   private marqueeEnd: Pos | null = null
@@ -110,6 +115,68 @@ export class CesiumEditSession {
     this.handler.setInputAction((e: any) => this.onMouseMove(e.endPosition), MOUSE_MOVE)
     this.handler.setInputAction(() => this.onLeftUp(), LEFT_UP)
     this.handler.setInputAction((e: any) => this.onDoubleClick(e.position), LEFT_DOUBLE_CLICK)
+
+    const canvas = this.viewer?.scene?.canvas
+    if (canvas) {
+      this.drawEdgePanLeaveHandler = () => this.stopDrawEdgePan()
+      canvas.addEventListener('mouseleave', this.drawEdgePanLeaveHandler)
+    }
+  }
+
+  /** 每屏幕像素对应的地面米数（相机高度 + 垂直视场角近似，与 CesiumSelectionSession 同口径） */
+  private drawMetersPerPixel(): number {
+    const scene = this.viewer?.scene
+    const camera = scene?.camera
+    const canvas = scene?.canvas
+    if (!camera || !canvas) return 0
+    const height = Math.max(camera.positionCartographic?.height ?? 0, 1)
+    const fov = camera.frustum?.fovy ?? this.C.Math.toRadians(60)
+    return (2 * height * Math.tan(fov / 2)) / Math.max(canvas.clientHeight, 1)
+  }
+
+  /** 停止绘制态贴边自动平移 */
+  private stopDrawEdgePan(): void {
+    if (this.drawEdgePanRaf !== null) {
+      cancelAnimationFrame(this.drawEdgePanRaf)
+      this.drawEdgePanRaf = null
+    }
+    this.drawEdgePanPointer = null
+  }
+
+  /** 当前绘制工具是否处于"有绘制轨迹"状态——贴边平移仅在此态激活 */
+  private isDrawEdgePanActive(): boolean {
+    const tool = this.store.drawTool
+    if (tool === 'none') return false
+    if (tool === 'point') return true // 点工具为单击落点，无轨迹；激活期间允许贴边平移扩展视野
+    return this.drawPoints.length > 0 // 线/面：落下首个顶点后才有轨迹
+  }
+
+  /** 绘制态贴边平移逐帧：平移相机即可；预览顶点是地理锚定的，随相机自动重投影 */
+  private tickDrawEdgePan = (): void => {
+    this.drawEdgePanRaf = null
+    if (!this.isDrawEdgePanActive()) return
+    const p = this.drawEdgePanPointer
+    const scene = this.viewer?.scene
+    if (!p || !scene?.camera) return
+    const canvas = scene.canvas
+    const leftInset = getLeftPanelInset(canvas)
+    const { dx, dy } = computeEdgePanOffset(p.x, p.y, canvas?.clientWidth ?? 0, canvas?.clientHeight ?? 0, leftInset)
+    if (dx === 0 && dy === 0) return
+    const meters = this.drawMetersPerPixel()
+    if (meters <= 0) return
+    // 屏幕 y 向下为正，Cesium moveUp 向上为正，故 dy 取反
+    scene.camera.moveRight(dx * meters)
+    scene.camera.moveUp(-dy * meters)
+    this.drawEdgePanRaf = requestAnimationFrame(this.tickDrawEdgePan)
+  }
+
+  /** 记录绘制态光标屏幕坐标并在贴边时启动 rAF */
+  private scheduleDrawEdgePan(position: { x: number; y: number }) {
+    if (!this.isDrawEdgePanActive()) return
+    this.drawEdgePanPointer = { x: position.x, y: position.y }
+    if (this.drawEdgePanRaf === null) {
+      this.drawEdgePanRaf = requestAnimationFrame(this.tickDrawEdgePan)
+    }
   }
 
   private onLeftDown(position: any) {
@@ -151,7 +218,8 @@ export class CesiumEditSession {
       if (g) { this.marqueeEnd = g; this.render() }
       return
     }
-    // 绘制橡皮筋预览（move 即可，无需 drag）
+    // 绘制橡皮筋预览（move 即可，无需 drag）+ 贴边平移
+    if (this.store.drawTool !== 'none') this.scheduleDrawEdgePan(position)
     if (this.isDrawingLineOrPolygon()) {
       this.render()
       return
@@ -239,6 +307,8 @@ export class CesiumEditSession {
     if (drawTool === 'line' || drawTool === 'polygon') {
       const g = this.pickGround(position)
       if (g) this.drawPoints.push(this.toGCJ(g))
+      // 落下顶点后立即判定贴边（首个点在边缘时无需再移动鼠标即可平移）
+      if (drawTool === 'line' || drawTool === 'polygon') this.scheduleDrawEdgePan(position)
       this.render()
       return
     }
@@ -272,6 +342,7 @@ export class CesiumEditSession {
   }
 
   private finishDrawing() {
+    this.stopDrawEdgePan()
     const tool = this.store.drawTool as 'line' | 'polygon'
     if (this.drawPoints.length >= 2 && this.activeId) {
       // GeoJSON：LineString 坐标为 Position[]；Polygon 必须为 Position[][]（外环再包一层）
@@ -289,12 +360,21 @@ export class CesiumEditSession {
 
   private onKeyDown(e: KeyboardEvent) {
     const t = this.store.drawTool
-    if ((t === 'line' || t === 'polygon')) {
-      if (e.key === 'Enter') { e.preventDefault(); this.finishDrawing() }
-      else if (e.key === 'Backspace' && this.drawPoints.length) {
-        e.preventDefault(); this.drawPoints.pop(); this.render()
-      } else if (e.key === 'Escape') {
-        this.drawPoints = []; this.store.setDrawTool('none' as any); this.render()
+    if (t === 'point' || t === 'line' || t === 'polygon') {
+      if (e.key === 'Escape') {
+        // 只取消本次草稿（临时顶点/预览），工具保持激活，
+        // 已提交要素与选中态不变（不调用 setDrawTool('none')）
+        e.preventDefault()
+        this.stopDrawEdgePan()
+        this.drawPoints = []
+        this.render()
+        return
+      }
+      if (t === 'line' || t === 'polygon') {
+        if (e.key === 'Enter') { e.preventDefault(); this.finishDrawing() }
+        else if (e.key === 'Backspace' && this.drawPoints.length) {
+          e.preventDefault(); this.drawPoints.pop(); this.render()
+        }
       }
       return
     }
@@ -375,6 +455,7 @@ export class CesiumEditSession {
   // ===== 从 store 同步 =====
   private syncFromStore() {
     this.store = useLayerEditStore.getState()
+    if (this.store.drawTool === 'none') this.stopDrawEdgePan()
     const id = this.store.editableLayerId
     const idChanged = id !== this.activeId
     this.activeId = id
@@ -628,7 +709,13 @@ export class CesiumEditSession {
 
   destroy() {
     document.removeEventListener('keydown', this.boundKeyDown)
+    this.stopDrawEdgePan()
     try { this.handler.destroy() } catch { /* ignore */ }
+    const canvas = this.viewer?.scene?.canvas
+    if (canvas && this.drawEdgePanLeaveHandler) {
+      canvas.removeEventListener('mouseleave', this.drawEdgePanLeaveHandler)
+      this.drawEdgePanLeaveHandler = null
+    }
     this.unsub()
     this.viewer.dataSources.remove(this.dataSource)
   }

@@ -1,4 +1,4 @@
-/** 多系列折线图：图例必须单行滚动，避免多行图例盖住旋转后的时间轴标签。 */
+/** 多系列折线图：图例分两行展示，并留出足够底部空间给旋转后的时间轴标签。 */
 import { describe, expect, it } from 'vitest'
 
 import { buildOption } from '../Charts'
@@ -9,7 +9,7 @@ const colors = {
 }
 
 describe('AssistantChart 图例布局', () => {
-  it('多系列时图例为单行滚动，时间轴标签仍保留旋转空间', () => {
+  it('多系列时图例分两行，时间轴标签仍保留旋转空间', () => {
     const chart = {
       type: 'line',
       x: { categories: Array.from({ length: 12 }, (_, i) => `2026-08-${i + 1}`) },
@@ -20,9 +20,16 @@ describe('AssistantChart 图例布局', () => {
     }
     const option = buildOption(chart as any, colors as any)
 
-    expect(option.legend.type).toBe('scroll')
-    expect(option.grid.bottom).toBe(56)
+    expect(Array.isArray(option.legend)).toBe(true)
+    expect(option.legend).toHaveLength(2)
+    expect(option.legend.every((row: any) => row.type === 'plain')).toBe(true)
+    expect(option.legend[0].data).toHaveLength(1)
+    expect(option.legend[1].data).toHaveLength(1)
     expect(option.xAxis.axisLabel.rotate).toBe(30)
+    // 图例最上一行底边距 = bottom + 行高(约16)，grid 底边距须大于它 + 旋转标签高度(约40)
+    const legendTopBottom = option.legend[0].bottom + 16
+    expect(option.grid.bottom).toBeGreaterThanOrEqual(legendTopBottom + 40)
+    expect(option.grid.bottom - legendTopBottom).toBeGreaterThanOrEqual(40)
   })
 
   it('单系列时不渲染图例', () => {

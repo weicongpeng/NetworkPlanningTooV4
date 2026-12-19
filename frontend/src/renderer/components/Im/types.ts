@@ -5,10 +5,11 @@ export type ImConversationKind = 'direct' | 'auto_group' | 'custom_group'
 export type ImMessageKind = 'text' | 'image' | 'file' | 'system' | 'diagnosis_report'
 export type ImTab = 'messages' | 'contacts'
 
-/** 报告卡片正文：只带引用，详情由 /assistant/reports/{id} 做数据组鉴权 */
+/** 报告卡片正文：report_id 走鉴权详情；share_token 存在时打开匿名分享页 */
 export interface DiagnosisReportRef {
   report_id: number
   cell_name?: string
+  share_token?: string
 }
 
 export function parseDiagnosisReportRef(contentText: string | null | undefined): DiagnosisReportRef | null {
@@ -18,7 +19,12 @@ export function parseDiagnosisReportRef(contentText: string | null | undefined):
     if (!data || typeof data !== 'object') return null
     const id = Number((data as DiagnosisReportRef).report_id)
     if (!Number.isInteger(id) || id <= 0) return null
-    return { report_id: id, cell_name: (data as DiagnosisReportRef).cell_name || '' }
+    const token = (data as DiagnosisReportRef).share_token
+    return {
+      report_id: id,
+      cell_name: (data as DiagnosisReportRef).cell_name || '',
+      ...(typeof token === 'string' && token ? { share_token: token } : {}),
+    }
   } catch {
     return null
   }

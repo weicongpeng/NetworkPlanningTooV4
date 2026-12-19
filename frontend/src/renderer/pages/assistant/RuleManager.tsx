@@ -4,6 +4,7 @@
  * 配色只用主题语义 token（项目主题切 CSS 变量，dark: 变体不生效）。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { X, RefreshCw, Save, RotateCcw, SlidersHorizontal, Loader2 } from 'lucide-react'
 import { assistantApi, type AssistantPlanningConfig, type AssistantRule, type AssistantRuleCondition } from '../../services/api'
@@ -49,6 +50,22 @@ export function RuleManager({ onClose }: { onClose: () => void }) {
   const [savingId, setSavingId] = useState('')
   const [error, setError] = useState('')
   const [hint, setHint] = useState('')
+  const [planCfg, setPlanCfg] = useState<AssistantPlanningConfig | null>(null)
+  const [planGate, setPlanGate] = useState('')
+  const [planSaving, setPlanSaving] = useState(false)
+  const [planMsg, setPlanMsg] = useState('')
+
+  const loadPlanCfg = useCallback(async () => {
+    setPlanMsg('')
+    try {
+      const res = await assistantApi.getPlanningConfig()
+      setPlanCfg(res.data)
+      setPlanGate(String(res.data.pci_reuse_distance_macro_m))
+    } catch (e: any) {
+      setPlanCfg(null)
+      setPlanMsg(e?.response?.data?.detail || e?.message || t('assistant.unknownError'))
+    }
+  }, [t])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -60,10 +77,10 @@ export function RuleManager({ onClose }: { onClose: () => void }) {
       setDrafts(Object.fromEntries(list.map(r => [r.rule_id, toDraft(r)])))
     } catch (e: any) {
       setError(e?.response?.data?.detail || e.message || t('assistant.unknownError'))
-    } finally {
-      setLoading(false)
     }
-  }, [t])
+    await loadPlanCfg()
+    setLoading(false)
+  }, [loadPlanCfg, t])
 
   useEffect(() => { load() }, [load])
 
@@ -127,22 +144,6 @@ export function RuleManager({ onClose }: { onClose: () => void }) {
     })
   }
 
-  // ---- 规划核查参数（宏站 PCI 最小复用距离门限） ----
-  const [planCfg, setPlanCfg] = useState<AssistantPlanningConfig | null>(null)
-  const [planGate, setPlanGate] = useState('')
-  const [planSaving, setPlanSaving] = useState(false)
-  const [planMsg, setPlanMsg] = useState('')
-
-  useEffect(() => {
-    if (!open) return
-    assistantApi.getPlanningConfig()
-      .then((res) => {
-        setPlanCfg(res.data)
-        setPlanGate(String(res.data.pci_reuse_distance_macro_m))
-      })
-      .catch(() => setPlanCfg(null))
-  }, [open])
-
   const savePlanCfg = async () => {
     const value = Number(planGate)
     if (!Number.isFinite(value) || value <= 0) {
@@ -175,8 +176,10 @@ export function RuleManager({ onClose }: { onClose: () => void }) {
     }
   }
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+  // portal 到 body 并抬高层级：Leaflet 地图窗格 z-index 可达 700+，
+  //  留在报告卡内部会被后续渲染的地图盖住。
+  return createPortal(
+    <div className="fixed inset-0 z-[10020] flex items-center justify-center bg-black/40 p-4"
       onClick={onClose}>
       <div className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-lg border border-border bg-card shadow-xl"
         onClick={e => e.stopPropagation()}>
@@ -229,7 +232,7 @@ export function RuleManager({ onClose }: { onClose: () => void }) {
               </label>
               <button onClick={savePlanCfg} disabled={planSaving}
                 className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 text-xs text-foreground hover:border-primary hover:text-primary disabled:opacity-50">
-                <Save size={12} /> {t('assistant.save')}
+                <Save size={12} /> {t('assistant.ruleSave')}
               </button>
               <button onClick={resetPlanCfg} disabled={planSaving}
                 className="inline-flex items-center gap-1 rounded border border-border px-2.5 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary disabled:opacity-50">
@@ -362,6 +365,7 @@ export function RuleManager({ onClose }: { onClose: () => void }) {
           ))}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

@@ -119,6 +119,24 @@ def test_upsert_and_list_are_group_scoped(temp_db):
     assert task_manager.get_shared_task_result("t-pci-1", "惠州", "电信") is None
 
 
+def test_shared_result_falls_back_to_sidecar(temp_db, tmp_path, monkeypatch):
+    """索引型任务（邻区核查等）只写 sidecar，共享结果接口必须能回退读到。"""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "OUTPUT_DIR", str(tmp_path), raising=False)
+    payload = {"summary": {"cellCount": 1}}
+    task_manager._write_result_sidecar("t-neighbor-check-1", payload)
+    task_manager.upsert_shared_task(
+        {"task_id": "t-neighbor-check-1", "task_type": "neighbor_check",
+         "status": "completed", "created_at": "2026-12-15T10:00:00"},
+        city="河源", operator="联通",
+    )
+    assert task_manager.get_shared_task_result(
+        "t-neighbor-check-1", "河源", "联通") == payload
+    assert task_manager.get_shared_task_result(
+        "t-neighbor-check-1", "惠州", "电信") is None
+
+
 def test_upsert_rejects_apply_tasks(temp_db):
     """应用类任务绑定本机工参，不参与同组共享。"""
     with pytest.raises(ValueError):

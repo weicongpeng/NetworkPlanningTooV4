@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
 
 import { useAuthStore } from '../../store/authStore'
+import { ImAvatar } from './ImAvatar'
 import { conversationTitle, imDisplayName } from './types'
 import type { ImConversation } from './types'
 
@@ -61,6 +62,14 @@ export function ImForwardDialog({ open, conversations, count, onClose, onConfirm
           )}
           {conversations.map(conv => {
             const checked = selected.includes(conv.id)
+            const title = conversationTitle(conv, {
+              unknownUser: t('im.sidebar.unknownUser', '用户'),
+              unnamedGroup: t('im.sidebar.unnamedGroup', '未命名群组'),
+              selfName: imDisplayName(currentUser),
+            })
+            const avatar = conv.kind === 'direct'
+              ? (conv.other_user?.avatar || (conv.is_self ? (currentUser as any)?.avatar : null))
+              : conv.avatar
             return (
               <button key={conv.id} type="button" onClick={() => toggle(conv.id)}
                       className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs
@@ -69,13 +78,9 @@ export function ImForwardDialog({ open, conversations, count, onClose, onConfirm
                   ${checked ? 'border-primary bg-primary text-primary-foreground' : 'border-border'}`}>
                   {checked ? '✓' : ''}
                 </span>
-                <span className="min-w-0 flex-1 truncate">
-                  {conversationTitle(conv, {
-                    unknownUser: t('im.sidebar.unknownUser', '用户'),
-                    unnamedGroup: t('im.sidebar.unnamedGroup', '未命名群组'),
-                    selfName: imDisplayName(currentUser),
-                  })}
-                </span>
+                <ImAvatar name={title} avatar={avatar} size={28} rounded="full"
+                  kind={conv.kind === 'direct' ? 'user' : 'group'} />
+                <span className="min-w-0 flex-1 truncate">{title}</span>
                 <span className="shrink-0 text-[10px] text-muted-foreground">
                   {conv.kind === 'direct'
                     ? t('im.message.person', '个人')

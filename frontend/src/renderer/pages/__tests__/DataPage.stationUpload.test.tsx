@@ -161,6 +161,34 @@ describe('DataPage 基站参数/指标/历史告警多选导入', () => {
     ])
   })
 
+  it('多文件上传时先把全部文件传完再逐个等待解析，不被首份解析阻塞', async () => {
+    const { container } = render(<DataPage />)
+    const stationInput = (container.querySelectorAll('input[type="file"]') as HTMLInputElement[])[4]
+
+    const events: string[] = []
+    h.uploadDataset.mockImplementation(async (file: File) => {
+      events.push(`upload:${file.name}`)
+      return { pollKey: `u:${file.name}` }
+    })
+    // 解析轮询延迟触发，并记录顺序
+    h.uploadStatus.mockImplementation(async (pollKey: string) => {
+      events.push(`poll:${pollKey}`)
+      return { status: 'ready' }
+    })
+
+    fireEvent.change(stationInput, {
+      target: { files: [new File(['a'], 'a.xlsx'), new File(['b'], 'b.xlsx')] },
+    })
+
+    await waitFor(() => expect(h.deleteCache).toHaveBeenCalledWith('data_list_cache'))
+    expect(events).toEqual([
+      'upload:a.xlsx',
+      'upload:b.xlsx',
+      'poll:u:a.xlsx',
+      'poll:u:b.xlsx',
+    ])
+  })
+
   it('轮询状态遇到瞬时 502 时继续等待，不直接判上传失败', async () => {
     const { container } = render(<DataPage />)
     const inputs = Array.from(container.querySelectorAll('input[type="file"]')) as HTMLInputElement[]

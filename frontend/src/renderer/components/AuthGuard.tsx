@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useAuthStore } from '../store/authStore'
 import { useToastStore } from '../store/toastStore'
@@ -18,6 +19,7 @@ export function AuthGuard({ children }: AuthGuardProps) {
   const { isAuthenticated, user } = useAuthStore()
   const desktopProbed = useAuthStore((s) => s.desktopProbed)
   const token = useAuthStore((s) => s.token)
+  const location = useLocation()
   const lastActivityRef = useRef(Date.now())
 
   // 运行形态探测：桌面版（NPT_DESKTOP=1）由 /system/info 公开字段判定
@@ -81,6 +83,11 @@ export function AuthGuard({ children }: AuthGuardProps) {
     }, IDLE_CHECK_INTERVAL_MS)
     return () => clearInterval(interval)
   }, [isAuthenticated])
+
+  // 匿名分享页在 AuthGuard 内路由，但必须跳过登录门禁
+  if (location.pathname.startsWith('/shared-report/')) {
+    return <>{children}</>
+  }
 
   // 未认证 → 只显示登录界面，不渲染应用内容（persist 同步恢复，无需等待网络验证）
   if (!isAuthenticated) {

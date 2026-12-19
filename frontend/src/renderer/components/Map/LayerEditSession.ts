@@ -21,6 +21,7 @@ import { useMapStore } from '../../store/mapStore'
 import type { DrawTool } from '@shared/types'
 import { resolvePointShape } from './MapInfoLayer'
 import { layerHitAt, CLICK_HIT_TOLERANCE_PX, type FeatureHitType } from './mapHitTest'
+import { computeEdgePanOffset, getLeftPanelInset } from './edgePan'
 import { geometryAnchor } from '../../services/boundarySelection'
 import { buildLineArrows } from './lineArrows'
 import { getFieldValue, matchThematicColor, NO_FILL_COLOR } from '../../utils/fieldValue'
@@ -190,6 +191,11 @@ export class LayerEditSession {
   private drawPoints: L.LatLng[] = []
   private tempLayer: any = null
   private tempVertexMarkers: L.CircleMarker[] = []
+  /** 绘制态光标贴边自动平移：rAF 帧 id、最近光标容器坐标、离开地图监听 */
+  private drawEdgePanRaf: number | null = null
+  private drawEdgePanPointer: { x: number; y: number } | null = null
+  private boundDrawEdgePanLeave: () => void
+
   /** 工具栏"选择"工具激活态：激活时点击要素选中、双击要素弹属性/风格配置 */
   private selectMode = false
   /** 当前编辑图层名称（属性弹窗副标题用） */
@@ -269,7 +275,9 @@ export class LayerEditSession {
     this.boundPointerDown = (e) => { this.pointerDownPt = e.containerPoint }
     this.boundMergeMouseDown = (e) => this.handleMergeMouseDown(e)
     this.boundMergeMouseUp = (e) => this.handleMergeMouseUp(e)
+    this.boundDrawEdgePanLeave = () => this.stopDrawEdgePan()
     map.on('click', this.boundMapClick)
+    map.on('mouseout', this.boundDrawEdgePanLeave)
     map.on('zoomend', this.boundZoomArrows)
     map.on('mousemove', this.boundMouseMove)
     map.on('dblclick', this.boundDblClick)
@@ -382,7 +390,9 @@ export class LayerEditSession {
 
   destroy() {
     this.clear()
+    this.stopDrawEdgePan()
     this.map.off('click', this.boundMapClick)
+    this.map.off('mouseout', this.boundDrawEdgePanLeave)
     this.map.off('zoomend', this.boundZoomArrows)
     this.map.off('mousemove', this.boundMouseMove)
     this.map.off('dblclick', this.boundDblClick)
@@ -2140,9 +2150,55 @@ export class LayerEditSession {
   }
 
   stopDraw() {
+    this.stopDrawEdgePan()
     this.drawTool = 'none'
     this.clearTemp()
     if (this.map.getContainer()) this.map.getContainer().style.cursor = ''
+  }
+
+  /** 停止绘制态贴边自动平移 */
+  private stopDrawEdgePan() {
+    if (this.drawEdgePanRaf !== null) {
+      cancelAnimationFrame(this.drawEdgePanRaf)
+      this.drawEdgePanRaf = null
+    }
+    this.drawEdgePanPointer = null
+  }
+
+  /** 当前绘制工具是否处于"有绘制轨迹"状态——贴边平移仅在此态激活 */
+  private isDrawEdgePanActive(): boolean {
+    if (this.drawTool === 'none') return false
+    if (this.drawTool === 'point') return true // 点工具为单击落点，无轨迹；激活期间允许贴边平移扩展视野
+    return this.drawPoints.length > 0 // 线/面：落下首个顶点后才有轨迹
+  }
+
+  /**
+   * 绘制态贴边平移逐帧：平移地图后用光标脚下新经纬度重画预览，保证虚线跟随光标。
+   * 贴边时光标远离节点，故跳过节点吸附——panBy 每帧触发 move 会让吸附像素缓存
+   * 每帧失效并全量重投影（大图层掉帧）；吸附在下次普通 mousemove 时恢复。
+   */
+  private tickDrawEdgePan = () => {
+    this.drawEdgePanRaf = null
+    if (!this.isDrawEdgePanActive()) return
+    const pointer = this.drawEdgePanPointer
+    if (!pointer) return
+    const size = this.map.getSize()
+    const leftInset = getLeftPanelInset(this.map.getContainer())
+    const { dx, dy } = computeEdgePanOffset(pointer.x, pointer.y, size.x, size.y, leftInset)
+    if (dx === 0 && dy === 0) return
+    this.map.panBy([dx, dy], { animate: false })
+    const underCursor = this.map.containerPointToLatLng(L.point(pointer.x, pointer.y))
+    if (this.drawTool === 'line' || this.drawTool === 'polygon') this.renderTemp(underCursor)
+    this.drawEdgePanRaf = requestAnimationFrame(this.tickDrawEdgePan)
+  }
+
+  /** 记录绘制态光标位置；贴边时启动 rAF（已启动则只更新坐标） */
+  private scheduleDrawEdgePan(containerPoint: L.Point) {
+    if (!this.isDrawEdgePanActive()) return
+    this.drawEdgePanPointer = { x: containerPoint.x, y: containerPoint.y }
+    if (this.drawEdgePanRaf === null) {
+      this.drawEdgePanRaf = requestAnimationFrame(this.tickDrawEdgePan)
+    }
   }
 
   /** 工具栏"选择"工具开关：与绘制互斥，激活时退出绘制。
@@ -2160,6 +2216,7 @@ export class LayerEditSession {
 
   /** 清除绘制临时图形（不改变 drawTool，用于一次图形完成后的复位）。 */
   private clearTemp() {
+    this.stopDrawEdgePan()
     this.drawPoints = []
     if (this.tempLayer) {
       this.map.removeLayer(this.tempLayer)
@@ -2231,6 +2288,8 @@ export class LayerEditSession {
 
   private addVertex(ll: L.LatLng) {
     this.drawPoints.push(ll)
+    // 落下顶点后立即判定贴边（首个点在边缘时无需再移动鼠标即可平移）
+    this.scheduleDrawEdgePan(this.map.latLngToContainerPoint(ll))
     const marker = L.circleMarker(ll, {
       pane: EDIT_PANE,
       radius: 3,
@@ -2334,20 +2393,23 @@ export class LayerEditSession {
         if (hit) this.showSnapMarker(hit.latlng)
         else this.clearSnapMarker()
       }
+      // 点工具激活期间贴边平移以扩展视野
+      this.scheduleDrawEdgePan(e.containerPoint)
       return
     }
-    // 绘制中：吸附后用节点坐标实时预览
+    // 绘制中：吸附后用节点坐标实时预览，并按光标是否贴边驱动地图平移
     if (this.snapEnabled) {
       const hit = this.findSnapNode(e.latlng)
       if (hit) {
         this.showSnapMarker(hit.latlng)
-        this.renderTemp(hit.latlng)
+        if (this.drawPoints.length > 0) this.renderTemp(hit.latlng)
+        this.scheduleDrawEdgePan(e.containerPoint)
         return
       }
       this.clearSnapMarker()
     }
-    if (this.drawPoints.length === 0) return
-    this.renderTemp(e.latlng)
+    if (this.drawPoints.length > 0) this.renderTemp(e.latlng)
+    this.scheduleDrawEdgePan(e.containerPoint)
   }
 
   private handleDblClick(e: L.LeafletMouseEvent) {
@@ -2412,6 +2474,7 @@ export class LayerEditSession {
       this.drawPoints = []
       this.map.getContainer().style.cursor = 'crosshair'
     } else {
+      this.stopDrawEdgePan()
       this.drawTool = 'none'
       this.map.getContainer().style.cursor = ''
       useLayerEditStore.getState().setDrawTool('none')
@@ -2438,8 +2501,11 @@ export class LayerEditSession {
     }
     if (this.drawTool !== 'none') {
       if (e.key === 'Escape') {
-        this.stopDraw()
-        useLayerEditStore.getState().setDrawTool('none')
+        // 只取消本次进行中的草稿（临时顶点/预览），工具保持激活，
+        // 已提交到工作集的要素与选中态不变（不调用 stopDraw，不改 store.drawTool）
+        this.clearTemp()
+        this.clearSnapMarker()
+        this.updateSnapCursor(false)
         return true
       }
       if (e.key === 'Backspace' && this.drawTool !== 'point') {

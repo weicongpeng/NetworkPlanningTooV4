@@ -145,6 +145,12 @@ class Settings(BaseSettings):
     NPT_AMAP_API_KEY: str = ""
     NPT_AMAP_SECURITY_CODE: str = ""
 
+    # 百度地图服务端 AK（仅后端代理地名搜索用；浏览器端 AK 不能调 Web 服务）
+    NPT_BAIDU_SERVER_AK: str = ""
+
+    # 腾讯位置服务 WebService Key（后端代理搜索/定位/路径规划用）
+    NPT_TENCENT_API_KEY: str = ""
+
     # 运行模式配置 - 从环境变量读取
     NPT_RELOAD: bool = False
     NPT_WORKERS: int = 1
@@ -223,7 +229,7 @@ class Settings(BaseSettings):
 
     # 同类数据集保留份数（同 file_type + 粒度 + 制式）：导入新文件后自动软删更旧的。
     # 0 = 关闭自动清理，全部保留。
-    NPT_DATASET_KEEP_LATEST: int = 2
+    NPT_DATASET_KEEP_LATEST: int = 3
 
     # 地市预设清单（逗号分隔）：注册/用户管理"地市"下拉的数据源。
     # 生产必须在 .env 中配置（如 NPT_CITY_PRESETS=郑州,洛阳,开封）；
@@ -305,6 +311,14 @@ class Settings(BaseSettings):
         return self.NPT_AMAP_SECURITY_CODE
 
     @property
+    def BAIDU_SERVER_AK(self) -> str:
+        return self.NPT_BAIDU_SERVER_AK
+
+    @property
+    def TENCENT_API_KEY(self) -> str:
+        return self.NPT_TENCENT_API_KEY
+
+    @property
     def CITY_PRESETS(self) -> List[str]:
         return [c.strip() for c in (self.NPT_CITY_PRESETS or "").split(",") if c.strip()]
 
@@ -328,6 +342,22 @@ class Settings(BaseSettings):
         if not v:
             # 开发环境使用默认密钥
             return "5299af602f4ee3cd7351c1bc7f32b1cb"
+        return v
+
+    @field_validator("NPT_BAIDU_SERVER_AK", mode="before")
+    @classmethod
+    def validate_baidu_server_ak(cls, v):
+        if not v:
+            # 出厂默认服务端 AK（仅后端代理地名搜索用）
+            return "WGcUlCYkQMVP8HzWVxQPJpd90Rd8FDTp"
+        return v
+
+    @field_validator("NPT_TENCENT_API_KEY", mode="before")
+    @classmethod
+    def validate_tencent_key(cls, v):
+        if not v:
+            # 出厂默认腾讯 WebService Key（生产环境请用 NPT_TENCENT_API_KEY 覆盖）
+            return "JB7BZ-K4GCT-QIKX7-LTZYH-CSNBE-DDFJW"
         return v
 
     @field_validator("NPT_LICENSE_SECRET_KEY", mode="before")

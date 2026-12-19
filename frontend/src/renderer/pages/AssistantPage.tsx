@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
-import { Bot, Send, Database, AlertTriangle, Loader2, ArrowRight, Table2, Receipt, History, X, SlidersHorizontal } from 'lucide-react'
+import { Bot, Send, Database, AlertTriangle, Loader2, ArrowRight, Table2, Receipt, History, X, SlidersHorizontal, CalendarDays } from 'lucide-react'
 import { assistantApi, type AssistantArtifact, type AssistantProvenance, type DiagnosisReport } from '../services/api'
 import type { CellSearchItem } from '@shared/types'
 import { ChartRenderer } from './assistant/Charts'
@@ -17,6 +17,47 @@ import { ReportsHistory } from './assistant/ReportsHistory'
 import { RuleManager } from './assistant/RuleManager'
 
 type Msg = { role: 'user' | 'assistant'; content: string; artifacts?: AssistantArtifact[] }
+
+/** 文本框 + 原生取日期器：占位与显示格式不依赖 WebView2/浏览器 locale。 */
+function DiagnosisDateField({ value, onChange, placeholder }: {
+  value: string
+  onChange: (value: string) => void
+  placeholder: string
+}) {
+  const nativeRef = useRef<HTMLInputElement>(null)
+  const normalize = (text: string) => text
+    .replace(/[年月.\s]/g, '-').replace(/日/g, '').replace(/\//g, '-')
+  return (
+    <div className="relative flex items-center">
+      <input
+        type="text"
+        inputMode="numeric"
+        value={value.replace(/-/g, '/')}
+        placeholder={placeholder}
+        onChange={(e) => onChange(normalize(e.target.value))}
+        onBlur={() => { if (value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) onChange('') }}
+        className="w-[112px] rounded border border-border bg-background text-foreground px-2 py-1.5 pr-7 text-xs"
+      />
+      <button type="button" title={placeholder}
+        onClick={() => {
+          const input = nativeRef.current
+          if (!input) return
+          try {
+            if (typeof input.showPicker === 'function') input.showPicker()
+            else input.click()
+          } catch {
+            input.click()
+          }
+        }}
+        className="absolute right-1 p-0.5 text-muted-foreground hover:text-foreground">
+        <CalendarDays size={12} />
+      </button>
+      <input ref={nativeRef} type="date" value={value} tabIndex={-1}
+        onChange={(e) => onChange(e.target.value)}
+        className="pointer-events-none absolute inset-0 h-full w-full opacity-0" />
+    </div>
+  )
+}
 
 export function AssistantPage() {
   const { t } = useTranslation()
@@ -37,6 +78,20 @@ export function AssistantPage() {
   const [showRuleManager, setShowRuleManager] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const skipSearchRef = useRef(false)
+  const historyButtonRef = useRef<HTMLButtonElement>(null)
+  const historyPanelRef = useRef<HTMLDivElement>(null)
+
+  // 历史报告面板：点面板/按钮以外区域即收起（mousedown 先于 click，toggle 按钮不受影响）
+  useEffect(() => {
+    if (!showHistory) return
+    const handler = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (historyButtonRef.current?.contains(target) || historyPanelRef.current?.contains(target)) return
+      setShowHistory(false)
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [showHistory])
 
   // 诊断小区名模糊检索：输入 ≥2 字符后防抖拉取下拉候选
   useEffect(() => {
@@ -122,30 +177,15 @@ export function AssistantPage() {
         </button>
       )}
 
-      <button
-        onClick={() => navigate('/data')}
-        className="flex items-center justify-between rounded-lg border border-border bg-card px-4 py-2.5 text-sm text-muted-foreground hover:border-primary hover:text-foreground"
-      >
-        <span className="flex items-center gap-2"><Database size={16} /> {t('assistant.dataHint')}</span>
-        <ArrowRight size={16} />
-      </button>
-
       {/* 诊断报告直连入口：无需先让模型路由，按组隔离由后端保证 */}
       <div className="rounded-lg border border-border bg-card px-3 py-2.5 space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-medium text-foreground">{t('assistant.diagnoseTitle')}</span>
-          <div className="flex items-center gap-2">
-            <button onClick={() => setShowRuleManager(true)}
-              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary">
-              <SlidersHorizontal size={12} /> {t('assistant.ruleManagerEntry')}
-            </button>
-            <button onClick={() => setShowHistory(v => !v)}
-              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary">
-              <History size={12} /> {t('assistant.reportHistory')}
-            </button>
-          </div>
-        </div>
+        <div className="text-sm font-medium text-foreground">{t('assistant.diagnoseTitle')}</div>
         <div className="flex flex-wrap gap-2">
+          <button onClick={() => navigate('/data')}
+            title={t('assistant.dataHint')}
+            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1.5 text-xs text-muted-foreground hover:border-primary hover:text-primary">
+            <Database size={12} /> {t('assistant.dataImport')}
+          </button>
           <div className="relative flex-1 min-w-[180px]">
             <input value={diagnoseCell} onChange={(e) => setDiagnoseCell(e.target.value)}
               onFocus={() => cellOptions.length > 0 && setCellDropOpen(true)}
@@ -178,16 +218,28 @@ export function AssistantPage() {
               </div>
             )}
           </div>
-          <input type="date" value={diagnoseStart} onChange={(e) => setDiagnoseStart(e.target.value)}
-            className="rounded border border-border bg-background text-foreground px-2 py-1.5 text-xs" />
-          <input type="date" value={diagnoseEnd} onChange={(e) => setDiagnoseEnd(e.target.value)}
-            className="rounded border border-border bg-background text-foreground px-2 py-1.5 text-xs" />
           <button onClick={runDiagnose} disabled={!diagnoseCell.trim() || diagnosing}
             className="rounded bg-primary text-primary-foreground px-3 py-1.5 text-xs hover:opacity-90 disabled:opacity-50">
             {diagnosing ? t('assistant.loading') : t('assistant.diagnoseButton')}
           </button>
+          <DiagnosisDateField value={diagnoseStart} onChange={setDiagnoseStart}
+            placeholder={t('assistant.datePlaceholder')} />
+          <DiagnosisDateField value={diagnoseEnd} onChange={setDiagnoseEnd}
+            placeholder={t('assistant.datePlaceholder')} />
+          <button onClick={() => setShowRuleManager(true)}
+            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1.5 text-xs text-muted-foreground hover:border-primary hover:text-primary">
+            <SlidersHorizontal size={12} /> {t('assistant.ruleManagerEntry')}
+          </button>
+          <button ref={historyButtonRef} onClick={() => setShowHistory(v => !v)}
+            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1.5 text-xs text-muted-foreground hover:border-primary hover:text-primary">
+            <History size={12} /> {t('assistant.reportHistory')}
+          </button>
         </div>
-        {showHistory && <ReportsHistory onSelect={(r) => setDirectReport(r)} />}
+        {showHistory && (
+          <div ref={historyPanelRef}>
+            <ReportsHistory onSelect={(r) => { setDirectReport(r); setShowHistory(false) }} />
+          </div>
+        )}
       </div>
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto rounded-lg border border-border bg-card p-4 space-y-4">

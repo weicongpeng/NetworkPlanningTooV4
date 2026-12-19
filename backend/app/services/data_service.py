@@ -28,6 +28,9 @@ from app.utils.file_integrity import save_workbook_atomic
 
 # 后台删除清理全局串行：SQLite 是单写库，并发清理只会互相抢写锁把连接池拖满
 _ROW_DELETE_LOCK = threading.Lock()
+# 同步解包「删除后立即按原 id 重建」时取消排队中的后台清理，
+# 否则后台按 workbook_id 删行会把刚装载的快照行一并删掉。
+_ROW_DELETE_CANCELLED: set = set()
 
 # 设置stdout编码为utf-8，避免Windows下GBK编码问题
 if sys.platform == "win32":
@@ -4059,6 +4062,14 @@ class DataService:
                 "mnc": "移动网络码",
                 "longitude": "经度",
                 "latitude": "纬度",
+                "cpSpeRefSigPwr": "小区参考信号功率",
+                # 现网只有一个 bandWidth，需同时写入下行/上行两个目标列
+                "bandWidth": ("小区下行系统频域带宽", "小区上行系统频域带宽"),
+                "rootSequenceIndex": "根序列索引",
+                "cpTransPwr": "小区实际传输功率",
+                "maxCPTransPwr": "小区最大传输功率",
+                "antMapDlSeq": "基站发射天线端口数",
+                "antMapUlSeq": "基站接收天线端口数",
             }
         else:  # NR
             key_cols = ["移动国家码", "移动网络码", "gNodeB标识", "小区标识"]
@@ -4081,6 +4092,10 @@ class DataService:
                 "mnc": "移动网络码",
                 "longitude": "经度",
                 "latitude": "纬度",
+                "l839": "根序列索引",
+                "prachRootSequenceIndex": "逻辑根索引长度",
+                "carrierBandwidth": "下行bandwidth标识",
+                "frequency": "下行CarrierFrequency",
                 # 注意：coverageType 不在 field_map 中，而是单独处理
             }
 
@@ -4464,11 +4479,13 @@ class DataService:
 
         # 按目标列分组源字段（字典的迭代顺序在 Python 3.7+ 中是有序的）
         # 对于每个目标列，按源字段顺序检查，第一个非空值生效
+        # field_map 的值可以是单个目标列名，也可以是多个（一个源字段写入多列）
         target_cols_map = {}
-        for src_field, target_col in field_map.items():
-            if target_col not in target_cols_map:
-                target_cols_map[target_col] = []
-            target_cols_map[target_col].append(src_field)
+        for src_field, targets in field_map.items():
+            for target_col in (targets,) if isinstance(targets, str) else targets:
+                if target_col not in target_cols_map:
+                    target_cols_map[target_col] = []
+                target_cols_map[target_col].append(src_field)
 
         # 对每个目标列，按优先级顺序查找第一个非空值
         for target_col, src_fields in target_cols_map.items():
@@ -4609,27 +4626,28 @@ class DataService:
         max_col = max(col_map.values()) if col_map else 0
         new_row = [None] * max_col
 
-        # 填充映射字段
-        for src_field, target_col in field_map.items():
-            if src_field in data and target_col in col_map:
-                col_idx = col_map[target_col] - 1
-                val = data[src_field]
+        # 填充映射字段（一个源字段可映射到多个目标列）
+        for src_field, targets in field_map.items():
+            for target_col in (targets,) if isinstance(targets, str) else targets:
+                if src_field in data and target_col in col_map:
+                    col_idx = col_map[target_col] - 1
+                    val = data[src_field]
 
-                # 检查是否为空值
-                if (
-                    pd.isna(val)
-                    or val is None
-                    or (isinstance(val, float) and np.isnan(val))
-                ):
-                    continue  # 跳过空值
+                    # 检查是否为空值
+                    if (
+                        pd.isna(val)
+                        or val is None
+                        or (isinstance(val, float) and np.isnan(val))
+                    ):
+                        continue  # 跳过空值
 
-                # 转换为Python原生类型（处理numpy类型）
-                if hasattr(val, "item"):  # numpy scalar
-                    val = val.item()
-                elif isinstance(val, str):
-                    val = val.strip()
+                    # 转换为Python原生类型（处理numpy类型）
+                    if hasattr(val, "item"):  # numpy scalar
+                        val = val.item()
+                    elif isinstance(val, str):
+                        val = val.strip()
 
-                new_row[col_idx] = val
+                    new_row[col_idx] = val
 
         # 特殊处理：NR coverageType 映射到小区覆盖类型
         # 只有NR网络类型才处理，且只在现网工参中有coverageType值时才更新
@@ -5852,6 +5870,24 @@ class DataService:
                 operator=data_info.get("operator"),
             )
 
+            if file_type == "full_params":
+                # SQLite 写入失败过去被吞掉，索引仍标 ready，形成地图/规划/核查全空的
+                # 空心条目。这里以站点行为准做一次落地校验，失败必须显式暴露。
+                from app.core.database import SessionLocal
+                from app.models.database import Site, Workbook
+
+                check_db = SessionLocal()
+                try:
+                    wb = check_db.query(Workbook).filter(Workbook.id == data_id).first()
+                    site_count = check_db.query(Site).filter(
+                        Site.workbook_id == data_id).count()
+                finally:
+                    check_db.close()
+                if wb is None or wb.deleted_at is not None or site_count == 0:
+                    raise RuntimeError(
+                        f"工参已解析但未写入站点数据（Workbook={wb is not None}, "
+                        f"sites={site_count}）")
+
             _t_end = _time.time()
             safe_print(f"[DataService] 后台处理完成: {data_id}, 耗时: {_t_end-_t_start:.1f}s")
 
@@ -5904,6 +5940,10 @@ class DataService:
                 _existing_wb.file_type = file_type
                 _existing_wb.network_types = json.dumps(network_types) if network_types else None
                 _existing_wb.status = "ready"
+                # 桌面同步复用源端 data_id：install_package 先 delete_data 打上软删标记，
+                # 后台清理又被 cancel_workbook_delete 取消；这里不复位就会留下
+                # status=ready 但 deleted_at 非空的行，地图/助手按软删过滤后全部看不到。
+                _existing_wb.deleted_at = None
                 _existing_wb.size = file_path.stat().st_size if file_path.exists() else None
                 _existing_wb.original_path = original_path
                 _existing_wb.metadata_json = json.dumps(metadata, ensure_ascii=False) if metadata else None
@@ -8460,6 +8500,7 @@ class DataService:
 
         进程被杀后这些导入任务已经不存在，状态却停在 processing，前端会永远转圈。
         启动时（此时还没有新请求）统一置为 failed，用户可删除后重新导入。
+        必须同步更新数据索引：前端列表读 index.json，只改数据库会让界面永久显示"解析中"。
         """
         db = SessionLocal()
         try:
@@ -8467,8 +8508,13 @@ class DataService:
             for wb in stale:
                 wb.status = "failed"
                 wb.error_message = "导入被服务重启中断，请重新导入"
+                entry = self.index.get(wb.id)
+                if entry is not None:
+                    entry["status"] = "failed"
+                    entry["errorMessage"] = wb.error_message
             if stale:
                 db.commit()
+                self._save_index()
                 safe_print(f"[DataService] 已把 {len(stale)} 个中断的导入标记为失败")
         except Exception as e:  # noqa: BLE001
             safe_print(f"[DataService] 标记中断导入失败: {e}")
@@ -8518,6 +8564,10 @@ class DataService:
             time.sleep(0.3)
         return total
 
+    def cancel_workbook_delete(self, data_id: str) -> None:
+        """同步覆盖安装：取消排队中的后台清理，避免误删刚装载的新行。"""
+        _ROW_DELETE_CANCELLED.add(data_id)
+
     def _schedule_workbook_delete(self, data_id: str) -> None:
         """后台分批物理删除已软删的 workbook 及其行数据。
 
@@ -8527,6 +8577,19 @@ class DataService:
         """
         def _run() -> None:
             with _ROW_DELETE_LOCK:
+                if data_id in _ROW_DELETE_CANCELLED:
+                    _ROW_DELETE_CANCELLED.discard(data_id)
+                    return
+                # 取消 token 只挡一次，且启动自愈/覆盖重导入可能对同一 id 排多个线程。
+                # 删行前必须以当前 DB 状态为准：软删标记已被重导入复位就绝不能删，
+                # 否则会把刚写好的 Site/Sector 清掉（列表 ready 但地图无扇区）。
+                check_db = SessionLocal()
+                try:
+                    wb = check_db.query(Workbook).filter(Workbook.id == data_id).first()
+                    if wb is None or wb.deleted_at is None:
+                        return
+                finally:
+                    check_db.close()
                 try:
                     deleted_metrics = self._delete_rows_batched(
                         StationMetricRow, StationMetricRow.id, data_id)
@@ -8536,6 +8599,11 @@ class DataService:
                         StationExternalRow, StationExternalRow.id, data_id)
                     db = SessionLocal()
                     try:
+                        # 分批删指标行可能耗时数秒：最终删行前再复核一次，
+                        # 期间若已重导入并复位 deleted_at，旧清理任务必须放弃。
+                        wb_now = db.query(Workbook).filter(Workbook.id == data_id).first()
+                        if wb_now is None or wb_now.deleted_at is None:
+                            return
                         # 这几张表行数较少，单事务删除即可；外键子表须先于 workbook 删除
                         db.query(StationParamRow).filter(
                             StationParamRow.workbook_id == data_id).delete(synchronize_session=False)
@@ -8556,6 +8624,7 @@ class DataService:
 
         # 测试里同步执行：daemon 线程会在用例结束后继续写共享测试库，干扰后续用例
         if os.environ.get("PYTEST_CURRENT_TEST"):
+            _ROW_DELETE_CANCELLED.discard(data_id)
             _run()
             return
         threading.Thread(target=_run, daemon=True, name=f"wb-del-{data_id[:8]}").start()

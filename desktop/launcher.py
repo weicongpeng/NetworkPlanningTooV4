@@ -110,6 +110,9 @@ def _bootstrap_environment() -> Path:
     os.environ.setdefault("NPT_MAX_WORKERS", "1")
     os.environ.setdefault("NPT_HOST", "127.0.0.1")
     os.environ.setdefault("NPT_RELOAD", "false")
+    # WebView2 默认跟随 Windows 系统语言，原生 <input type="date"> 的占位分段会显示
+    # yyyy/mm/日 这类混合格式；与网页端（zh-CN）统一为 zh-CN。用户可自行覆盖该变量。
+    os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--lang=zh-CN")
     # 在线授权与 OTA：服务器地址（可在系统环境变量覆盖）
     os.environ.setdefault("NPT_SERVER_URL", "https://app.pengwc.asia")
     os.environ.setdefault("NPT_DESKTOP_CHANNEL", "stable")
@@ -380,6 +383,19 @@ def _boot_server(sock: socket.socket) -> None:
         _STARTUP_FAILED = True
         return
     _SERVER, _SERVER_THREAD = server, thread
+
+
+def _launch_backend_boot(sock: socket.socket) -> None:
+    """拉起后端启动线程；重试用同一预绑定 socket，不换端口（保住 WebView2 存储 origin）。"""
+    global _SERVER, _SERVER_THREAD, _BACKEND_BOOT_THREAD, _BACKEND_BOOT_AT, _STARTUP_FAILED
+    _SERVER = None
+    _SERVER_THREAD = None
+    _STARTUP_FAILED = False
+    _BACKEND_BOOT_AT = time.monotonic()
+    _BACKEND_BOOT_THREAD = threading.Thread(
+        target=_boot_server, args=(sock,), name="npt-backend-boot", daemon=True
+    )
+    _BACKEND_BOOT_THREAD.start()
 
 
 def _wait_ready(port: int, timeout: float = READY_TIMEOUT_SECONDS) -> bool:
@@ -1559,7 +1575,7 @@ def _create_window() -> Any:
     return window
 
 
-def _open_when_ready(window: Any, port: int, url: str) -> None:
+def _open_when_ready(window: Any, port: int, url: str, sock: "socket.socket") -> None:
     """GUI 线程外执行：等后端就绪 → 把启动页导航到真正的应用页面。
 
     后端导入/初始化在 _boot_server 后台线程里跑，与 WebView2 冷启动并行；
@@ -1568,7 +1584,15 @@ def _open_when_ready(window: Any, port: int, url: str) -> None:
     global _STARTUP_FAILED
     if _EXIT_REQUESTED:
         return
-    if not _wait_ready(port):
+    ready = _wait_ready(port)
+    if not ready and _STARTUP_FAILED and not _EXIT_REQUESTED:
+        # OTA 覆盖安装后首次启动：旧进程刚被强杀，数据文件/索引可能短暂未落定，
+        # create_app() 一次性失败会被误报成"启动超时"。用同一 socket 重试一次
+        # （不换端口，保住 WebView2 存储），多数情况无需用户手动再开一次。
+        _log.warning("后端首次启动失败，用同一端口重试一次：%s", _log_path_hint())
+        _launch_backend_boot(sock)
+        ready = _wait_ready(port)
+    if not ready:
         _log.error("后端启动超时（%s 秒），日志: %s", READY_TIMEOUT_SECONDS, _log_path_hint())
         _STARTUP_FAILED = True
         _show_startup_error(window, "后端服务启动超时，请把日志发送给技术支持。")
@@ -1707,12 +1731,7 @@ def main(argv: Optional[list] = None) -> int:
 
     # 后端导入 + create_app 放到后台线程（冻结包上实测可能数分钟）：
     # 主线程先把窗口和启动页亮出来，避免用户误以为程序没启动。
-    global _SERVER, _SERVER_THREAD, _BACKEND_BOOT_THREAD, _BACKEND_BOOT_AT
-    _BACKEND_BOOT_AT = time.monotonic()
-    _BACKEND_BOOT_THREAD = threading.Thread(
-        target=_boot_server, args=(sock,), name="npt-backend-boot", daemon=True
-    )
-    _BACKEND_BOOT_THREAD.start()
+    _launch_backend_boot(sock)
 
     import webview
 
@@ -1724,7 +1743,7 @@ def main(argv: Optional[list] = None) -> int:
     _log.info("窗口加载地址: %s", app_url)
     webview.start(
         _open_when_ready,
-        (window, port, app_url),
+        (window, port, app_url, sock),
         private_mode=False,
         storage_path=str(data_root / "webview"),
     )

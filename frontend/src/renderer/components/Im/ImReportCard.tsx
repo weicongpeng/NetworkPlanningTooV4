@@ -4,13 +4,24 @@ import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { FileText, X } from 'lucide-react'
 
-import { assistantApi, type DiagnosisReport } from '../../services/api'
+import { assistantApi, type DiagnosisReport, type NearbyMapResponse } from '../../services/api'
 import { ReportCard } from '../../pages/assistant/ReportCard'
+import type { MapViewState } from '../../pages/assistant/MiniMap'
 import { useAuthStore } from '../../store/authStore'
 import { parseDiagnosisReportRef } from './types'
 
 /** 桌面端自绘标题栏高度：详情弹层从标题栏下沿开始，避免被状态条盖住。 */
 const DESKTOP_TITLEBAR_HEIGHT = 32
+
+interface SharedSnapshot {
+  report: DiagnosisReport
+  view_state?: {
+    map_view?: MapViewState | null
+    kpi_granularity?: 'busy_hour' | 'day'
+    network_types?: Record<string, boolean> | null
+    nearby_map?: NearbyMapResponse | null
+  }
+}
 
 export function ImReportCard({ contentText }: { contentText: string | null | undefined }) {
   const { t } = useTranslation()
@@ -18,6 +29,7 @@ export function ImReportCard({ contentText }: { contentText: string | null | und
   const ref = parseDiagnosisReportRef(contentText)
   const reportId = ref?.report_id
   const [report, setReport] = useState<DiagnosisReport | null>(null)
+  const [shared, setShared] = useState<SharedSnapshot | null>(null)
   const [loading, setLoading] = useState(false)
   const [failed, setFailed] = useState(false)
   const [open, setOpen] = useState(false)
@@ -25,6 +37,22 @@ export function ImReportCard({ contentText }: { contentText: string | null | und
   const openDetail = async () => {
     if (!reportId || loading) return
     setOpen(true)
+    if (ref?.share_token) {
+      if (shared) return
+      setFailed(false)
+      setLoading(true)
+      try {
+        // 成员间分享在应用内弹层打开快照，不跳外部浏览器
+        const res = await assistantApi.getSharedReportData(ref.share_token)
+        if (res.success && res.data?.report) setShared(res.data as SharedSnapshot)
+        else setFailed(true)
+      } catch {
+        setFailed(true)
+      } finally {
+        setLoading(false)
+      }
+      return
+    }
     if (report) return
     setFailed(false)
     setLoading(true)
@@ -44,6 +72,7 @@ export function ImReportCard({ contentText }: { contentText: string | null | und
   }
 
   const summary = ref?.cell_name || `#${reportId}`
+  const detailSummary = shared?.report?.cell_name || summary
   const close = () => setOpen(false)
 
   return (
@@ -74,7 +103,7 @@ export function ImReportCard({ contentText }: { contentText: string | null | und
           <div className="relative flex max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xl">
             <div className="flex h-10 shrink-0 items-center justify-between border-b border-border/70 px-3">
               <span className="truncate text-sm font-medium">
-                {t('assistant.reportTitle', '诊断报告')} · {summary}
+                {t('assistant.reportTitle', '诊断报告')} · {detailSummary}
               </span>
               <button
                 type="button"
@@ -87,7 +116,13 @@ export function ImReportCard({ contentText }: { contentText: string | null | und
               </button>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto p-3">
-              {report ? <ReportCard report={report} /> : failed ? (
+              {shared ? (
+                <ReportCard report={shared.report}
+                  initialGranularity={shared.view_state?.kpi_granularity}
+                  initialMapView={shared.view_state?.map_view ?? null}
+                  initialNetworkTypes={shared.view_state?.network_types ?? null}
+                  initialNearbyData={shared.view_state?.nearby_map ?? null} />
+              ) : report ? <ReportCard report={report} /> : failed ? (
                 <div className="text-sm text-destructive">{t('im.message.reportUnavailable')}</div>
               ) : (
                 <div className="text-sm text-muted-foreground">{t('im.message.reportLoading')}</div>

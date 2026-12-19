@@ -673,6 +673,11 @@ export const desktopLoginApi = {
     return apiClient.post('/desktop/login', data) as any
   },
 
+  /** 记住账号/Token 恢复登录态后放行启动闸门并触发一次共享同步 */
+  resumeSync: async (): Promise<ApiResponse<null>> => {
+    return apiClient.post('/desktop/resume-sync', {}) as any
+  },
+
   /** 最近一次记住的登录账号/密码（本机加密存储；没保存过返回 null） */
   getLastLogin: async (): Promise<ApiResponse<{ username: string; password: string; mode: 'shared' | 'standalone' } | null>> => {
     return apiClient.get('/desktop/last-login') as any
@@ -1784,6 +1789,17 @@ export const mapApi = {
     return apiClient.get('/map/cells')
   },
 
+  // 地名/道路搜索（后端代理百度地点建议 API，返回 BD09 坐标）
+  searchPlace: async (keyword: string, region: string = '全国'): Promise<ApiResponse<{
+    name: string
+    address: string
+    district: string
+    location: string
+    uid: string
+  }[]> & { error?: string }> => {
+    return apiClient.get('/map/place/search', { params: { keyword, region } })
+  },
+
   // 获取在线地图配置
   getOnlineConfig: async (): Promise<ApiResponse<any>> => {
     return apiClient.get('/map/online-config')
@@ -2781,6 +2797,8 @@ export interface PlanningNeighborRelations {
     relation_type?: string
     source_vendor?: string | null
     target_vendor?: string | null
+    source_frequency?: string | null
+    target_frequency?: string | null
     is_external?: boolean
     distance_km?: number
     pci?: number | null
@@ -2984,6 +3002,20 @@ export const assistantApi = {
     apiClient.get(`/assistant/reports/${id}`, {
       params: fromIm ? { from_im: 1 } : undefined,
     }),
+
+  /** 发布报告快照（JSON + 视图状态），返回匿名分享令牌 */
+  publishReportShare: async (reportId: number, report: DiagnosisReport,
+    viewState: Record<string, unknown>): Promise<{
+      success: boolean; token: string; expires_at: string
+    }> => apiClient.post(`/assistant/reports/${reportId}/share`, {
+      report, view_state: viewState,
+    }),
+
+  /** 匿名读取分享快照；分享页在 AuthGuard 外，无需登录 */
+  getSharedReportData: async (token: string): Promise<{
+    success: boolean
+    data: { report: DiagnosisReport; view_state: Record<string, any>; expires_at: string }
+  }> => apiClient.get(`/assistant/shared/${encodeURIComponent(token)}/data`),
 
   /** 切换 KPI 口径（忙时/全天）：只重算指标槽位，规则结论不变 */
   recomputeKpi: async (payload: {

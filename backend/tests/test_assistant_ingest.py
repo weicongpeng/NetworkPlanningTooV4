@@ -35,7 +35,9 @@ def ingested(assistant_db):
 
     from app.services.assistant import ingest_service
 
-    summary = ingest_service.ingest_file(str(source), "metrics.csv", 1, "河源", "移动")
+    summary = ingest_service.ingest_file(
+        str(source), "metrics.csv", 1, "河源", "移动",
+        data_type="station_metrics")
     return {**assistant_db, "summary": summary}
 
 
@@ -187,15 +189,15 @@ def test_ingest_fills_network_type_snapshot(ingested):
     assert a2_nets == {None}
 
 
-def test_dataset_rows_db_mirrors_main_table_and_removed_on_delete(ingested):
-    """入库时同步写独立库；删除时直接删文件（第 1 期：与主表行数一致）。"""
+def test_ingest_writes_only_main_table_and_delete_cleans_rows(ingested):
+    """导入只写主库（不再常驻独立库）；删除走软删标记。"""
     from sqlalchemy import func
 
     from app.models.database import StationMetricRow
     from app.services.assistant import dataset_rows, ingest_service
 
     data_id = ingested["summary"]["id"]
-    assert dataset_rows.has_rows_db(data_id)
+    assert not dataset_rows.has_rows_db(data_id)
 
     db = ingested["session"]()
     try:
@@ -205,16 +207,16 @@ def test_dataset_rows_db_mirrors_main_table_and_removed_on_delete(ingested):
         db.close()
     assert main_count > 0
 
-    rows_db = dataset_rows.session(data_id)
-    try:
-        rows_count = rows_db.query(StationMetricRow).filter(
-            StationMetricRow.workbook_id == data_id).count()
-    finally:
-        rows_db.close()
-    assert rows_count == main_count
-
     assert ingest_service.delete_dataset(data_id, FakeUser()) is True
-    assert not dataset_rows.has_rows_db(data_id)
+    db = ingested["session"]()
+    try:
+        # 指标行走软删 + 后台分批清理，不在此请求内同步删；断言元数据已软删
+        from app.models.database import Workbook
+
+        wb = db.query(Workbook).filter(Workbook.id == data_id).one()
+        assert wb.deleted_at is not None
+    finally:
+        db.close()
 
 
 def test_prune_keeps_latest_metric_dataset(assistant_db, monkeypatch):
@@ -289,3 +291,123 @@ def test_rancm_external_batch_keeps_latest_duplicate(assistant_db):
         assert {row.source_mnc for row in rows} == {"01", "11"}
     finally:
         db.close()
+
+
+def test_same_name_metric_reingest_is_noop(ingested):
+    """同名指标文件重传：直接复用已有数据集，不新建 workbook、不重写指标行。"""
+    from app.models.database import StationMetricRow, Workbook
+    from app.services.assistant import ingest_service
+
+    path = ingested["tmp"] / "metrics-again.csv"
+    path.write_text(CSV, encoding="utf-8")
+    summary = ingest_service.ingest_file(
+        str(path), "metrics.csv", 1, "河源", "移动",
+        data_type="station_metrics")
+
+    assert summary["unchanged"] is True
+    assert summary["id"] == ingested["summary"]["id"]
+    session = ingested["session"]
+    db = session()
+    try:
+        assert db.query(Workbook).filter(
+            Workbook.file_type == "station_metrics",
+            Workbook.deleted_at.is_(None)).count() == 1
+        assert db.query(StationMetricRow).count() == 9
+    finally:
+        db.close()
+
+
+def test_same_name_metric_other_group_still_ingests(ingested):
+    """同名但不同组：不能跳过（组隔离），仍按正常流程入库。"""
+    from app.services.assistant import ingest_service
+
+    path = ingested["tmp"] / "metrics-other-group.csv"
+    path.write_text(CSV, encoding="utf-8")
+    summary = ingest_service.ingest_file(
+        str(path), "metrics.csv", 1, "河源", "联通",
+        data_type="station_metrics")
+
+    assert "unchanged" not in summary
+    assert summary["id"] != ingested["summary"]["id"]
+
+
+def test_restore_same_name_metric_still_ingests(ingested):
+    """桌面同步解包沿用原 data_id：同名也不能跳过，否则本地拿不到行数据。"""
+    from app.services.assistant import ingest_service
+
+    path = ingested["tmp"] / "metrics-restore.csv"
+    path.write_text(CSV, encoding="utf-8")
+    restored_id = "restore-same-name-id"
+    summary = ingest_service.ingest_file(
+        str(path), "metrics.csv", 1, "河源", "移动",
+        data_type="station_metrics", workbook_id=restored_id, notify_sync=False)
+
+    assert "unchanged" not in summary
+    assert summary["id"] == restored_id
+
+
+def test_prune_keeps_three_latest_metric_datasets(assistant_db):
+    """默认配置每制式（同粒度）保留最近 3 份指标数据集。"""
+    from app.models.database import User, Workbook
+    from app.services.assistant import ingest_service
+
+    session = assistant_db["session"]
+    db = session()
+    db.add(User(id=1, username="tester", password_hash="x", city="河源",
+                operator="移动", can_assistant=True))
+    db.commit()
+    db.close()
+
+    tmp = assistant_db["tmp"]
+    ids = []
+    for i in range(4):
+        path = tmp / f"keep{i}.csv"
+        path.write_text(CSV, encoding="utf-8")
+        ids.append(ingest_service.ingest_file(
+            str(path), f"keep{i}.csv", 1, "河源", "移动")["id"])
+
+    db = session()
+    try:
+        alive = [wb.id for wb in db.query(Workbook).filter(
+            Workbook.file_type == "station_metrics",
+            Workbook.deleted_at.is_(None)).all()]
+    finally:
+        db.close()
+    assert ids[0] not in alive
+    assert set(alive) == set(ids[1:])
+
+
+def test_mark_stale_processing_syncs_index(assistant_db, monkeypatch):
+    """启动标记中断导入为 failed 时，必须同步 index.json，前端才不会永远显示解析中。"""
+    import json
+
+    from app.models.database import Workbook
+    from app.services.data_service import data_service
+
+    session = assistant_db["session"]
+    db = session()
+    try:
+        db.add(Workbook(id="stale-wb", name="stale.xlsx", file_type="station_metrics",
+                        user_id=1, status="processing", created_at="2026-12-17T15:11:51"))
+        db.commit()
+    finally:
+        db.close()
+
+    monkeypatch.setattr(data_service, "index", {
+        "stale-wb": {"id": "stale-wb", "name": "stale.xlsx", "status": "processing"},
+    })
+    monkeypatch.setattr("app.services.data_service.SessionLocal", session, raising=False)
+    # _save_index 走 self._index_file()；conftest 已把 data_index_file 指向 tmp。
+    data_service._mark_stale_processing()
+
+    db = session()
+    try:
+        wb = db.query(Workbook).filter(Workbook.id == "stale-wb").one()
+        assert wb.status == "failed"
+        assert wb.error_message == "导入被服务重启中断，请重新导入"
+    finally:
+        db.close()
+
+    assert data_service.index["stale-wb"]["status"] == "failed"
+    index_file = data_service._index_file()
+    assert json.loads(index_file.read_text(encoding="utf-8"))["stale-wb"]["status"] == "failed"
