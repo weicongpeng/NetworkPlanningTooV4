@@ -49,6 +49,12 @@ class NeighborCheckParams:
     enable_external: bool = True
 
 
+def display_mnc(value: Any) -> str:
+    """5G 结果主键里的 MNC：纯数字补零到两位（1→01），三位 MNC 与非数字保持原值。"""
+    mnc = str(value or "").strip()
+    return mnc.zfill(2) if mnc.isdigit() else mnc
+
+
 def cell_columns(cell: Dict, prefix: str) -> Dict[str, Any]:
     """单个小区在结果行里的字段，前缀 a=源小区、b=目标小区"""
     return {
@@ -72,7 +78,7 @@ def _cell_key(cell: Dict, network: Optional[str] = None) -> str:
     if net == "LTE":
         return site_cell
     mcc = str(cell.get("mcc") or "").strip()
-    mnc = str(cell.get("mnc") or "").strip()
+    mnc = display_mnc(cell.get("mnc"))
     return f"{net}:{mcc}_{mnc}_{site_cell}"
 
 
