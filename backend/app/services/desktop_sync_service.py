@@ -34,6 +34,20 @@ PREPULL_MAX_PER_SYNC = 30  # 每轮同步最多预拉取条数（首轮收敛，
 # 本机工参与服务器应用结果比对不上时的补拉节流（同一数据集 30 分钟内最多一次）
 PARAM_REPAIR_COOLDOWN_SECONDS = 30 * 60
 
+
+def _local_task_result(row) -> Optional[Dict[str, Any]]:
+    """读取本机任务完整结果：内联 JSON 优先，索引型任务回退到结果 sidecar。
+
+    邻区核查等索引型任务的 result_json 刻意留空，权威结果在
+    OUTPUT_DIR/task_results/<task_id>.json；桌面 push 必须与本机「查看结果」
+    同源，否则这类任务会被同步循环当成无结果而永远不上行。
+    """
+    if row.result_json:
+        return json.loads(row.result_json)
+    from app.services.task_manager import task_manager
+    return task_manager._read_result_sidecar(row.task_id)
+
+
 _sync_lock = threading.Lock()
 # 同步进行中标记（供前端展示"同步中"动画，读状态接口直接取）
 _sync_running = False
@@ -668,8 +682,6 @@ def sync_tasks(city: str, operator: str) -> Dict[str, Any]:
     - `is_applied` 双向同步：别处应用 → 本机显示已应用；本机刚应用未上行时保留本机值
     - 清单被 LIMIT 截断（`total > len(items)`）时不做删除判定，避免误删老任务
     """
-    import json as _json
-
     from app.core.database import SessionLocal
     from app.models.database import TaskResult
     from app.services import desktop_cloud_client as cloud
@@ -809,7 +821,7 @@ def sync_tasks(city: str, operator: str) -> Dict[str, Any]:
                         "completed_at": row.completed_at,
                         "is_applied": bool(row.is_applied),
                         "cell_count": row.cell_count if (row.cell_count or 0) > 0 else None,
-                    }, _json.loads(row.result_json) if row.result_json else None)
+                    }, _local_task_result(row))
                     pushed.add(row.task_id)
                 except Exception as exc:  # noqa: BLE001
                     summary["errors"].append(f"更新任务「{task_id[:8]}」失败：{exc}")
@@ -820,10 +832,12 @@ def sync_tasks(city: str, operator: str) -> Dict[str, Any]:
                 continue
             if row.task_type not in TaskManager.SHARED_TASK_TYPES:
                 continue
-            if (row.status or "") != "completed" or not row.result_json:
+            if (row.status or "") != "completed":
                 continue
             try:
-                result = _json.loads(row.result_json)
+                # 索引型任务（邻区核查等）result_json 为空，权威结果在 sidecar；
+                # 与服务端 get_shared_task_result 的回退口径保持一致
+                result = _local_task_result(row)
             except Exception as exc:  # noqa: BLE001
                 summary["errors"].append(f"任务「{row.task_name or row.task_id[:8]}」结果解析失败：{exc}")
                 continue

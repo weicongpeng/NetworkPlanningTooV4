@@ -146,3 +146,27 @@ def test_im_relay_keeps_desktop_session_online(monkeypatch):
     desktop_cloud._touch_relay_session_activity(db, 42)
     assert 42 in desktop_cloud._relay_activity_writes
     db.close()
+
+
+def test_touch_relay_session_activity_releases_write_lock_when_no_match(tmp_path):
+    """无活跃桌面会话（UPDATE 零命中）时也必须结束写事务，不能把 SQLite 写锁留给后续操作。"""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.api.v1.endpoints import desktop_cloud
+    from app.models.database import Base, UserSession
+
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'relay.db'}", connect_args={"timeout": 0.1}
+    )
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    desktop_cloud._relay_activity_writes.clear()
+    desktop_cloud._touch_relay_session_activity(db, 99)
+
+    other = Session()
+    other.add(UserSession(user_id=1, token_jti="other-jti", client_type="desktop"))
+    other.commit()
+    other.close()
+    db.close()

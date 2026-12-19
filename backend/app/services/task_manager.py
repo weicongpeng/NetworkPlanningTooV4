@@ -3956,6 +3956,11 @@ class TaskManager:
                     sync.schedule_sync(0)
                 except Exception:  # noqa: BLE001
                     pass  # 旁路同步，绝不能影响任务落库
+                # 同组网页端历史列表即时刷新：网页端本机发起的任务不再只能等
+                # 60s 兜底轮询；桌面端本地无网页客户端，调用无副作用
+                self._notify_tasks_changed(
+                    getattr(task, "city", None), getattr(task, "operator", None), task.task_id
+                )
         except Exception as e:
             logger.error(f"[TaskManager] 保存任务结果到 SQLite 失败: {e}")
 
@@ -4136,6 +4141,7 @@ class TaskManager:
         """
         from app.core.database import SessionLocal
         from app.models.database import TaskResult
+        from app.services import task_result_index_service as index_service
 
         task_id = str(payload.get("task_id") or "").strip()
         task_type = str(payload.get("task_type") or "").strip()
@@ -4143,9 +4149,10 @@ class TaskManager:
             raise ValueError("任务类型不支持同组共享")
 
         result = payload.get("result")
+        indexed = task_type in index_service.INDEXED_TASK_TYPES
         result_json = (
             json.dumps(result, ensure_ascii=False, allow_nan=False, default=str)
-            if result is not None
+            if result is not None and not indexed
             else None
         )
         # 小数量：优先取客户端显式字段（镜像任务上行时没有完整 result），
@@ -4182,8 +4189,14 @@ class TaskManager:
             # 「已应用」没有撤销语义，payload 未带或不带 True 时不回落。
             if payload.get("is_applied"):
                 row.is_applied = 1
-            if result_json is not None:
-                row.result_json = result_json
+            if result is not None:
+                if indexed:
+                    # 与本机任务同口径：索引型大结果只落 sidecar，避免巨型 TEXT
+                    # 拖垮历史列表；查看/导出走 sidecar 回退（get_shared_task_result）
+                    self._write_result_sidecar(task_id, result)
+                    row.result_json = None
+                else:
+                    row.result_json = result_json
                 summary, applied_values = self._result_metadata(result, task_type)
                 row.summary_json = self._dump_meta_json(summary)
                 row.applied_values_json = self._dump_meta_json(applied_values)
@@ -4194,7 +4207,6 @@ class TaskManager:
             db.refresh(row)
             if result is not None:
                 try:
-                    from app.services import task_result_index_service as index_service
                     index_service.schedule_index(task_id, task_type, result)
                 except Exception:  # noqa: BLE001
                     pass

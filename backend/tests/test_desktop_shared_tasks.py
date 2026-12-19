@@ -363,6 +363,64 @@ def _patch_cloud(monkeypatch_, cloud, manifest_items, uploads=None, deletes=None
     return server
 
 
+def test_sync_tasks_pushes_indexed_task_from_sidecar(desktop_task_env, temp_db, monkeypatch):
+    """邻区核查等索引型任务 result_json 为空，桌面 push 必须从 sidecar 读结果上行。"""
+    sync = desktop_task_env
+    from app.services import desktop_cloud_client as cloud
+
+    uploaded: dict = {}
+
+    def _upload(task, result=None):
+        uploaded[task["task_id"]] = result
+        return {"task_id": task["task_id"]}
+
+    monkeypatch.setattr(cloud, "shared_tasks_manifest", lambda: {"items": [], "total": 0})
+    monkeypatch.setattr(cloud, "upload_shared_task", _upload)
+
+    db = temp_db()
+    try:
+        db.add(TaskResult(
+            task_id="t-nc-sidecar", task_type="neighbor_check", task_name="5G邻区核查",
+            user_name="pwc", status="completed", progress=100.0,
+            created_at="2026-12-19T23:17:00", completed_at="2026-12-19T23:19:00",
+            result_json=None, origin="local", city="河源", operator="电信",
+        ))
+        db.commit()
+    finally:
+        db.close()
+
+    expected = {"results": {"none": [{"aCellKey": "NR:460_01_7905883_1"}]}}
+    task_manager._write_result_sidecar("t-nc-sidecar", expected)
+
+    summary = sync.sync_tasks("河源", "电信")
+    assert summary["pushed"] == 1
+    assert uploaded["t-nc-sidecar"] == expected
+
+
+def test_upsert_indexed_task_externalizes_result_and_notifies(temp_db, monkeypatch):
+    """服务端收到索引型大结果后写 sidecar、清空 result_json，并广播 tasks_changed。"""
+    notified = []
+    monkeypatch.setattr(
+        task_manager, "_notify_tasks_changed",
+        lambda city, operator, task_id="": notified.append((city, operator, task_id)),
+    )
+    payload = {"results": {"missing": [{"bCellKey": "NR:460_01_7906632_1"}]}}
+    task_manager.upsert_shared_task(
+        {"task_id": "t-nc-notify", "task_type": "neighbor_check", "user_name": "pwc",
+         "status": "completed", "created_at": "2026-12-19T23:17:00", "result": payload},
+        city="河源", operator="电信",
+    )
+    db = temp_db()
+    try:
+        row = db.query(TaskResult).filter(TaskResult.task_id == "t-nc-notify").first()
+        assert row.result_json is None  # 大结果不落巨型 TEXT
+        assert row.summary_json is not None
+    finally:
+        db.close()
+    assert task_manager.get_shared_task_result("t-nc-notify", "河源", "电信") == payload
+    assert notified == [("河源", "电信", "t-nc-notify")]
+
+
 def test_sync_tasks_prunes_pushed_local_task_deleted_remotely(desktop_task_env, temp_db):
     """本机新建并已上行过的任务，被同组其他端删除后本机也要清理（否则永久残留）。"""
     sync = desktop_task_env

@@ -1580,9 +1580,11 @@ def _touch_relay_session_activity(db: Session, user_id: int) -> None:
         UserSession.logout_time.is_(None),
         UserSession.client_type == "desktop",
     ).update({UserSession.last_activity: now}, synchronize_session=False)
+    # 零命中 UPDATE 同样会开启写事务并持有 SQLite 写锁（WAL 下亦然），必须立刻结束，
+    # 否则长 relay 操作（如 build_report 独立会话提交）会等待本会话的锁直到 busy timeout。
+    db.commit()
+    _relay_activity_writes[user_id] = now
     if updated:
-        db.commit()
-        _relay_activity_writes[user_id] = now
         try:
             from app.services.websocket_manager import websocket_manager
 
