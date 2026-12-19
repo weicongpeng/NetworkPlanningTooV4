@@ -462,6 +462,7 @@ class AuthService:
         """检查会话是否空闲超时（连续无操作超过阈值才要求重新登录）。
 
         idle_minutes 覆盖全局阈值（桌面单机模式按管理员设定的天数是 2 天起）。
+        App 端会话用更长的 APP_SESSION_LIFETIME_MINUTES，避免关闭 App/隔夜重开被踢。
         会话记录不存在时放行（历史 token 无会话记录，交由其他逻辑处理）。
         """
         session = db.query(UserSession).filter(UserSession.token_jti == token_jti).first()
@@ -474,6 +475,8 @@ class AuthService:
         minutes = settings.SESSION_IDLE_TIMEOUT_MINUTES
         if idle_minutes:
             minutes = int(idle_minutes)
+        elif getattr(session, 'client_type', None) == 'app':
+            minutes = settings.APP_SESSION_LIFETIME_MINUTES
         return idle > timedelta(minutes=minutes)
 
     def get_user_sessions(self, db: Session, user_id: int) -> list:

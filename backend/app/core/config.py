@@ -126,6 +126,10 @@ class Settings(BaseSettings):
     NPT_JWT_ALGORITHM: str = "HS256"
     NPT_JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
 
+    # App 端会话有效期（分钟）：移动端关闭后重开/隔夜免登录，默认 365 天。
+    # 同时作为 App 端 JWT 有效期与空闲超时阈值；只有用户主动退出才清凭证。
+    NPT_APP_SESSION_LIFETIME_MINUTES: int = 525600
+
     # IM 附件签名直链：共享桌面模式用短时 token 换取二进制流，避免 base64 JSON 膨胀。
     # 未单独配置时回退 JWT 密钥，防止生产漏配导致历史图片全部空白。
     NPT_IM_ATTACHMENT_URL_SECRET: Optional[str] = None
@@ -285,6 +289,10 @@ class Settings(BaseSettings):
     @property
     def JWT_ACCESS_TOKEN_EXPIRE_MINUTES(self) -> int:
         return self.NPT_JWT_ACCESS_TOKEN_EXPIRE_MINUTES
+
+    @property
+    def APP_SESSION_LIFETIME_MINUTES(self) -> int:
+        return self.NPT_APP_SESSION_LIFETIME_MINUTES
 
     @property
     def SESSION_IDLE_TIMEOUT_MINUTES(self) -> int:

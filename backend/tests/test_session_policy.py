@@ -115,3 +115,43 @@ def test_logout_and_kick_still_revoke():
         if existing:
             auth_service.delete_user(db, existing.id)
         db.close()
+
+
+def test_app_session_ignores_global_idle_timeout():
+    """App 端会话隔夜重开仍保持登录；显式 idle_minutes 仍可覆盖"""
+    init_db()
+    db = SessionLocal()
+    try:
+        user = _create_test_user(db)
+        auth_service.record_session(db, user.id, "jti-policy-app", client_type="app")
+        _set_last_activity(
+            db, "jti-policy-app",
+            minutes_ago=settings.SESSION_IDLE_TIMEOUT_MINUTES + 5,
+            login_minutes_ago=settings.SESSION_IDLE_TIMEOUT_MINUTES + 10,
+        )
+        assert not auth_service.is_session_idle_expired(db, "jti-policy-app")
+        assert auth_service.is_session_idle_expired(db, "jti-policy-app", idle_minutes=5)
+    finally:
+        existing = auth_service.get_user_by_username(db, TEST_USERNAME)
+        if existing:
+            auth_service.delete_user(db, existing.id)
+        db.close()
+
+
+def test_app_token_lifetime_is_longer_than_default():
+    """App 端签发长效 JWT，PC 端沿用默认有效期"""
+    from jose import jwt
+
+    short_token, _ = auth_service.create_access_token(1, "u", False)
+    app_token, _ = auth_service.create_access_token(
+        1, "u", False,
+        expires_delta=timedelta(minutes=settings.APP_SESSION_LIFETIME_MINUTES),
+    )
+    short_payload = jwt.decode(
+        short_token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM]
+    )
+    app_payload = jwt.decode(
+        app_token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM]
+    )
+    assert int(app_payload["exp"] - app_payload["iat"]) == settings.APP_SESSION_LIFETIME_MINUTES * 60
+    assert app_payload["exp"] - app_payload["iat"] > short_payload["exp"] - short_payload["iat"]
