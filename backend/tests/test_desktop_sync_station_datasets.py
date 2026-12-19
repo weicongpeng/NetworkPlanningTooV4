@@ -264,3 +264,29 @@ def test_delete_writes_tombstone(station_env):
     assert data_id not in station_env["data_service"].index
     assert revs.get(data_id)["deleted"] is True
     assert _manifest_ids()[data_id]["deleted"] is True
+
+
+def test_snapshot_from_main_streams_rows_and_enforces_limit(station_env):
+    """快照从主库流式导出：行数正确；超过上限立即中止并清理临时库。"""
+    from app.services.assistant import dataset_rows
+
+    data_id = station_env["ingest"]("metrics.csv", METRICS_CSV, "station_metrics")
+    ok_dest = station_env["tmp"] / "snap-ok.db"
+    assert dataset_rows.snapshot_from_main(data_id, ok_dest) is True
+    assert dataset_rows.snapshot_info(ok_dest)["total_rows"] == 4
+
+    over_dest = station_env["tmp"] / "snap-over.db"
+    assert dataset_rows.snapshot_from_main(data_id, over_dest, max_bytes=1) is False
+    assert not over_dest.exists()
+
+
+def test_build_package_omits_snapshot_over_limit(station_env, monkeypatch):
+    """行快照超阈值时包内不带 rows.db，meta 标记为空，接收端回退源文件解析。"""
+    from app.services import desktop_dataset_packager as packager
+    from app.services.assistant import dataset_rows
+
+    data_id = station_env["ingest"]("metrics.csv", METRICS_CSV, "station_metrics")
+    monkeypatch.setenv("NPT_SYNC_ROWS_SNAPSHOT_MAX_MB", "0")
+    zip_path = Path(packager.build_package(data_id)["path"])
+    assert dataset_rows.ROWS_MEMBER not in zipfile.ZipFile(zip_path).namelist()
+    assert packager.read_package_meta(zip_path)["rows"] == {}

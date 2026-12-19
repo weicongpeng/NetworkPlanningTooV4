@@ -12,7 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
+import os
 import secrets
+import shutil
+import threading
 import time
 import urllib.parse
 from collections import defaultdict
@@ -21,7 +25,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -954,7 +957,7 @@ async def download_dataset_package(
     from starlette.concurrency import run_in_threadpool
 
     from app.services import dataset_revision_service as revs
-    from app.services.desktop_dataset_packager import DatasetPackageError, build_package
+    from app.services.desktop_dataset_packager import DatasetPackageError
     from app.services.data_group import index_entry_visible
     from app.services.data_service import data_service
 
@@ -972,7 +975,10 @@ async def download_dataset_package(
         raise HTTPException(status_code=404, detail="数据集不存在")
 
     try:
-        package = await run_in_threadpool(build_package, data_id)
+        current = revs.get(data_id) or {}
+        package = await run_in_threadpool(
+            _cached_build_package, data_id, int(current.get("rev") or 0)
+        )
     except DatasetPackageError as exc:
         raise HTTPException(status_code=400, detail=_gbk_safe(str(exc)))
 
@@ -989,8 +995,6 @@ async def download_dataset_package(
         "Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(data_id)}.zip",
         "X-Dataset-Rev": str(current_rev),
     }
-    # 打包产物在临时目录里，响应发出后清理（含临时根目录）
-    cleanup = BackgroundTask(_remove_temp_tree, zip_path.parent)
 
     range_header = request.headers.get("range") if request else None
     if range_header:
@@ -1015,7 +1019,6 @@ async def download_dataset_package(
             content=data,
             status_code=206,
             media_type="application/zip",
-            background=cleanup,
             headers={
                 **headers,
                 "Content-Range": f"bytes {start}-{end}/{file_size}",
@@ -1024,18 +1027,103 @@ async def download_dataset_package(
         )
 
     return FileResponse(
-        zip_path, media_type="application/zip", headers=headers, background=cleanup
+        zip_path, media_type="application/zip", headers=headers
     )
 
 
-def _remove_temp_tree(path: Path) -> None:
-    try:
-        import shutil
+# ---------------------------------------------------------------- 打包产物缓存
 
-        if path.exists() and path.is_dir():
-            shutil.rmtree(path, ignore_errors=True)
+_pkg_cache_locks: Dict[str, threading.Lock] = {}
+_pkg_cache_locks_guard = threading.Lock()
+
+
+def _pkg_cache_dir() -> Path:
+    d = Path(settings.DATA_DIR) / ".pkg-cache"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _pkg_cache_lock(data_id: str) -> threading.Lock:
+    with _pkg_cache_locks_guard:
+        lock = _pkg_cache_locks.get(data_id)
+        if lock is None:
+            lock = threading.Lock()
+            _pkg_cache_locks[data_id] = lock
+        return lock
+
+
+def _pkg_cache_get(data_id: str, rev: int) -> Optional[Dict[str, Any]]:
+    cache = _pkg_cache_dir()
+    zip_path = cache / f"{data_id}-{rev}.zip"
+    meta_path = cache / f"{data_id}-{rev}.json"
+    if not (zip_path.is_file() and meta_path.is_file()):
+        return None
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
-        pass
+        return None
+    meta["path"] = zip_path
+    meta["size"] = zip_path.stat().st_size
+    return meta
+
+
+def _prune_pkg_cache(data_id: str, keep_zip: Path) -> None:
+    """清掉该数据集旧 rev 的缓存；超出总容量时按修改时间淘汰最旧包。"""
+    cache = _pkg_cache_dir()
+    keep_meta = keep_zip.with_suffix(".json")
+    with _pkg_cache_locks_guard:
+        for f in cache.iterdir():
+            if f.name.startswith(f"{data_id}-") and f not in (keep_zip, keep_meta):
+                f.unlink(missing_ok=True)
+        max_bytes = int(os.environ.get("NPT_PKG_CACHE_MAX_MB") or "2048") * 1024 * 1024
+        zips = sorted(cache.glob("*.zip"), key=lambda p: p.stat().st_mtime)
+        total = sum(p.stat().st_size for p in zips)
+        for p in zips:
+            if total <= max_bytes:
+                break
+            if p == keep_zip:
+                continue
+            total -= p.stat().st_size
+            p.unlink(missing_ok=True)
+            p.with_suffix(".json").unlink(missing_ok=True)
+
+
+def _cached_build_package(data_id: str, rev: int) -> Dict[str, Any]:
+    """按 (data_id, rev) 缓存打包产物：同组多端拉同一版本只打包一次，rev 变则失效重打。"""
+    from app.services.desktop_dataset_packager import build_package
+
+    with _pkg_cache_lock(data_id):
+        cached = _pkg_cache_get(data_id, rev)
+        if cached is not None:
+            return cached
+        package = build_package(data_id)
+        cache = _pkg_cache_dir()
+        target = cache / f"{data_id}-{rev}.zip"
+        meta_path = cache / f"{data_id}-{rev}.json"
+        src = Path(package["path"])
+        try:
+            try:
+                os.replace(src, target)
+            except OSError:
+                shutil.copy2(src, target)
+            meta = {
+                "sha256": package.get("sha256"),
+                "type": package.get("type"),
+                "entry": package.get("entry"),
+            }
+            meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        finally:
+            # 只清理 build_package 自己的临时根（固定 npt-pkg- 前缀），不误删外部目录
+            if src.parent.name.startswith("npt-pkg-"):
+                shutil.rmtree(src.parent, ignore_errors=True)
+        _prune_pkg_cache(data_id, target)
+        return {
+            "path": target,
+            "size": target.stat().st_size,
+            "sha256": package.get("sha256"),
+            "type": package.get("type"),
+            "entry": package.get("entry"),
+        }
 
 
 @router.post("/data/dataset/{data_id}/package")

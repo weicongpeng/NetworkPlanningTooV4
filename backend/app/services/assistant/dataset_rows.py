@@ -103,45 +103,60 @@ def export_snapshot(workbook_id: str, dest: Path) -> bool:
     return True
 
 
-def snapshot_from_main(workbook_id: str, dest: Path) -> bool:
-    """从主库现取该数据集的行生成临时快照，供桌面同步打包使用。
+def snapshot_from_main(workbook_id: str, dest: Path, *, max_bytes: Optional[int] = None) -> bool:
+    """从主库按 workbook_id 流式导出临时行快照（SQLite ATTACH + INSERT...SELECT）。
 
     替代过去的「入库双写到独立库」：导入只写主库，打包时才按需导出，避免每个
     数据集常驻一份大库（实测 data/rows 累计 7GB，其中多数超同步快照阈值根本用不上）。
-    快照表结构与 ROWS_SCHEMA_VERSION=1 一致，可直接走接收端 install_snapshot 快路径。
+    拷贝全程在 SQLite 内完成，Python 侧不持有行对象；写入过程中目标库超过
+    max_bytes（若给定）立即中止并清理产物。快照表结构与 ROWS_SCHEMA_VERSION=1 一致，
+    可直接走接收端 install_snapshot 快路径。
     """
-    from app.core.database import SessionLocal
+    from app.core import database as db_module
 
+    main_path = Path(db_module.engine.url.database)
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    target = sqlite3.connect(str(dest))
+    dest.unlink(missing_ok=True)
+    con = sqlite3.connect(f"file:{main_path.as_posix()}?mode=ro", uri=True, timeout=60)
     wrote = False
+    over_limit = False
     try:
-        with SessionLocal() as db:
-            for model in _MODELS:
-                table = model.__tablename__
-                cols = [c.name for c in model.__table__.columns if c.name != "id"]
-                rows = db.query(model).filter(model.workbook_id == workbook_id).all()
-                if not rows:
-                    continue
-                target.execute(_ddl(model))
-                placeholders = ", ".join("?" for _ in cols)
-                target.executemany(
-                    f'INSERT INTO {table} ({", ".join(cols)}) VALUES ({placeholders})',
-                    [tuple(_serialize(getattr(r, c)) for c in cols) for r in rows],
-                )
+        con.execute("ATTACH DATABASE ? AS snap", (str(dest),))
+        for model in _MODELS:
+            if _copy_table_rows(con, model, workbook_id):
                 wrote = True
-        target.commit()
+            if max_bytes is not None and dest.exists() and dest.stat().st_size > max_bytes:
+                over_limit = True
+                break
+        if over_limit:
+            con.rollback()
+        else:
+            con.commit()
     finally:
-        target.close()
-    return wrote
+        try:
+            con.execute("DETACH DATABASE snap")
+        except sqlite3.Error:
+            pass
+        con.close()
+    if over_limit or not wrote:
+        dest.unlink(missing_ok=True)
+        return False
+    return True
 
 
-def _serialize(value: Any) -> Any:
-    """把 ORM 值转成 sqlite3 可写入类型（datetime 用主库同款字符串口径）。"""
-    if hasattr(value, "strftime"):
-        return value.strftime("%Y-%m-%d %H:%M:%S.%f")
-    return value
+def _copy_table_rows(con: sqlite3.Connection, model, workbook_id: str) -> bool:
+    """在 ATTACH 连接上把主库该表的工作簿行流式拷入 snap，返回是否写入行。"""
+    table = model.__tablename__
+    cols = [c.name for c in model.__table__.columns if c.name != "id"]
+    col_sql = ", ".join(f'"{c}"' for c in cols)
+    con.execute(_ddl(model, schema="snap"))
+    con.execute(
+        f'INSERT INTO snap."{table}" ({col_sql}) '
+        f'SELECT {col_sql} FROM main."{table}" WHERE workbook_id = ?',
+        (workbook_id,),
+    )
+    return int(con.execute("SELECT changes()").fetchone()[0]) > 0
 
 
 def snapshot_info(path: Path) -> Dict[str, Any]:
@@ -198,15 +213,16 @@ def _engine(workbook_id: str):
         return eng
 
 
-def _ddl(model) -> str:
+def _ddl(model, schema: Optional[str] = None) -> str:
     """按模型列定义生成建表 SQL；独立库没有 workbooks 表，所以不带外键。"""
+    target = f"{schema}.{model.__tablename__}" if schema else model.__tablename__
     parts = []
     for col in model.__table__.columns:
         if col.primary_key:
             parts.append(f"{col.name} INTEGER PRIMARY KEY")
         else:
             parts.append(f"{col.name} {col.type}")
-    return f"CREATE TABLE IF NOT EXISTS {model.__tablename__} ({', '.join(parts)})"
+    return f"CREATE TABLE IF NOT EXISTS {target} ({', '.join(parts)})"
 
 
 def _ensure_schema(conn, model) -> None:

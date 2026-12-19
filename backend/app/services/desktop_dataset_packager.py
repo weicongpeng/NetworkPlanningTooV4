@@ -187,19 +187,18 @@ def build_package(data_id: str, *, workdir: Optional[Path] = None) -> Dict[str, 
         try:
             from app.services.assistant import dataset_rows
 
+            limit_bytes = int(os.environ.get("NPT_SYNC_ROWS_SNAPSHOT_MAX_MB") or "512") * 1024 * 1024
             candidate = tmp_root / dataset_rows.ROWS_MEMBER
-            if dataset_rows.snapshot_from_main(data_id, candidate):
+            if dataset_rows.snapshot_from_main(data_id, candidate, max_bytes=limit_bytes):
                 info = dataset_rows.snapshot_info(candidate)
-                limit_mb = int(os.environ.get("NPT_SYNC_ROWS_SNAPSHOT_MAX_MB") or "512")
-                if info["total_rows"] and candidate.stat().st_size <= limit_mb * 1024 * 1024:
-                    rows_snapshot = candidate
-                    rows_meta = {
-                        "rowsSha256": dataset_rows.sha256_file(candidate),
-                        "rowCount": info["total_rows"],
-                        "rowsSchemaVersion": dataset_rows.ROWS_SCHEMA_VERSION,
-                    }
-                else:
-                    logger.info("[数据集打包] 行快照省略（空或超阈值）%s", data_id)
+                rows_snapshot = candidate
+                rows_meta = {
+                    "rowsSha256": dataset_rows.sha256_file(candidate),
+                    "rowCount": info["total_rows"],
+                    "rowsSchemaVersion": dataset_rows.ROWS_SCHEMA_VERSION,
+                }
+            else:
+                logger.info("[数据集打包] 行快照省略（空或超阈值）%s", data_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[数据集打包] 行快照导出失败，回退源文件 %s: %s", data_id, exc)
 
