@@ -94,7 +94,7 @@ interface MapState {
   backendIp: string;
   backendPort: number;
   isConnected: boolean;
-  // ===== 登录状态（仅会话级，不持久化）=====
+  // ===== 登录状态（随 store 持久化，App 重启后自动恢复）=====
   // 用于全站判断是否登录，未登录时其他 Tab 显示预览但不可操作
   isLoggedIn: boolean;
   currentUser: { id?: string | number; username: string; email?: string; city?: string; operator?: string; user_type?: string; [k: string]: any } | null;
@@ -183,7 +183,7 @@ export const useMapStore = create<MapState>()(
       backendIp: '',
       backendPort: 8000,
       isConnected: false,
-      // 登录状态（仅会话内有效，重启 APP 需重新从 AsyncStorage 恢复）
+      // 登录态随 store 持久化；token 由 auth 服务单独管理
       isLoggedIn: false,
       currentUser: null,
       setLoggedIn: (user) => set({ isLoggedIn: !!user, currentUser: user }),
@@ -310,9 +310,11 @@ export const useMapStore = create<MapState>()(
     {
       name: 'map-store-favorites',
       storage: createJSONStorage(() => AsyncStorage),
-      // 持久化用户设置(主题) + 用户记录(收藏、轨迹、个性配置)；
-      // 登录状态走 auth 服务,与此处解耦,退出登录不影响这些数据。
+      // 登录态随 App 启动立即恢复(不用等 fetchMe)；token 仍由 auth 服务单独管理。
+      // 退出登录会清掉这里的登录态,不影响主题/收藏等个人数据。
       partialize: (state) => ({
+        isLoggedIn: state.isLoggedIn,
+        currentUser: state.currentUser,
         favorites: state.favorites,
         darkMode: state.darkMode,
         appSettings: state.appSettings,
@@ -323,6 +325,8 @@ export const useMapStore = create<MapState>()(
         const persisted = persistedState as Partial<MapState> | undefined;
         return {
           ...currentState,
+          isLoggedIn: persisted?.isLoggedIn ?? currentState.isLoggedIn,
+          currentUser: persisted?.currentUser ?? currentState.currentUser,
           favorites: persisted?.favorites || currentState.favorites,
           darkMode: persisted?.darkMode ?? currentState.darkMode,
           appSettings: persisted?.appSettings
