@@ -2,7 +2,7 @@
  * 移动端诊断报告：章节与网页端 ReportCard 一致，按窄屏改为折叠分区 + 键值行。
  */
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from 'react-native';
 
 import { useMapStore } from '../../store/mapStore';
 import MiniMap from './MiniMap';
@@ -105,16 +105,23 @@ function InfoLine({ label, value, colors, danger }: {
   );
 }
 
-/** 报告内表格：对齐网页端 ReportCard 的 DataTable（指标两列 / 规则命中四列）。 */
-function DataTable({ headers, rows, colors, flexWeights }: {
-  headers: string[]; rows: React.ReactNode[][]; colors: AppColors; flexWeights?: number[];
+/** 报告内表格：默认按 flex 均分；传 columnWidths 则定宽横滑、单元格不换行（同邻区关系表）。 */
+function DataTable({ headers, rows, colors, flexWeights, columnWidths }: {
+  headers: string[]; rows: React.ReactNode[][]; colors: AppColors;
+  flexWeights?: number[]; columnWidths?: number[];
 }) {
-  const cellStyle = (index: number) => ({ flex: flexWeights?.[index] ?? 1 });
-  return (
-    <View style={[styles.table, { borderColor: colors.cardBorder }]}>
+  const widths = columnWidths || [];
+  const scrollable = !!columnWidths;
+  const cellStyle = (index: number) => scrollable
+    ? { width: widths[index] ?? 120 }
+    : { flex: flexWeights?.[index] ?? 1 };
+  const minWidth = scrollable ? widths.reduce((sum, width) => sum + width, 16) : undefined;
+  const table = (
+    <View style={[styles.table, { borderColor: colors.cardBorder, minWidth }]}>
       <View style={[styles.tableHead, { backgroundColor: colors.bg }]}>
         {headers.map((header, i) => (
-          <Text key={header} style={[styles.tableHeadText, cellStyle(i), { color: colors.textMuted }]}>
+          <Text key={header} numberOfLines={scrollable ? 1 : undefined}
+            style={[styles.tableHeadText, cellStyle(i), { color: colors.textMuted }]}>
             {header}
           </Text>
         ))}
@@ -124,9 +131,10 @@ function DataTable({ headers, rows, colors, flexWeights }: {
           {row.map((cell, ci) => (
             <View key={ci} style={cellStyle(ci)}>
               {typeof cell === 'string' || typeof cell === 'number' ? (
-                <Text style={[styles.tableText, {
-                  color: ci === 0 ? colors.textSecondary : colors.textPrimary,
-                }]}>{cell}</Text>
+                <Text numberOfLines={scrollable ? 1 : undefined}
+                  style={[styles.tableText, {
+                    color: ci === 0 ? colors.textSecondary : colors.textPrimary,
+                  }]}>{cell}</Text>
               ) : cell}
             </View>
           ))}
@@ -134,6 +142,9 @@ function DataTable({ headers, rows, colors, flexWeights }: {
       ))}
     </View>
   );
+  return scrollable
+    ? <ScrollView horizontal style={styles.tableScroll} showsHorizontalScrollIndicator>{table}</ScrollView>
+    : table;
 }
 
 function IdentitySection({ identity, cellName, colors, onMapInteractionChange,
@@ -324,7 +335,8 @@ function KpiSection({ kpi, cellName, timeWindow, colors }: {
           headers={kpiTable.headers}
           rows={kpiTable.rows}
           colors={colors}
-          flexWeights={kpiTable.headers.map((_, i) => i === 0 ? 2 : 1)}
+          columnWidths={kpiTable.headers.map((_, i, arr) =>
+            i === 0 ? 112 : i === arr.length - 1 ? 92 : 76)}
         />
       )}
       {(activeKpi.charts || []).slice(0, 6).map((chart, i) => (
@@ -472,6 +484,7 @@ const styles = StyleSheet.create({
   granularityText: { fontSize: 12, fontWeight: '600' },
   granularityHint: { fontSize: 11 },
   chart: { borderWidth: 1, borderRadius: 8, padding: 8, gap: 4 },
+  tableScroll: { width: '100%' },
   table: { borderWidth: 1, borderRadius: 8, overflow: 'hidden' },
   tableHead: { flexDirection: 'row', paddingHorizontal: 8, paddingVertical: 7 },
   tableHeadText: { fontSize: 12, fontWeight: '600' },
