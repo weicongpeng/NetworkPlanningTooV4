@@ -231,6 +231,7 @@ def _diagnose(cell_name: str, start=None, end=None, user=None) -> Dict[str, Any]
         "ok": True, "report_id": report["report_id"], "cell_name": report["cell_name"],
         "window": report.get("window"), "findings": findings,
         "narrative": report.get("narrative"),
+        "assessment": diagnosis.assessment_view.summary(report.get("assessment") or {}),
         "artifacts": {"report": report, "charts": (report.get("kpi") or {}).get("charts") or []},
     }
 

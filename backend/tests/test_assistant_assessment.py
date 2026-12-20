@@ -261,7 +261,7 @@ def test_service_affecting_alarm_on_shared_site_marks_both_operators(profile_db)
     assert signals["alarms"]["affects_both_operators"] is True
     assert signals["alarms"]["unresolved_service_affecting"] == 1
     power = next(item for item in signals["items"] if item["category"] == "power")
-    assert power["id"].startswith("A") and "影响电信联通双方" in power["detail"]
+    assert power["id"].startswith("G") and "影响电信联通双方" in power["detail"]
 
 
 def test_alarm_outside_window_not_counted_for_neighbors(profile_db):
@@ -403,3 +403,135 @@ def test_missing_params_is_a_data_gap(profile_db):
     assert assessment["params"]["found"] is False
     assert any(gap["code"] == "params" for gap in assessment["data_gaps"])
     assert "evidence" in assessment and "alarms_first" in assessment
+
+
+# ---------------------------------------------------------------- 根因假设与建议
+
+def _finding(rule_id, scene="x", evidence_id="K1"):
+    return {"id": "F1", "rule_id": rule_id, "scene": scene, "status": "hit", "severity": "high",
+            "evidence": [{"id": evidence_id, "hit": True}]}
+
+
+def _converge(profile_db, findings, **overrides):
+    from app.services.assistant.diagnosis import advice, hypotheses
+
+    profile = _build(profile_db)
+    profile.update(overrides)
+    result = hypotheses.converge(profile, findings)
+    advice.attach(profile, result, "LTE")
+    return profile, result
+
+
+def _types(hypothesis):
+    return [action["type"] for action in hypothesis["actions"]]
+
+
+def test_alarm_first_suppresses_adjust_actions(profile_db):
+    profile, result = _converge(
+        profile_db, [_finding("lte_drop_high")], alarms_first=True,
+        alarms={"service_affecting": 2, "cell_service_affecting": 2},
+        evidence=[{"id": "G1", "kind": "alarm", "category": "transport", "label": "传输/链路类告警",
+                   "count": 2, "value": 2, "detail": ""}])
+    assert result[0]["scene"] == "alarm" and result[0]["confidence"] == "high"
+    assert result[0]["id"] == "H1" and "G1" in result[0]["evidence"]
+    drop = result[1]
+    assert drop["scene"] == "drop"
+    assert not {"power", "rf", "mobility"} & set(_types(drop))
+    assert any("先处理告警" in action["text"] for action in drop["actions"])
+
+
+def test_low_workparam_confidence_only_verifies(profile_db):
+    profile, result = _converge(profile_db, [_finding("lte_weak_coverage")], confidence="low")
+    assert result and all(h["pending_verification"] is True for h in result)
+    for hypothesis in result:
+        assert not {"power", "rf", "mobility"} & set(_types(hypothesis))
+        assert any("先核实工参" in action["text"] for action in hypothesis["actions"])
+
+
+def test_shared_capacity_action_requires_joint_review(profile_db):
+    profile, result = _converge(profile_db, [_finding("lte_high_load")])
+    capacity = next(h for h in result if h["scene"] == "capacity")
+    assert "共享载波" in capacity["direction"]
+    assert all(action["requires_joint_review"] for action in capacity["actions"])
+
+
+def test_weak_coverage_uses_power_headroom(profile_db):
+    profile, result = _converge(profile_db, [_finding("lte_weak_coverage")])
+    weak = result[0]
+    power = next(action for action in weak["actions"] if action["type"] == "power")
+    assert power["param"]["direction"] == "上调参考信号功率"
+    assert not any(action["type"] == "rf" for action in weak["actions"])
+    # 没有功率余量（功率字段未入库）时不再出现上调功率的动作
+    profile, result = _converge(
+        profile_db, [_finding("lte_weak_coverage")],
+        power={"unit": "dBm", "headroom": None, "headroom_available": False})
+    types = _types(result[0])
+    assert "power" not in types and "rf" in types
+
+
+def test_handover_param_issue_gives_param_advice(profile_db):
+    profile, result = _converge(
+        profile_db, [_finding("lte_overlap")],
+        evidence=[{"id": "R1", "kind": "param", "category": "inconsistent", "code": "a3_offset",
+                   "label": "A3 事件偏移", "value": "5", "detail": ""}],
+        params={"found": True, "values": {"a3_offset": {
+            "label": "A3 事件偏移", "value": "5", "unit": "dB", "group": "lte_intra"}}})
+    handover = result[0]
+    assert "切换参数" in handover["direction"]
+    mobility = next(action for action in handover["actions"] if action["type"] == "mobility")
+    assert mobility["param"]["current"] == "A3 事件偏移=5dB"
+    assert mobility["param"]["max_step"]
+    assert mobility["monitoring"] and mobility["verification_window"] and mobility["rollback"]
+
+
+def test_interop_param_contradiction_points_to_eps_fallback(profile_db):
+    profile, result = _converge(
+        profile_db, [_finding("nr_eps_fallback")],
+        evidence=[{"id": "R1", "kind": "param", "category": "contradiction", "code": "eps_fallback_off",
+                   "label": "参数之间自相矛盾", "value": None, "detail": ""}])
+    assert "EPS 回落" in result[0]["direction"]
+
+
+def test_planning_conflicts_become_hypotheses_without_kpi_hit(profile_db):
+    profile, result = _converge(
+        profile_db, [],
+        evidence=[{"id": "P1", "kind": "planning", "category": "reuse_distance", "label": "PCI 复用距离过小",
+                   "count": 2, "value": 2, "detail": ""},
+                  {"id": "P2", "kind": "planning", "category": "tac_singularity", "label": "TAC 插花",
+                   "count": 1, "value": 1, "detail": ""}])
+    assert [h["scene"] for h in result] == ["pci", "tac"]
+    assert result[0]["evidence"] == ["P1"]
+
+
+def test_shared_carrier_perception_scene_is_flagged(profile_db):
+    profile, result = _converge(profile_db, [_finding("lte_drop_high")])
+    drop = result[0]
+    assert "分 PLMN" in drop["note"] and drop["confidence"] == "low"
+
+
+def test_guard_accepts_assessment_ids_and_rejects_fabrication(profile_db):
+    from app.services.assistant.diagnosis import narrative
+
+    from app.services.assistant.diagnosis import service
+
+    report = service.build_report(CELL, user=FakeUser(), use_llm=False, persist=False)
+    findings = report["findings"]
+    ids = {item["id"] for item in report["assessment"]["evidence"]}
+    assert ids                                    # W# 检查项编号可用
+    good = f"结论：工参需核实，见 {sorted(ids)[0]}。"
+    assert narrative._validate([good], findings, report) is None
+    assert "引用 G9 不存在" in narrative._validate(["依据 G9"], findings, report)
+    assert "内部字段名" in narrative._validate(["该指标 hit=true"], findings, report)
+
+
+def test_markdown_and_narrative_render_assessment(profile_db):
+    from app.services.assistant.diagnosis import report_schema, service
+
+    report = service.build_report(CELL, user=FakeUser(), use_llm=False, persist=False)
+    text = report_schema.to_markdown(report)
+    assert "## 七、根因评估" in text and "## 八、综合诊断结论与建议" in text
+    assert "共享载波" in text and "数据缺口" in text
+    # 旧报告没有根因评估槽位：照常导出，不出现空的根因评估段
+    legacy = {**report, "assessment": {}}
+    legacy_text = report_schema.to_markdown(legacy)
+    assert "根因评估" not in legacy_text and "综合诊断结论与建议" in legacy_text

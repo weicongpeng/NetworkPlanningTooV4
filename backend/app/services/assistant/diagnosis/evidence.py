@@ -1,6 +1,7 @@
 """证据信号：把告警、邻区关系与规划核查整理成带编号的事实，供根因收敛引用。
 
-编号：A# 告警、N# 邻区（含逐邻区偏置）、P# 规划核查；工参检查为 W#（小区画像），基站参数为 R#。
+编号：G# 告警、N# 邻区（含逐邻区偏置）、P# 规划核查；工参检查为 W#（小区画像），
+基站参数为 R#，根因假设为 H#。告警用 G 而不用 A，避免与 A1~A5 事件名混淆。
 所有事实都来自已采集的槽位或只读查询，不做推断。
 """
 from typing import Any, Dict, List, Optional, Tuple
@@ -40,7 +41,7 @@ def _alarm_items(alarms: Optional[Dict[str, Any]], sharing: Dict[str, Any]
     site_rows = (src.get("site_alarms") or {}).get("alarms") or []
     rows = [*((src.get("cell_alarms") or {}).get("alarms") or []), *site_rows]
     buckets: Dict[str, Dict[str, Any]] = {}
-    service = unresolved = 0
+    service = unresolved = cell_service = 0
     for row in rows:
         code, label = alarm_category(row)
         bucket = buckets.setdefault(code, {"label": label, "count": 0, "service": 0,
@@ -50,6 +51,7 @@ def _alarm_items(alarms: Optional[Dict[str, Any]], sharing: Dict[str, Any]
         if row.get("affects_service"):
             bucket["service"] += 1
             service += 1
+            cell_service += row.get("scope") == "cell"
             unresolved += not row.get("clear_time")
         if len(bucket["samples"]) < _MAX_SAMPLES and row.get("alarm_name") not in bucket["samples"]:
             bucket["samples"].append(row.get("alarm_name"))
@@ -64,7 +66,8 @@ def _alarm_items(alarms: Optional[Dict[str, Any]], sharing: Dict[str, Any]
                       "count": bucket["count"], "value": bucket["count"],
                       "service_affecting": bucket["service"], "detail": detail})
     summary = {"available": bool(src.get("available")), "total": len(rows),
-               "service_affecting": service, "unresolved_service_affecting": unresolved,
+               "service_affecting": service, "cell_service_affecting": cell_service,
+               "unresolved_service_affecting": unresolved,
                "affects_both_operators": shared_site}
     return items, summary
 
@@ -145,7 +148,7 @@ def collect(collected: Dict[str, Any], profile: Dict[str, Any], cell_name: str, 
     items += _planning_items(collected.get("planning"))
     counters: Dict[str, int] = {}
     for item in items:
-        prefix = {"alarm": "A", "neighbor": "N", "planning": "P"}[item["kind"]]
+        prefix = {"alarm": "G", "neighbor": "N", "planning": "P"}[item["kind"]]
         counters[prefix] = counters.get(prefix, 0) + 1
         item["id"] = f"{prefix}{counters[prefix]}"
     return {"items": items, "alarms": alarms,

@@ -1,7 +1,7 @@
 """结论与建议：LLM 唯一介入点，且服务端校验引用与数字落地。
 
-模型只输出 {conclusion, suggestions[{text, evidence:[F1,K1]}]}；
-引用不存在或出现证据外的数字 → 回灌重试一次 → 仍失败则用规则卡模板生成（无 LLM 也有报告）。
+模型只写结论段 {conclusion}；建议由 assessment.hypotheses 的建议块确定性展开。
+引用不存在或出现证据外的数字 → 回灌重试一次 → 仍失败则用模板生成（无 LLM 也有报告）。
 """
 import json
 import re
@@ -9,14 +9,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .. import llm_client
 
-_SYSTEM = """你是网优诊断助手。只基于给定的 findings/evidence 与 planning_checks 写结论与建议，禁止编造任何数字或事实。
-输出严格 JSON：{"conclusion":"...","suggestions":[{"text":"...","evidence":["F1","K1"]}]}
-- conclusion 用简体中文、先结论后依据，引用规则证据编号如 F1/K1；只写命中的异常，不要罗列正常指标项、正常规则或"未见异常"等正常结论；
-- conclusion 控制在 3 句以内，按「命中：…」与「依据：…」分两行写，不要写「其余指标正常」「数据不足」等兜底描述；
-- planning_checks 是规划参数核查的确定事实（PCI 复用距离/模值冲突、TAC 插花），可直接引用其中的数字与小区名；仅在存在冲突或插花时才另起一行给出规划判断，正常时完全不提；
-- 结论只引用 hit=true 的证据；未命中的证据不得写成"超门槛/异常/偏高"，也不要同时写出它的数值与门槛；描述数值方向必须与 op 一致（> 用"高于/超过"，< 用"低于"）；
-- suggestions 最多 3 条，每条一句话给出可执行动作和证据编号（规划类建议可不带编号），不重复结论；建议必须具体到操作对象、参数名与调整方向，禁止只写"检查/评估/查看/分析"等泛泛表述；
-- 不要出现给定材料之外的数字、百分比、日期或小区名。"""
+_SYSTEM = """你是网优诊断助手。只基于给定的 hypotheses（根因假设）、findings/evidence 与 planning_checks 写结论，禁止编造任何数字或事实。
+输出严格 JSON：{"conclusion":"..."}
+- conclusion 用简体中文、先结论后依据，控制在 3 句以内；按「结论：…」与「依据：…」分两行写；
+- 结论按 hypotheses 的顺序逐条改写根因方向，并用 H1/H2 标注假设编号；依据只引用假设 evidence 里存在的编号（如 F1/K1/G1/N1/R1）；
+- 只写命中的异常，不要罗列正常指标、正常规则或"未见异常"；不要写「数据不足」「其余正常」等兜底描述；
+- 置信度为"低"或带待核实标记的假设，必须写成"疑似/需核实"，不得写成确定结论；
+- 不要出现 hit=true、status、rule_id 这类内部字段名；不要出现给定材料之外的数字、百分比、日期或小区名。"""
 _DATE_RE = re.compile(r"\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?")
 _NUMBER_RE = re.compile(r"(?<![\w.])(-?\d+(?:\.\d+)?)(?=\s*(?:%|％|个|次|分|dBm|Mbps|GB)?(?![\w.]))")
 
@@ -72,7 +71,76 @@ def _allowed_numbers(findings: List[Dict[str, Any]],
                 allowed |= _number_variants(number)
     if report is not None:
         allowed |= _planning_numbers(report)
+        allowed |= _assessment_numbers(report)
     return allowed
+
+
+_FLOAT_RE = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _assessment_numbers(report: Dict[str, Any]) -> set:
+    """根因评估里允许出现在结论中的数字：证据计数、参数当前值、功率与站间距。"""
+    assessment = report.get("assessment") or {}
+    raw: List[Any] = []
+    for item in assessment.get("evidence") or []:
+        raw += [item.get("count"), item.get("value")]
+    for value in ((assessment.get("params") or {}).get("values") or {}).values():
+        text = str(value.get("value") or "")
+        if not value.get("mixed"):
+            raw += _FLOAT_RE.findall(text)
+    raw += list((assessment.get("power") or {}).values())
+    raw += [(assessment.get("scene") or {}).get("avg_site_spacing_m")]
+    raw += [len(assessment.get("hypotheses") or [])]
+    allowed: set = set()
+    for value in raw:
+        try:
+            allowed |= _number_variants(float(value))
+        except (TypeError, ValueError):
+            continue
+    return allowed
+
+
+def _assessment_ids(report: Dict[str, Any]) -> set:
+    assessment = report.get("assessment") or {}
+    ids = {item.get("id") for item in assessment.get("workparam_checks") or []}
+    ids |= {item.get("id") for item in assessment.get("evidence") or []}
+    ids |= {item.get("id") for item in assessment.get("hypotheses") or []}
+    return {item for item in ids if item}
+
+
+def _from_assessment(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """有根因评估时，结论与建议都由假设确定性生成（LLM 只负责改写结论）。"""
+    assessment = report.get("assessment") or {}
+    hypotheses = assessment.get("hypotheses") or []
+    if not assessment:
+        return None
+    lines = []
+    if hypotheses:
+        lines.append("结论：" + "；".join(
+            f"{h['id']} {h['direction']}（置信度{h['confidence']}）" for h in hypotheses))
+        lines.append("依据：" + "；".join(
+            f"{h['id']} 见 {' '.join(h['evidence'][:4])}" for h in hypotheses if h.get("evidence")))
+    else:
+        lines.append("未命中预设异常规则。")
+    gaps = [gap.get("message") for gap in assessment.get("data_gaps") or []]
+    if gaps:
+        lines.append("数据缺口：" + "；".join(gaps[:3]))
+    suggestions = []
+    for hypothesis in hypotheses:
+        for action in hypothesis.get("actions") or []:
+            text = action["text"]
+            if action.get("requires_joint_review"):
+                text += "（需电信联通联合评估/会签）"
+            if action.get("param"):
+                text += f"。{action['param']['name']}；当前 {action['param']['current']}；{action['param']['direction']}，{action['param']['max_step']}"
+            if action.get("monitoring"):
+                text += f"。反向监控：{'、'.join(action['monitoring'])}；验证窗口：{action['verification_window']}；回退条件：{action['rollback']}"
+            suggestions.append({"text": text, "evidence": (hypothesis.get("evidence") or [])[:3]})
+    notes = []
+    if any(f.get("status") == "hit" for f in report.get("findings") or []):
+        notes.append("规则阈值与场景建议均为草稿，待省公司口径确认")
+    return {"conclusion": "\n".join(lines), "suggestions": suggestions,
+            "source": "template", "notes": notes}
 
 
 def _planning_summary(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -110,11 +178,15 @@ def _validate(texts: List[str], findings: List[Dict[str, Any]],
               report: Optional[Dict[str, Any]] = None) -> Optional[str]:
     valid_ids = {f.get("id") for f in findings}
     valid_ids |= {e.get("id") for f in findings for e in (f.get("evidence") or [])}
+    if report is not None:
+        valid_ids |= _assessment_ids(report)
     allowed_numbers = _allowed_numbers(findings, report)
     for text in texts:
-        for token in re.findall(r"\b[F]\d+\b|\b[K]\d+\b", text):
+        for token in re.findall(r"(?<![A-Za-z0-9])[FKWGNPRH]\d+(?![A-Za-z0-9])", text):
             if token not in valid_ids:
                 return f"引用 {token} 不存在"
+        if re.search(r"hit\s*=\s*(true|false)", text):
+            return "结论中出现内部字段名 hit=true/false"
         cleaned = _DATE_RE.sub(" ", text)
         numbers = set(_NUMBER_RE.findall(cleaned))
         for number in numbers:
@@ -208,6 +280,10 @@ def _planning_fallback(report: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]
 
 def _fallback(findings: List[Dict[str, Any]], reason: str = "",
               report: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    if report is not None and report.get("assessment"):
+        assessed = _from_assessment(report)
+        if assessed is not None:
+            return {**assessed, "reason": reason}
     hits = [f for f in findings if f.get("status") == "hit"]
     lines: List[str] = []
     if hits:
@@ -226,6 +302,23 @@ def _fallback(findings: List[Dict[str, Any]], reason: str = "",
             suggestions.extend(planning_suggestions)
     return {"conclusion": "\n".join(lines), "suggestions": suggestions,
             "source": "template", "reason": reason}
+
+
+def _hypotheses_summary(report: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """交给 LLM 的根因假设摘要：只保留写结论需要的字段。"""
+    return [{key: hypothesis.get(key) for key in
+             ("id", "direction", "confidence", "pending_verification", "evidence")}
+            for hypothesis in (report.get("assessment") or {}).get("hypotheses") or []]
+
+
+def _llm_result(parsed: Dict[str, Any], report: Dict[str, Any],
+                model: Optional[str]) -> Dict[str, Any]:
+    """LLM 只负责结论；有根因评估时建议与提示由建议块确定性给出。"""
+    assessed = _from_assessment(report)
+    if assessed is None:
+        return {**parsed, "source": "llm", "model": model}
+    return {**assessed, "conclusion": parsed["conclusion"],
+            "source": "llm", "model": model}
 
 
 def compose(report: Dict[str, Any], findings: List[Dict[str, Any]],
@@ -254,6 +347,7 @@ def compose(report: Dict[str, Any], findings: List[Dict[str, Any]],
         "window": report.get("window"), "findings": summary,
         "kpi_rows": kpi_rows,
         "planning_checks": _planning_summary(report),
+        "hypotheses": _hypotheses_summary(report),
     }, ensure_ascii=False, default=str)
     messages = [
         {"role": "system", "content": _SYSTEM},
@@ -271,6 +365,6 @@ def compose(report: Dict[str, Any], findings: List[Dict[str, Any]],
             texts = [parsed["conclusion"], *(s["text"] for s in parsed["suggestions"])]
             error = _validate(texts, findings, report)
             if error is None:
-                return {**parsed, "source": "llm", "model": model}
+                return _llm_result(parsed, report, model)
         messages.append({"role": "user", "content": f"上次输出不合规：{error}。请按原要求重新输出 JSON。"})
     return _fallback(findings, error or "输出格式不合规", report)

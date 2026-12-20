@@ -10,8 +10,8 @@ from app.services.data_group import group_sql_filter, user_group
 
 from .. import catalog, knowledge, llm_config, logging_service, query_service
 from ..query_service import _resolve_cell_name  # 与查询工具共用同一套小区解析逻辑
-from . import (carrier_balance, cell_profile, collector, evidence, narrative as narrative_module,
-               param_evidence, report_schema, rule_engine)
+from . import (advice, carrier_balance, cell_profile, collector, evidence, hypotheses,
+               narrative as narrative_module, param_evidence, report_schema, rule_engine)
 
 
 def _network_type(db, cell_name: str, user=None) -> Optional[str]:
@@ -81,6 +81,9 @@ def _assess(collected: Dict[str, Any], findings: List[Dict[str, Any]], cell_name
     profile["params"] = {key: params[key] for key in ("found", "values", "plmns", "param_rows")}
     if params.get("gap"):
         profile.setdefault("data_gaps", []).append(params["gap"])
+    root_causes = hypotheses.converge(profile, findings)
+    advice.attach(profile, root_causes, network_type)
+    profile["hypotheses"] = root_causes
     return profile
 
 

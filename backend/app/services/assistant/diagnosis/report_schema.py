@@ -6,6 +6,7 @@
 from typing import Any, Dict, List, Optional
 
 from ..semantic import metric_registry
+from . import assessment_view
 
 _NO_DATA = "未导入数据（请在【数据管理】导入对应文件）"
 _PARAM_CHECKS = {"功率": (0.0, 60.0)}
@@ -452,7 +453,8 @@ def to_markdown(report: Dict[str, Any]) -> str:
             for suggestion in finding.get("suggestions") or []:
                 lines.append(f"- 建议：{suggestion}")
     lines.append("")
-    lines.append("## 七、综合诊断结论与建议")
+    lines += assessment_view.to_markdown_lines(report.get("assessment") or {})
+    lines.append("## 八、综合诊断结论与建议")
     narrative = report.get("narrative") or {}
     lines.append(narrative.get("conclusion") or "（结论段不可用）")
     for item in narrative.get("suggestions") or []:

@@ -359,43 +359,20 @@ def _seed_planning_conflict(diag_db, monkeypatch):
 
 
 def test_template_conclusion_includes_planning_checks(diag_db, monkeypatch):
-    """未启用大模型时，结论与建议确定性纳入规划核查结果。"""
-    from app.services.assistant.diagnosis import narrative
+    """未启用大模型时，结论与建议确定性纳入规划核查结果（经根因评估的 PCI/TAC 假设）。"""
+    _seed_planning_conflict(diag_db, monkeypatch)
 
-    planning_report = _seed_planning_conflict(diag_db, monkeypatch)
     report = _build(diag_db)
-    report["planning"] = planning_report
+    planning_report = report["planning"]
     assert planning_report["pci"]["status"] == "hit"      # 复用距离冲突
     assert planning_report["tac"]["status"] == "hit"       # TAC 插花
-
-    result = narrative._fallback(report["findings"], "未启用大模型", report)
-    assert result["source"] == "template"
-    assert "PCI" in result["conclusion"] and "复用距离" in result["conclusion"]
-    assert "TAC" in result["conclusion"] and "插花" in result["conclusion"]
-    assert any("PCI" in s["text"] for s in result["suggestions"])
-    assert any("TAC" in s["text"] for s in result["suggestions"])
-
-
-def test_llm_conclusion_may_cite_planning_numbers(diag_db, monkeypatch):
-    """LLM 结论可引用规划核查中的数字（门限/距离），不再被守卫误杀。"""
-    from app.services.assistant import llm_client
-    from app.services.assistant.diagnosis import narrative
-
-    planning_report = _seed_planning_conflict(diag_db, monkeypatch)
-    report = _build(diag_db)
-    report["planning"] = planning_report
-    conflict = planning_report["pci"]["conflicts"][0]
-    distance = int(conflict["distance_m"])
-
-    monkeypatch.setattr(llm_client, "is_configured", lambda: True)
-    monkeypatch.setattr(llm_client, "chat", lambda *a, **kw: {
-        "content": json.dumps({
-            "conclusion": f"规划核查发现 PCI 复用距离 {distance:.0f} 米不足，见 F1",
-            "suggestions": [{"text": "复核 PCI 分配", "evidence": ["F1"]}],
-        }, ensure_ascii=False)})
-    result = narrative.compose(report, report["findings"], model="fake")
-    assert result["source"] == "llm"
-    assert str(distance) in result["conclusion"]
+    scenes = {h["scene"] for h in report["assessment"]["hypotheses"]}
+    assert {"pci", "tac"} <= scenes
+    conclusion = report["narrative"]["conclusion"]
+    assert "PCI" in conclusion and "复用距离" in conclusion
+    assert "TAC" in conclusion and "插花" in conclusion
+    assert any("PCI" in s["text"] for s in report["narrative"]["suggestions"])
+    assert any("TAC" in s["text"] for s in report["narrative"]["suggestions"])
 
 
 def test_fallback_omits_normal_planning_checks():
