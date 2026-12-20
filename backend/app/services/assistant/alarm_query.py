@@ -10,6 +10,8 @@ import json
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from sqlalchemy import func
+
 from app.core.database import SessionLocal
 from app.models.database import Sector, Site, StationAlarmRow, Workbook
 from app.services.data_group import group_sql_filter
@@ -117,7 +119,7 @@ def _serialize(row: StationAlarmRow) -> Dict[str, Any]:
         "object_type": row.object_type, "object_name": row.object_name,
         "ne_id": row.ne_id, "ne_name": row.ne_name, "network_type": row.network_type,
         "fault_l1": row.fault_l1, "fault_l2": row.fault_l2,
-        "affects_service": any(k in name for k in _SERVICE_ALARM_KEYWORDS),
+        "affects_service": affects_service(name),
     }
     if extra.get("root_cause"):
         out["root_cause"] = str(extra["root_cause"])[:_MAX_ROOT_CAUSE_CHARS]
@@ -125,6 +127,38 @@ def _serialize(row: StationAlarmRow) -> Dict[str, Any]:
         out["site_name"] = extra["site_name"]
     if extra.get("location"):
         out["location"] = extra["location"]
+    return out
+
+
+def affects_service(name: Any) -> bool:
+    """退服/关断/断链类告警视为影响业务。"""
+    text = str(name or "")
+    return any(keyword in text for keyword in _SERVICE_ALARM_KEYWORDS)
+
+
+def query_cells_service_alarms(cell_names: List[str], user=None, start: Optional[str] = None,
+                               end: Optional[str] = None) -> Dict[str, int]:
+    """一批小区在时间窗内的影响业务告警数 {小区名: 条数}；用于"邻区退服造成假弱覆盖"核查。
+
+    只走 (city, operator, cell_name, occur_time) 索引；窗口口径与单小区告警查询一致。
+    """
+    names = sorted({str(name) for name in cell_names if name})
+    if not names:
+        return {}
+    out: Dict[str, int] = {}
+    with SessionLocal() as db:
+        for offset in range(0, len(names), 400):  # 分批，避开 SQLite 绑定变量上限
+            filters: List[Any] = [StationAlarmRow.cell_name.in_(names[offset:offset + 400])]
+            f = group_sql_filter(StationAlarmRow.city, StationAlarmRow.operator, user)
+            if f is not None:
+                filters.append(f)
+            _window_filters(filters, start, end)
+            rows = db.query(StationAlarmRow.cell_name, StationAlarmRow.alarm_name,
+                            func.count(StationAlarmRow.id)).filter(*filters)\
+                .group_by(StationAlarmRow.cell_name, StationAlarmRow.alarm_name).all()
+            for cell_name, alarm_name, count in rows:
+                if affects_service(alarm_name):
+                    out[cell_name] = out.get(cell_name, 0) + count
     return out
 
 

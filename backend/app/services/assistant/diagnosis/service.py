@@ -10,8 +10,8 @@ from app.services.data_group import group_sql_filter, user_group
 
 from .. import catalog, knowledge, llm_config, logging_service, query_service
 from ..query_service import _resolve_cell_name  # 与查询工具共用同一套小区解析逻辑
-from . import (carrier_balance, cell_profile, collector, narrative as narrative_module,
-               report_schema, rule_engine)
+from . import (carrier_balance, cell_profile, collector, evidence, narrative as narrative_module,
+               param_evidence, report_schema, rule_engine)
 
 
 def _network_type(db, cell_name: str, user=None) -> Optional[str]:
@@ -66,12 +66,22 @@ def _similar(report: Dict[str, Any], report_id: int, user=None) -> List[Dict[str
     return out[:3]
 
 
-def _assess(collected: Dict[str, Any], cell_name: str, network_type: Optional[str],
-            user) -> Dict[str, Any]:
-    """根因评估入口：小区画像（工参可信度、共享属性、场景、功率余量）。"""
+def _assess(collected: Dict[str, Any], findings: List[Dict[str, Any]], cell_name: str,
+            network_type: Optional[str], user) -> Dict[str, Any]:
+    """根因评估：小区画像（工参可信度、共享属性、场景、功率）+ 告警/邻区/规划/参数证据。"""
     window = collected.get("window") or {}
-    return cell_profile.build(cell_name, network_type, user,
-                              neighbors=collected.get("neighbors"), window_end=window.get("end"))
+    profile = cell_profile.build(cell_name, network_type, user,
+                                 neighbors=collected.get("neighbors"), window_end=window.get("end"))
+    signals = evidence.collect(collected, profile, cell_name, user)
+    hit_rules = [finding.get("rule_id") for finding in findings if finding.get("status") == "hit"]
+    params = param_evidence.collect(cell_name, network_type, user, hit_rules)
+    profile["evidence"] = [*profile.get("workparam_checks", []), *signals["items"], *params["items"]]
+    profile["alarms"] = signals["alarms"]
+    profile["alarms_first"] = signals["alarms_first"]
+    profile["params"] = {key: params[key] for key in ("found", "values", "plmns", "param_rows")}
+    if params.get("gap"):
+        profile.setdefault("data_gaps", []).append(params["gap"])
+    return profile
 
 
 def _carrier_advice(findings: List[Dict[str, Any]], cell_name: str, network_type: Optional[str],
@@ -128,7 +138,7 @@ def build_report(cell_name: str, user=None, start: Optional[str] = None,
     rules = knowledge.loader.rules(network_type)
     findings = rule_engine.evaluate(collected, rules)
     _carrier_advice(findings, resolved, network_type, user, start, end)
-    assessment = _assess(collected, resolved, network_type, user)
+    assessment = _assess(collected, findings, resolved, network_type, user)
     model = llm_config.public_config()["model"] if use_llm else None
     report = report_schema.build(collected, findings, model=model, assessment=assessment)
     report["narrative"] = (narrative_module.compose(report, findings, model)

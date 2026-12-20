@@ -147,8 +147,32 @@ def search_cells(keyword: str, user=None, network_type: str = "",
     return {"keyword": keyword, "cells": names[:limit], "count": len(names[:limit])}
 
 
+def merge_param_rows(rows: List[Any]) -> Dict[str, str]:
+    """同一小区的多行参数（PLMN 分支 × 网管对象 × 目标频点）合并成键值对。
+
+    各行取值一致记单值；不一致时用 " | " 连接全部不同取值，保留"按分支/频点不同"这一事实。
+    """
+    order: List[str] = []
+    values: Dict[str, List[str]] = {}
+    for row in rows:
+        try:
+            params = json.loads(row.params_json or "{}")
+        except (TypeError, ValueError):
+            continue
+        for key, value in params.items():
+            text = str(value).strip()
+            if not text:
+                continue
+            if key not in values:
+                values[key] = []
+                order.append(key)
+            if text not in values[key]:
+                values[key].append(text)
+    return {key: " | ".join(values[key]) for key in order}
+
+
 def get_cell_params(cell_name: str, user=None) -> Dict[str, Any]:
-    """取某小区最新一份基站参数文件中的全部无线参数（键值对）。"""
+    """取某小区全部基站参数行并合并（同一小区按 PLMN 分支与目标频点存多行）。"""
     with SessionLocal() as db:
         if db.query(StationParamRow.id).first() is None:
             return {"cell_name": cell_name, "found": False,
@@ -162,18 +186,20 @@ def get_cell_params(cell_name: str, user=None) -> Dict[str, Any]:
         f = group_sql_filter(StationParamRow.city, StationParamRow.operator, user)
         if f is not None:
             q = q.filter(f)
-        row = q.order_by(StationParamRow.created_at.desc()).first()
-        if not row:
+        rows = q.order_by(StationParamRow.created_at.desc(), StationParamRow.id.desc()).all()
+        if not rows:
             return {"cell_name": resolved, "found": False,
                     "message": f"「{resolved}」在参数数据集中不存在"}
-        params = json.loads(row.params_json or "{}")
-        wb = db.query(Workbook).filter_by(id=row.workbook_id).first()
-        return {
-            "cell_name": row.cell_name, "found": True,
-            "network_type": row.network_type,
-            "source_file": wb.name if wb else None,
-            "params": params, "param_count": len(params),
-        }
+        wb = db.query(Workbook).filter_by(id=rows[0].workbook_id).first()
+        plmns = sorted({f"{row.mcc}-{str(row.mnc).zfill(2)}" for row in rows if row.mcc and row.mnc})
+    params = merge_param_rows(rows)
+    return {
+        "cell_name": rows[0].cell_name, "found": True,
+        "network_type": rows[0].network_type,
+        "source_file": wb.name if wb else None,
+        "params": params, "param_count": len(params),
+        "param_rows": len(rows), "plmns": plmns,
+    }
 
 
 def get_cell_workparams(cell_name: str, user=None) -> Dict[str, Any]:

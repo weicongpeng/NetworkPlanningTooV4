@@ -1,9 +1,10 @@
 """根因评估槽位：小区画像（工参归一、可信度、共享属性、场景画像、功率余量）。"""
 import json
+from datetime import datetime
 
 import pytest
 
-from app.models.database import Sector, Site, User, Workbook
+from app.models.database import Sector, Site, StationParamRow, User, Workbook
 
 CITY, OPERATOR = "河源", "电信"
 CELL = "N1"
@@ -229,3 +230,176 @@ def test_report_exposes_assessment_slot(profile_db):
     assert assessment["sharing"]["mode"] == "shared_carrier"
     assert assessment["scene"]["spacing_band"] == "urban"
     assert report["report_id"] is None
+
+
+# ---------------------------------------------------------------- 证据信号
+
+def _alarm(name, scope="cell", affects=True, cleared=True, fault_l1=None):
+    return {"alarm_name": name, "scope": scope, "affects_service": affects,
+            "clear_time": "2026-12-12T10:00:00" if cleared else None, "fault_l1": fault_l1}
+
+
+def test_alarm_category_falls_back_to_alarm_name():
+    from app.services.assistant.diagnosis import evidence
+
+    assert evidence.alarm_category({"alarm_name": "光口链路故障", "fault_l1": None})[0] == "transport"
+    assert evidence.alarm_category({"alarm_name": "输入电源断"})[0] == "power"
+    assert evidence.alarm_category({"alarm_name": "小区关断", "fault_l1": "人工操作"})[0] == "manual"
+    assert evidence.alarm_category({"alarm_name": "DU小区退服"})[0] == "service_down"
+    assert evidence.alarm_category({"alarm_name": "1588时钟源异常"})[0] == "clock"
+
+
+def test_service_affecting_alarm_on_shared_site_marks_both_operators(profile_db):
+    from app.services.assistant.diagnosis import evidence
+
+    profile = _build(profile_db)
+    collected = {"window": {}, "alarms": {"available": True, "cell_alarms": {"alarms": [
+        _alarm("小区关断", affects=False)]}, "site_alarms": {"alarms": [
+        _alarm("输入电源断", scope="site", cleared=False)]}}}
+    signals = evidence.collect(collected, profile, CELL, FakeUser())
+    assert signals["alarms_first"] is True
+    assert signals["alarms"]["affects_both_operators"] is True
+    assert signals["alarms"]["unresolved_service_affecting"] == 1
+    power = next(item for item in signals["items"] if item["category"] == "power")
+    assert power["id"].startswith("A") and "影响电信联通双方" in power["detail"]
+
+
+def test_alarm_outside_window_not_counted_for_neighbors(profile_db):
+    from app.models.database import StationAlarmRow
+    from app.services.assistant import alarm_query
+
+    db = profile_db["session"]()
+    # 窗口内发生的告警计入；窗口前发生且窗口前已清除的不计（未清除的告警视为仍在影响窗口）
+    for cell, occur, cleared in (("NB-IN", "2026-12-15T08:00:00", None),
+                                 ("NB-OUT", "2026-12-01T08:00:00", "2026-12-02T08:00:00")):
+        db.add(StationAlarmRow(
+            workbook_id="wm", user_id=1, city=CITY, operator=OPERATOR, cell_name=cell,
+            alarm_name="LTE小区退出服务", occur_time=datetime.fromisoformat(occur),
+            clear_time=datetime.fromisoformat(cleared) if cleared else None, created_at="2026-12-15"))
+    db.commit()
+    db.close()
+    counts = alarm_query.query_cells_service_alarms(
+        ["NB-IN", "NB-OUT"], user=FakeUser(), start="2026-12-11", end="2026-12-16")
+    assert counts == {"NB-IN": 1}
+
+
+def test_neighbor_signals_from_nms_relations(profile_db):
+    from app.models.database import StationNeighborRow, Workbook as Wb
+    from app.services.assistant.diagnosis import evidence
+
+    db = profile_db["session"]()
+    db.add(Wb(id="wn", user_id=1, city=CITY, operator=OPERATOR, name="邻区", file_type="station_neighbors",
+              status="ready", created_at="2026-12-10T00:00:00"))
+    db.add(StationNeighborRow(
+        workbook_id="wn", user_id=1, city=CITY, operator=OPERATOR, source_cell_name=CELL,
+        target_cell_name="T1", source_mnc="11", target_mnc="11", extra_json=json.dumps(
+            {"小区个体偏移": "3[21]", "支持切换": "是[1]"}), created_at="2026-12-10T00:00:00"))
+    db.add(StationNeighborRow(
+        workbook_id="wn", user_id=1, city=CITY, operator=OPERATOR, source_cell_name=CELL,
+        target_cell_name="T2", source_mnc="11", target_mnc="01", extra_json=json.dumps(
+            {"小区个体偏移": "0[15]", "支持切换": "否[0]"}), created_at="2026-12-10T00:00:00"))
+    db.commit()
+    db.close()
+    neighbors = {"source": "nms", "available": True, "reverse_count": 0, "neighbors": [
+        {"target_cell_name": "T1", "source_mnc": "11", "target_mnc": "11"},
+        {"target_cell_name": "T2", "source_mnc": "11", "target_mnc": "01"}]}
+    items = evidence._neighbor_items(neighbors, CELL, FakeUser(), "2026-12-11", "2026-12-16")
+    categories = {item["category"]: item for item in items}
+    assert set(categories) == {"one_way", "cross_operator", "cio", "no_handover"}
+    assert "T1（+3dB）" in categories["cio"]["detail"]
+    assert categories["no_handover"]["count"] == 1
+
+
+def test_unconfigured_neighbor_relation_is_reported(profile_db):
+    from app.services.assistant.diagnosis import evidence
+
+    items = evidence._neighbor_items(
+        {"source": "nms", "available": True, "reverse_count": 0, "neighbors": []}, CELL, FakeUser(),
+        None, None)
+    assert [item["category"] for item in items] == ["none"]
+
+
+# ---------------------------------------------------------------- 基站参数
+
+def _param_row(cell, plmn, **params):
+    return dict(
+        workbook_id="wp", user_id=1, city=CITY, operator=OPERATOR, cell_name=cell, site_id="S1",
+        network_type="NR", mcc="460", mnc=plmn, params_json=json.dumps(params, ensure_ascii=False),
+        created_at="2026-11-30T00:00:00")
+
+
+@pytest.fixture()
+def param_db(profile_db):
+    db = profile_db["session"]()
+    db.add(Workbook(id="wp", user_id=1, city=CITY, operator=OPERATOR, name="5G到4G互操作",
+                    file_type="station_params", status="ready", created_at="2026-12-10T13:10:10"))
+    # 同一小区两个 PLMN 分支各一行：回落 B1 门限取值不同
+    db.add(StationParamRow(**_param_row(CELL, "11", **{"EPS回落开关": "1", "B1事件邻区判决的RSRP绝对门限": "-110"})))
+    db.add(StationParamRow(**_param_row(CELL, "01", **{"EPS回落开关": "1", "B1事件邻区判决的RSRP绝对门限": "-105"})))
+    # 同组其他小区：31 行同为 -110，构成"多数取值"
+    for index in range(31):
+        db.add(StationParamRow(**_param_row(
+            f"PEER{index}", "11", **{"B1事件邻区判决的RSRP绝对门限": "-110"})))
+    db.commit()
+    db.close()
+    return profile_db
+
+
+def test_cell_params_merge_all_rows_across_plmn_branches(param_db):
+    from app.services.assistant import query_service
+
+    info = query_service.get_cell_params(CELL, user=FakeUser())
+    assert info["found"] is True and info["param_rows"] == 2
+    assert info["plmns"] == ["460-01", "460-11"]
+    assert info["params"]["EPS回落开关"] == "1"
+    assert set(info["params"]["B1事件邻区判决的RSRP绝对门限"].split(" | ")) == {"-110", "-105"}
+
+
+def test_param_evidence_reports_mixed_value(param_db):
+    from app.services.assistant.diagnosis import param_evidence
+
+    result = param_evidence.collect(CELL, "NR", FakeUser())
+    assert result["found"] is True
+    assert set(result["values"]["eps_fb_b1"]["value"].split(" | ")) == {"-110", "-105"}
+    assert result["values"]["eps_fb_switch"]["value"] == "1"
+    categories = [item["category"] for item in result["items"]]
+    assert categories == ["mixed"]          # 多实例取值不一致优先于同组比对
+    assert result["items"][0]["id"] == "R1"
+
+
+def test_param_inconsistent_with_group_mode(param_db):
+    from app.models.database import StationParamRow
+    from app.services.assistant.diagnosis import param_evidence
+
+    db = param_db["session"]()
+    db.add(StationParamRow(**_param_row(
+        "ODD", "11", **{"B1事件邻区判决的RSRP绝对门限": "-95"})))
+    db.commit()
+    db.close()
+    result = param_evidence.collect("ODD", "NR", FakeUser())
+    item = next(item for item in result["items"] if item["category"] == "inconsistent")
+    assert item["value"] == "-95" and "-110" in item["detail"]
+
+
+def test_param_contradiction_eps_fallback_off(param_db):
+    from app.models.database import StationParamRow
+    from app.services.assistant.diagnosis import param_evidence
+
+    db = param_db["session"]()
+    db.add(StationParamRow(**_param_row("OFF", "11", **{"EPS回落开关": "0"})))
+    db.commit()
+    db.close()
+    result = param_evidence.collect("OFF", "NR", FakeUser())
+    # 回落开关关闭既是参数矛盾，也与其他小区（均为开启）不一致
+    codes = [item["code"] for item in result["items"]]
+    assert "eps_fallback_off" in codes
+
+
+def test_missing_params_is_a_data_gap(profile_db):
+    from app.services.assistant.diagnosis import service
+
+    report = service.build_report(CELL, user=FakeUser(), use_llm=False, persist=False)
+    assessment = report["assessment"]
+    assert assessment["params"]["found"] is False
+    assert any(gap["code"] == "params" for gap in assessment["data_gaps"])
+    assert "evidence" in assessment and "alarms_first" in assessment

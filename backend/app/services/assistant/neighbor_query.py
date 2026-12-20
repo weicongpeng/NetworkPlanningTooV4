@@ -4,6 +4,7 @@
 名字未命中时按工参主键（LTE enb+cell / NR mcc+mnc+gnb+cell）回退。
 返回真实网管邻区对（关系类型/目标主键/外部标记），无数据时由调用方回退地理最近邻。
 """
+import json
 from typing import Any, Dict, List, Optional
 
 from app.models.database import Sector, Site, StationNeighborRow
@@ -109,6 +110,51 @@ def _source_keys(db, cell_name: str, user=None) -> Dict[str, Any]:
                 "cell_id": cell_key.norm_id(cell_id)}
     return {"network_type": "LTE", "enb_id": cell_key.norm_id(site.site_id),
             "cell_id": cell_key.norm_id(cell_id)}
+
+
+def _leading_number(value: Any) -> Optional[float]:
+    """网管枚举原文 "0[15]" 取方括号前的数值；无法解析返回 None。"""
+    text = str(value or "").split("[")[0].strip()
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    return number if number == number else None
+
+
+def _leading_text(value: Any) -> str:
+    return str(value or "").split("[")[0].strip()
+
+
+def relation_offsets(cell_name: str, user=None, limit: int = 300) -> List[Dict[str, Any]]:
+    """本小区各条邻区关系上的逐邻区偏置与许可：小区个体偏移（CIO）、重选偏差、是否支持切换。
+
+    这些字段只在网管邻区导出的原文列里（extra_json），用于"切换失败集中在某个邻区"的核查。
+    """
+    with _session_factory()() as db:
+        active_ids = active_workbook_ids(db, "station_neighbors", user)
+        if not active_ids:
+            return []
+        q = db.query(StationNeighborRow).filter(
+            StationNeighborRow.workbook_id.in_(active_ids),
+            StationNeighborRow.source_cell_name == cell_name)
+        f = group_sql_filter(StationNeighborRow.city, StationNeighborRow.operator, user)
+        if f is not None:
+            q = q.filter(f)
+        rows = q.order_by(StationNeighborRow.id).limit(limit).all()
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        try:
+            extra = json.loads(row.extra_json or "{}")
+        except (TypeError, ValueError):
+            extra = {}
+        out.append({
+            "target_cell_name": row.target_cell_name,
+            "cio": _leading_number(extra.get("小区个体偏移")),
+            "reselect_offset": _leading_number(extra.get("重选时相邻小区对服务小区偏差")),
+            "handover_allowed": _leading_text(extra.get("支持切换")) != "否",
+        })
+    return out
 
 
 def query_cell_neighbors(cell_name: str, user=None,
