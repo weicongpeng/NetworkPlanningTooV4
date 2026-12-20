@@ -48,7 +48,8 @@ def context(assessment: Dict[str, Any]) -> Dict[str, Any]:
         return any((values.get(code) or {}).get("group") == group for code in codes)
 
     ctx = {
-        "azimuth_suspect": "方位角与最近邻方向偏差过大" in checks or "同名工参记录冲突" in checks,
+        # 同名多行工参的规划字段冲突才是可用证据；方位角与最近邻方向的比对并不可靠
+        "azimuth_suspect": "同名工参记录冲突" in checks,
         "neighbor_down": ("neighbor", "neighbor_down") in kinds,
         "neighbor_issue": bool(kinds & {("neighbor", key) for key in
                                         ("none", "one_way", "cio", "no_handover")}),
