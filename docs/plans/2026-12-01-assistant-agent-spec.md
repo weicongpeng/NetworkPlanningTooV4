@@ -37,6 +37,8 @@
 
 槽位：`identity / params / alarms / kpi / neighbors / findings / narrative / similar_cases`；缺数据源的槽位显示"未导入数据"，不留空白。
 
+2026-12-20 起规则评估之后增加根因评估（`cell_profile` → `evidence` → `param_evidence` → `hypotheses` → `advice`），产出 `assessment` 槽位：工参可信度、共享属性、场景画像、功率余量、带编号的证据（W 工参、G 告警、N 邻区、P 规划、R 基站参数）、根因假设 H# 与建议块。告警用 G 而不用 A，避免与 A1~A5 事件名混淆。建议块由 `knowledge/builtin/advice_scenes.json` 的场景模板确定性生成，模型不参与；门控：窗口内有影响业务的告警时不给参数/天馈调整，工参可信度低时只给待核实，共享载波或共站的调整需联合评估。场景模板与参数清单（`param_registry.json`）初始为草稿，可被 `<DATA_DIR>/assistant_knowledge/` 同名文件覆盖。
+
 结论守卫：模型只输出 `{conclusion, suggestions[{text,evidence}]}`；引用编号必须存在、正文数字必须来自证据（日期先剔除），失败回灌一次，再失败用规则卡模板兜底。任何情况下报告都可用且无编造数字。
 
 ## 6. API
