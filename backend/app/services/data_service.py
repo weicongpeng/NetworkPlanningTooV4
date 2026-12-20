@@ -1883,6 +1883,12 @@ class DataService:
     ZTE_COVERAGE_LABELS = {"1": "宏站", "4": "室分"}
     # 默认保留列：4G A~AU（47 列）、5G A~CM（91 列）；其余列仅在"输出全部列"时写出
     ZTE_DEFAULT_COLUMN_LIMITS = {"LTE": 47, "NR": 91}
+    # 诊断用功率/天线通道字段：按全量工参原值入库（4G 功率 dBm、5G 功率 0.1dBm），
+    # 单位换算统一放在诊断侧，避免入库口径与工参不一致。
+    # 4G 发射天线端口数现网取值为 "1;0;0;1" 这类端口配置串，按原文保存。
+    POWER_FIELDS = ("rs_power", "max_tx_power", "actual_tx_power", "tx_antenna_ports", "aau_channels")
+    POWER_TEXT_FIELDS = ("tx_antenna_ports",)
+    POWER_COUNT_FIELDS = ("aau_channels",)
 
     @staticmethod
     def _zte_header(value) -> str:
@@ -6031,6 +6037,7 @@ class DataService:
                             "second_group": sec.get("second_group"),
                             "mcc": sec.get("mcc"),
                             "mnc": sec.get("mnc"),
+                            **{_k: sec.get(_k) for _k in self.POWER_FIELDS},
                         })
                     if sector_dicts:
                         db.bulk_insert_mappings(Sector, sector_dicts)
@@ -6438,6 +6445,10 @@ class DataService:
                 "cell_cover_type": ["小区覆盖类型"],
                 "is_shared": ["是否共享"],
                 "first_group": ["第一分组"],
+                "rs_power": ["小区参考信号功率", "RS Power (dBm)"],
+                "max_tx_power": ["小区最大传输功率", "Cell max transmit power"],
+                "actual_tx_power": ["小区实际传输功率", "Cell Transmit Power"],
+                "tx_antenna_ports": ["基站发射天线端口数", "eNB Antenna Tx Port"],
             }
         else:  # NR
             required_columns = {
@@ -6456,13 +6467,19 @@ class DataService:
                 "pci": ["物理小区识别码", "PCI"],
                 "ssb_frequency": ["填写SSB频点", "SSB频点", "SSB Frequency"],
                 "ul_bandwidth": ["小区上行系统频域带宽", "上行系统带宽"],
-                "dl_bandwidth": ["小区下行系统频域带宽", "下行系统带宽"],
+                "dl_bandwidth": ["小区下行系统频域带宽", "下行系统带宽", "下行bandwidth标识",
+                                 "bandwidth DL"],
                 "tac": ["跟踪区码", "TAC"],
                 "cell_cover_type": ["小区覆盖类型"],
                 "is_shared": ["是否共享"],
                 "mcc": ["移动国家码", "MCC"],
                 "mnc": ["移动网络码", "MNC"],
                 "first_group": ["第一分组"],
+                # 5G 功率列英文别名与 4G 的 maximumTransmissionPower 重名，只按中文表头匹配
+                "rs_power": ["小区参考功率"],
+                "max_tx_power": ["小区最大配置功率"],
+                "actual_tx_power": ["小区实际配置功率"],
+                "aau_channels": ["AAU信道数"],
             }
 
         # 复杂表头第 2/3 行的英文名别名（列名 → 别名列表），由 _parse_full_params_sheet 写入
@@ -6625,6 +6642,17 @@ class DataService:
                 df[f'_{_bw_key}'] = df[mapped_columns[_bw_key]].astype(str).str.strip().str.replace(
                     r'[\s\xa0\u3000\u200b-\u200f\ufeff]', '', regex=True)
                 df.loc[df[f'_{_bw_key}'].isin(['', 'nan', 'None', 'NaN']), f'_{_bw_key}'] = None
+        for _pwr_key in self.POWER_FIELDS:
+            if _pwr_key not in mapped_columns:
+                continue
+            _src = df[mapped_columns[_pwr_key]]
+            if _pwr_key in self.POWER_TEXT_FIELDS:
+                _txt = _src.astype(str).str.strip().str.replace(
+                    r'[\s\xa0\u3000\u200b-\u200f\ufeff]', '', regex=True)
+                df[f'_{_pwr_key}'] = None
+                df.loc[_src.notna() & ~_txt.isin(['', 'nan', 'None', 'NaN']), f'_{_pwr_key}'] = _txt
+            else:
+                df[f'_{_pwr_key}'] = pd.to_numeric(_clean_num_str(_src), errors='coerce')
 
         _t_vecconv = _time.perf_counter()
 
@@ -6888,7 +6916,8 @@ class DataService:
             record_cols.extend(['_mcc', '_mnc', '_frequency'])
         if '_me_id' in df.columns:
             record_cols.append('_me_id')
-        for _extra_col in ('_ul_earfcn', '_ul_bandwidth', '_dl_bandwidth'):
+        for _extra_col in ('_ul_earfcn', '_ul_bandwidth', '_dl_bandwidth',
+                           *(f'_{_k}' for _k in self.POWER_FIELDS)):
             if _extra_col in df.columns:
                 record_cols.append(_extra_col)
 
@@ -7010,6 +7039,15 @@ class DataService:
                     _bw_v = rec.get(_bw_key)
                     if _bw_v is not None and pd.notna(_bw_v) and str(_bw_v).strip():
                         sector[_out_key] = str(_bw_v).strip()
+                for _pwr_key in self.POWER_FIELDS:
+                    _pwr_v = rec.get(f'_{_pwr_key}')
+                    if _pwr_v is None or pd.isna(_pwr_v):
+                        continue
+                    if _pwr_key in self.POWER_TEXT_FIELDS:
+                        sector[_pwr_key] = str(_pwr_v).strip()
+                    else:
+                        sector[_pwr_key] = (int(_pwr_v) if _pwr_key in self.POWER_COUNT_FIELDS
+                                            else float(_pwr_v))
                 if network_type == "NR":
                     _ssb_v = rec.get('_frequency')
                     if _ssb_v is not None and pd.notna(_ssb_v):

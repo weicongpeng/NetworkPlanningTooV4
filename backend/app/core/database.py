@@ -25,6 +25,15 @@ engine = create_engine(
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
+# 全量工参扇区表的诊断用功率/天线通道列：与 models.Sector 保持一致，供启动迁移补列
+_SECTOR_POWER_COLUMNS = (
+    ("tx_antenna_ports", "tx_antenna_ports VARCHAR(32)"),
+    ("aau_channels", "aau_channels INTEGER"),
+    ("rs_power", "rs_power FLOAT"),
+    ("max_tx_power", "max_tx_power FLOAT"),
+    ("actual_tx_power", "actual_tx_power FLOAT"),
+)
+
 
 # 启用 SQLite WAL 模式和外键约束
 @event.listens_for(engine, "connect")
@@ -209,6 +218,12 @@ def init_db():
         gf_cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(geo_files)").fetchall()]
         if gf_cols and "import_warnings" not in gf_cols:
             conn.exec_driver_sql("ALTER TABLE geo_files ADD COLUMN import_warnings TEXT")
+
+        # 迁移：全量工参扇区表补诊断用功率/天线通道列（存量行留空，重新导入工参后填充）
+        sector_cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sectors)").fetchall()]
+        for _col, _ddl in _SECTOR_POWER_COLUMNS:
+            if sector_cols and _col not in sector_cols:
+                conn.exec_driver_sql(f"ALTER TABLE sectors ADD COLUMN {_ddl}")
 
         # 迁移：桌面版授权记录添加数据组归属列（共享模式下按组共享服务器端数据）
         dl_cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(desktop_licenses)").fetchall()]
