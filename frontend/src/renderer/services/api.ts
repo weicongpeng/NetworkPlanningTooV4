@@ -2855,6 +2855,74 @@ export interface AssistantPlanningConfig {
   source: 'builtin' | 'override'
 }
 
+/** 根因评估的建议块：动作、会签要求、参数建议、反向监控、验证窗口与回退条件 */
+export interface AssistantAction {
+  type: string
+  text: string
+  priority: number
+  requires_joint_review: boolean
+  param?: { name: string; current: string; direction: string; max_step: string } | null
+  monitoring: string[]
+  verification_window: string
+  rollback: string
+}
+
+export interface AssistantHypothesis {
+  id: string
+  scene: string
+  label: string
+  direction: string
+  confidence: 'high' | 'medium' | 'low'
+  /** 证据编号：F/K 规则与指标、W 工参、G 告警、N 邻区、P 规划、R 基站参数 */
+  evidence: string[]
+  pending_verification: boolean
+  note?: string
+  actions: AssistantAction[]
+}
+
+export interface AssistantEvidence {
+  id: string
+  kind?: string
+  category?: string
+  label?: string
+  count?: number
+  value?: number | null
+  detail?: string
+}
+
+/** 根因评估：工参可信度、共享属性、场景画像、功率余量、证据、根因假设与数据缺口 */
+export interface AssistantAssessment {
+  found?: boolean
+  confidence?: 'high' | 'medium' | 'low'
+  confidence_label?: string
+  message?: string
+  workparam_checks?: { id: string; level: 'error' | 'warn'; check: string; message: string }[]
+  profile?: Record<string, unknown>
+  sharing?: {
+    mode?: string; mode_label?: string; operators?: string[]; plmns?: string[]
+    is_boundary?: boolean; cross_operator_neighbors?: number; co_site_operators?: string[]
+    kpi_by_plmn?: boolean
+  }
+  scene?: {
+    cover_type?: string; cover_type_label?: string; avg_site_spacing_m?: number | null
+    spacing_band?: string | null; spacing_band_label?: string | null; bandwidth?: string | null
+  }
+  power?: {
+    unit?: string; rs_power?: number | null; max_tx_power?: number | null
+    actual_tx_power?: number | null; headroom?: number | null; headroom_available?: boolean
+    tx_antenna_ports?: string | null; aau_channels?: number | null
+  }
+  evidence?: AssistantEvidence[]
+  alarms?: Record<string, unknown>
+  alarms_first?: boolean
+  params?: {
+    found?: boolean; plmns?: string[]; param_rows?: number
+    values?: Record<string, { label: string; value: string; unit: string; group?: string; symptom?: string; mixed?: boolean }>
+  }
+  hypotheses?: AssistantHypothesis[]
+  data_gaps?: { code: string; message: string }[]
+}
+
 export interface DiagnosisReport {
   ok?: boolean
   report_id?: number
@@ -2894,12 +2962,14 @@ export interface DiagnosisReport {
   neighbors?: { found?: boolean; message?: string; note?: string; rows?: Record<string, unknown>[] }
   /** 规划参数核查：PCI 复用距离/模值 + TAC 插花（几何口径） */
   planning?: AssistantPlanning
+  /** 根因评估；旧报告没有该槽位 */
+  assessment?: AssistantAssessment
   findings?: {
     id: string; rule_id: string; scene: string; severity: string; status: string; status_label: string
     threshold_status: string; evidence: { id: string; metric_id: string; label: string; value: number; unit: string; op: string; threshold: number; baseline?: unknown }[]
     root_causes: string[]; suggestions: string[]; references: string[]
   }[]
-  narrative?: { conclusion?: string; suggestions?: { text: string; evidence: string[] }[]; source?: string }
+  narrative?: { conclusion?: string; suggestions?: { text: string; evidence: string[] }[]; source?: string; notes?: string[] }
   similar_cases?: { report_id: number; cell_name: string; created_at: string; overlap: number }[]
   meta?: Record<string, unknown>
 }

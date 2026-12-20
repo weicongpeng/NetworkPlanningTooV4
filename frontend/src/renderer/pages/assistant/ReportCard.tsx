@@ -3,7 +3,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { FileText, Table2, BellRing, Activity, ListChecks, Download, MapPin, ChevronDown, Loader2, Share2 } from 'lucide-react'
+import { FileText, Table2, BellRing, Activity, ListChecks, ListTree, MapPin } from 'lucide-react'
 import { assistantApi, imApi, type DiagnosisReport, type NearbyMapResponse } from '../../services/api'
 import { buildSharedReportUrl, getShareBaseUrl } from '../../services/shareLink'
 import { useToastStore } from '../../store/toastStore'
@@ -11,6 +11,8 @@ import { ImForwardDialog } from '../../components/Im/ImForwardDialog'
 import { ChartRenderer } from './Charts'
 import { MiniMap, type MapViewState } from './MiniMap'
 import { PlanningSection } from './PlanningSection'
+import { AssessmentSection } from './AssessmentSection'
+import { ReportActions } from './ReportActions'
 import {
   captureReportSnapshots, comparisonSymbol, exportReportPdf, exportReportWord,
 } from './ReportExport'
@@ -139,10 +141,6 @@ export function ReportCard({ report, initialGranularity, initialMapView,
   const toast = useToastStore(s => s.show)
   const rootRef = useRef<HTMLDivElement>(null)
   const [exporting, setExporting] = useState(false)
-  const [exportMenuOpen, setExportMenuOpen] = useState(false)
-  const exportMenuRef = useRef<HTMLDivElement>(null)
-  const [shareOpen, setShareOpen] = useState(false)
-  const shareMenuRef = useRef<HTMLDivElement>(null)
   const [shareBusy, setShareBusy] = useState(false)
   const [shareMessage, setShareMessage] = useState('')
   const [forwardOpen, setForwardOpen] = useState(false)
@@ -169,24 +167,6 @@ export function ReportCard({ report, initialGranularity, initialMapView,
   const kpi = kpiOverride ?? report.kpi ?? {}
   const findings = report.findings || []
   const hits = findings.filter(f => f.status === 'hit')
-
-  useEffect(() => {
-    if (!exportMenuOpen) return
-    const handler = (e: MouseEvent) => {
-      if (!exportMenuRef.current?.contains(e.target as Node)) setExportMenuOpen(false)
-    }
-    document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
-  }, [exportMenuOpen])
-
-  useEffect(() => {
-    if (!shareOpen) return
-    const handler = (e: MouseEvent) => {
-      if (!shareMenuRef.current?.contains(e.target as Node)) setShareOpen(false)
-    }
-    document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
-  }, [shareOpen])
 
   useEffect(() => {
     setGranularity(initialGranularity ?? (report.kpi?.granularity === 'day' ? 'day' : 'busy_hour'))
@@ -261,7 +241,6 @@ export function ReportCard({ report, initialGranularity, initialMapView,
 
   const copyShareLink = async () => {
     setShareBusy(true)
-    setShareOpen(false)
     setShareMessage('')
     try {
       const link = await createShareLink()
@@ -280,7 +259,6 @@ export function ReportCard({ report, initialGranularity, initialMapView,
 
   const openForward = async () => {
     setShareBusy(true)
-    setShareOpen(false)
     setShareMessage('')
     try {
       const link = await createShareLink()
@@ -322,46 +300,9 @@ export function ReportCard({ report, initialGranularity, initialMapView,
         <div className="text-sm font-medium text-foreground">
           {t('assistant.reportTitle')}：{report.cell_name}
         </div>
-        <div className="flex items-center gap-1.5">
-          <div className="relative" ref={shareMenuRef}>
-            <button onClick={() => setShareOpen(open => !open)} disabled={shareBusy}
-              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary disabled:opacity-50">
-              {shareBusy ? <Loader2 size={12} className="animate-spin" /> : <Share2 size={12} />}
-              {t('assistant.share')}
-            </button>
-            {shareOpen && (
-              <div className="absolute right-0 top-full z-30 mt-1 min-w-[132px] rounded-lg border border-border bg-background py-1 shadow-lg">
-                <button onClick={() => { void openForward() }}
-                  className="block w-full px-3 py-1.5 text-left text-xs text-foreground hover:bg-muted">
-                  {t('assistant.shareToMembers')}
-                </button>
-                <button onClick={() => { void copyShareLink() }}
-                  className="block w-full px-3 py-1.5 text-left text-xs text-foreground hover:bg-muted">
-                  {t('assistant.shareCopyLink')}
-                </button>
-              </div>
-            )}
-          </div>
-          <div className="relative" ref={exportMenuRef}>
-            <button onClick={() => setExportMenuOpen(open => !open)} disabled={exporting}
-              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary disabled:opacity-50">
-              {exporting ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
-              {t('assistant.export')} <ChevronDown size={12} />
-            </button>
-            {exportMenuOpen && (
-              <div className="absolute right-0 top-full z-30 mt-1 min-w-[132px] rounded-lg border border-border bg-background py-1 shadow-lg">
-                <button onClick={() => { setExportMenuOpen(false); void doExport('word') }}
-                  className="block w-full px-3 py-1.5 text-left text-xs text-foreground hover:bg-muted">
-                  {t('assistant.exportWord')}
-                </button>
-                <button onClick={() => { setExportMenuOpen(false); void doExport('pdf') }}
-                  className="block w-full px-3 py-1.5 text-left text-xs text-foreground hover:bg-muted">
-                  {t('assistant.exportPdf')}
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
+        <ReportActions shareBusy={shareBusy} exporting={exporting}
+          onForward={() => { void openForward() }} onCopyLink={() => { void copyShareLink() }}
+          onExport={kind => { void doExport(kind) }} />
       </div>
 
       <Section title={t('assistant.reportIdentity')} icon={<FileText size={14} />}>
@@ -463,6 +404,10 @@ export function ReportCard({ report, initialGranularity, initialMapView,
         <PlanningSection planning={report.planning} />
       </Section>
 
+      <Section title={t('assistant.assessmentTitle')} icon={<ListTree size={14} />} defaultOpen>
+        <AssessmentSection assessment={report.assessment} />
+      </Section>
+
       <Section title={`${t('assistant.reportFindings')}（${hits.length}）`} icon={<ListChecks size={14} />} defaultOpen>
         <DataTable
           headers={[
@@ -512,6 +457,9 @@ export function ReportCard({ report, initialGranularity, initialMapView,
           </div>
         )}
       </Section>
+      {(report.narrative?.notes || []).map((note, i) => (
+        <div key={i} className="text-warning-foreground">{note}</div>
+      ))}
       {shareMessage && <div className="text-xs text-muted-foreground">{shareMessage}</div>}
       <ImForwardDialog open={forwardOpen} conversations={conversations} count={1}
         onClose={() => setForwardOpen(false)} onConfirm={confirmForward} />

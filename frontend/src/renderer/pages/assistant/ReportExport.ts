@@ -284,6 +284,26 @@ export function buildExportContent(report: DiagnosisReport,
     ])),
   })
 
+  const assessment = report.assessment
+  if (assessment?.found) {
+    tables.push({
+      title: '根因评估',
+      headers: ['编号', '根因假设', '方向', '置信度', '待核实', '建议动作'],
+      rows: (assessment.hypotheses || []).map(h => [
+        h.id, h.label, h.direction, h.confidence, h.pending_verification ? '是' : '否',
+        (h.actions || []).map(a => `${a.priority}. ${a.text}${a.requires_joint_review ? '（需电信联通联合评估/会签）' : ''}`
+          + (a.param ? `（${a.param.name}；当前 ${a.param.current}；${a.param.direction}，${a.param.max_step}）` : '')
+          + (a.monitoring.length ? `；反向监控：${a.monitoring.join('、')}；验证窗口：${a.verification_window}；回退条件：${a.rollback}` : '')
+        ).join('\n'),
+      ]),
+    })
+    tables.push({
+      title: '数据缺口',
+      headers: ['缺口', '说明'],
+      rows: (assessment.data_gaps || []).map(g => [g.code, g.message]),
+    })
+  }
+
   const paragraphs: string[] = []
   if (report.narrative?.conclusion) {
     paragraphs.push(...(report.narrative.conclusion.match(/[^。！？!?\n]+[。！？!?]?/g) || [])
@@ -293,6 +313,7 @@ export function buildExportContent(report: DiagnosisReport,
     const refs = (s.evidence || []).join(' ')
     paragraphs.push(`${i + 1}. ${s.text}${refs ? ` [${refs}]` : ''}`)
   })
+  ;(report.narrative?.notes || []).forEach(note => paragraphs.push(note))
 
   return {
     title: `${report.cell_name || 'cell'} 诊断报告`,
