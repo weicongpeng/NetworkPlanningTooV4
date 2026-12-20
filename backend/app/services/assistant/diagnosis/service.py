@@ -2,7 +2,7 @@
 import json
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.database import SessionLocal
 from app.models.database import AssistantReport, Sector, Site
@@ -65,9 +65,31 @@ def _similar(report: Dict[str, Any], report_id: int, user=None) -> List[Dict[str
     return out[:3]
 
 
+def _persist_report(report: Dict[str, Any], hits: List[str], resolved: str,
+                    network_type: Optional[str], start: Optional[str], end: Optional[str],
+                    model: Optional[str], user) -> Tuple[Optional[int], str]:
+    """报告落库并补相似案例；返回 (report_id, created_at)。"""
+    with SessionLocal() as db:
+        row = AssistantReport(
+            **_group(user), cell_name=resolved, network_type=network_type,
+            window_start=start, window_end=end,
+            report_json=json.dumps(report, ensure_ascii=False, default=str),
+            rule_ids_json=json.dumps(hits, ensure_ascii=False),
+            model=model, created_at=_now())
+        db.add(row)
+        db.commit()
+        report_id, created_at = row.id, row.created_at
+    report["similar_cases"] = _similar(report, report_id, user)
+    return report_id, created_at
+
+
 def build_report(cell_name: str, user=None, start: Optional[str] = None,
-                 end: Optional[str] = None, use_llm: bool = True) -> Dict[str, Any]:
-    """生成并持久化诊断报告；失败返回 ok=false + 原因（不抛给前端）。"""
+                 end: Optional[str] = None, use_llm: bool = True,
+                 persist: bool = True) -> Dict[str, Any]:
+    """生成并持久化诊断报告；失败返回 ok=false + 原因（不抛给前端）。
+
+    persist=False 仅供只读评测：不写报告表与调用日志。
+    """
     started = time.monotonic()
     if user is not None and user_group(user) is None:
         return {"ok": False, "error": "当前账号未配置地市/运营商，无法查询任何数据"}
@@ -97,24 +119,17 @@ def build_report(cell_name: str, user=None, start: Optional[str] = None,
                                findings, "未启用大模型", report))
 
     hits = [f["rule_id"] for f in findings if f["status"] == "hit" and f.get("rule_id")]
-    report["_hit_rules"] = hits
-    group = _group(user)
-    with SessionLocal() as db:
-        row = AssistantReport(
-            **group, cell_name=resolved, network_type=network_type,
-            window_start=start, window_end=end,
-            report_json=json.dumps(report, ensure_ascii=False, default=str),
-            rule_ids_json=json.dumps(hits, ensure_ascii=False),
-            model=model, created_at=_now())
-        db.add(row)
-        db.commit()
-        report_id = row.id
-        created_at = row.created_at
-    report["similar_cases"] = _similar(report, report_id, user)
-    report.pop("_hit_rules", None)
+    report_id: Optional[int] = None
+    created_at = _now()
+    if persist:
+        report["_hit_rules"] = hits
+        report_id, created_at = _persist_report(
+            report, hits, resolved, network_type, start, end, model, user)
+        report.pop("_hit_rules", None)
+        logging_service.record("diagnose", cell_name, user=user, report_id=report_id,
+                               model=model, elapsed_ms=int((time.monotonic() - started) * 1000))
+    report.setdefault("similar_cases", [])
     report.update({"ok": True, "report_id": report_id, "created_at": created_at})
-    logging_service.record("diagnose", cell_name, user=user, report_id=report_id,
-                           model=model, elapsed_ms=int((time.monotonic() - started) * 1000))
     return report
 
 
