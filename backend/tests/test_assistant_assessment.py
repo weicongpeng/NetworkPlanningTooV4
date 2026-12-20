@@ -179,31 +179,6 @@ def test_rows_of_other_groups_are_ignored(profile_db):
     assert profile["profile"]["pci"] == 100
 
 
-def test_bearing_mismatch_is_reported_for_macro_cell(profile_db):
-    """方位角朝南（180°），最近的异站小区在正北 250m：偏差超过 90°。"""
-    db = profile_db["session"]()
-    db.add(_sector(_site(db, "SB", lat=23.6), "SOUTH", azimuth=180.0, is_shared="否"))
-    # 正北 250m 的异站小区
-    db.add(_sector(_site(db, "SBN", lat=23.6 + 250 / _M_PER_DEG_LAT), "NORTH", is_shared="否"))
-    db.commit()
-    db.close()
-    profile = _build(profile_db, cell="SOUTH")
-    check = next(c for c in profile["workparam_checks"] if c["check"] == "方位角与最近邻方向偏差过大")
-    assert "疑似方位角与规划不一致" in check["message"]
-
-
-def test_indoor_cell_skips_bearing_check_and_band(profile_db):
-    db = profile_db["session"]()
-    db.add(_sector(_site(db, "SI", lat=23.7), "INDOOR", azimuth=180.0, cell_cover_type=4,
-                   is_shared="否"))
-    db.commit()
-    db.close()
-    profile = _build(profile_db, cell="INDOOR")
-    assert profile["scene"]["spacing_band"] == "indoor"
-    assert all(c["check"] != "方位角与最近邻方向偏差过大"
-               for c in profile["workparam_checks"])
-
-
 def test_missing_cell_is_low_confidence(profile_db):
     profile = _build(profile_db, cell="不存在的小区")
     assert profile["found"] is False
@@ -532,24 +507,6 @@ def test_markdown_and_narrative_render_assessment(profile_db):
     assert "根因评估" not in legacy_text and "综合诊断结论与建议" in legacy_text
 
 
-def test_bearing_check_ignores_indoor_neighbors(profile_db):
-    """室分邻区的方位角没有规划意义：最近的邻区是室分时不做方向核对。"""
-    from app.services.assistant.diagnosis import cell_profile
-
-    db = profile_db["session"]()
-    site = _site(db, "SIND", lat=23.0 + 180 / _M_PER_DEG_LAT)
-    db.add(_sector(site, "INDOOR_NEAR", azimuth=360.0, is_shared="否", cell_cover_type=4))
-    db.commit()
-    db.close()
-    nearby = cell_profile._load_nearby(cell_profile._normalize(
-        cell_profile._load_cell_rows(CELL, FakeUser())), FakeUser())
-    indoor = next(item for item in nearby if item["name"] == "INDOOR_NEAR")
-    assert indoor["indoor"] is True and indoor["distance_m"] <= 300
-    profile = _build(profile_db)
-    assert all(check["check"] != "方位角与最近邻方向偏差过大"
-               for check in profile["workparam_checks"])
-
-
 def test_hypothesis_direction_cites_kpi_values_and_baseline(profile_db):
     from app.services.assistant.diagnosis import hypotheses
 
@@ -577,3 +534,17 @@ def test_missing_params_gap_explains_dataset_coverage(profile_db):
     db.close()
     gap = param_evidence.collect(CELL, "NR", FakeUser())["gap"]
     assert "共 1 个" in gap["message"] and "未包含该小区" in gap["message"]
+
+
+def test_no_bearing_mismatch_check_for_nearby_cells(profile_db):
+    """方位角与最近邻方向的比对不可靠（天线本来可能背向邻站），诊断不再输出该检查。"""
+    from app.services.assistant.diagnosis import cell_profile
+
+    db = profile_db["session"]()
+    site = _site(db, "SBEAR", lat=23.6 + 180 / _M_PER_DEG_LAT)
+    db.add(_sector(site, "NEARBEAR", azimuth=360.0, is_shared="否"))
+    db.commit()
+    db.close()
+    profile = _build(profile_db, cell="NEARBEAR")
+    assert all(check["check"] != "方位角与最近邻方向偏差过大"
+               for check in profile["workparam_checks"])

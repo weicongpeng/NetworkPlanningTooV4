@@ -8,8 +8,7 @@ import logging
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.algorithms.distance_calculator import DistanceCalculator, Point
-from app.algorithms.pci_check_candidates import angle_within
+from app.algorithms.distance_calculator import DistanceCalculator
 from app.models.database import Sector, Site
 from app.services.data_group import group_sql_filter
 
@@ -22,8 +21,6 @@ SPACING_BAND_LABELS = {"indoor": "室分", "dense": "密集站间距", "urban": 
 _CO_SITE_M = 100.0          # 与 TAC 插花核查同口径：100m 内视为同一物理点
 _NEAREST_POINTS = 4         # 平均站间距取最近 4 个其他物理点
 _NEARBY_RADIUS_KM = 3.0
-_BEARING_CHECK_M = 300.0    # 方位角核对只看 300m 内最近的异站小区
-_BEARING_MAX_DEG = 90.0
 # 同名多条工参记录之间必须一致的规划字段（PLMN 身份字段除外）
 _CONSISTENT_FIELDS = (("pci", "PCI"), ("tac", "TAC"), ("frequency", "频点"),
                       ("azimuth", "方位角"), ("rs_power", "参考信号功率"),
@@ -129,19 +126,6 @@ def _conflicts(rows: List[Tuple[Sector, Optional[Site]]]) -> List[str]:
     return names + (["坐标"] if len(lons) > 1 or len(lats) > 1 else [])
 
 
-def _bearing_note(record: Dict[str, Any], item: Dict[str, Any]) -> Optional[str]:
-    if record["cover_type"] == "indoor" or record["azimuth"] is None:
-        return None
-    bearing = DistanceCalculator.calculate_bearing(
-        Point(record["longitude"], record["latitude"]), Point(item["longitude"], item["latitude"]))
-    azimuth = float(record["azimuth"])
-    if angle_within(azimuth, bearing, _BEARING_MAX_DEG):
-        return None
-    return (f"方位角 {azimuth:.0f}° 与最近的异站宏小区 {item['name']}"
-            f"（{item['distance_m']:.0f}m，方向 {bearing:.0f}°）"
-            f"偏差超过 {_BEARING_MAX_DEG:.0f}°，疑似方位角与规划不一致")
-
-
 def _load_nearby(record: Dict[str, Any], user) -> List[Dict[str, Any]]:
     """周边同组扇区（含其他运营商），按距离升序；坐标无效的小区不参与。"""
     lon, lat = record["longitude"], record["latitude"]
@@ -150,8 +134,8 @@ def _load_nearby(record: Dict[str, Any], user) -> List[Dict[str, Any]]:
     lat_delta = _NEARBY_RADIUS_KM / 111.32
     lon_delta = _NEARBY_RADIUS_KM / max(111.32 * math.cos(math.radians(lat)), 1e-6)
     with _session_factory()() as db:
-        q = db.query(Sector.name, Sector.longitude, Sector.latitude, Sector.azimuth,
-                     Sector.operator_name, Sector.cell_cover_type).filter(
+        q = db.query(Sector.name, Sector.longitude, Sector.latitude,
+                     Sector.operator_name).filter(
             Sector.latitude.between(lat - lat_delta, lat + lat_delta),
             Sector.longitude.between(lon - lon_delta, lon + lon_delta))
         f = group_sql_filter(Sector.city, Sector.operator, user)
@@ -159,23 +143,21 @@ def _load_nearby(record: Dict[str, Any], user) -> List[Dict[str, Any]]:
             q = q.filter(f)
         rows = q.all()
     out = []
-    for name, s_lon, s_lat, azimuth, operator, cover_type in rows:
+    for name, s_lon, s_lat, operator in rows:
         if not _valid_coord(s_lon, s_lat):
             continue
-        out.append({"name": name, "longitude": s_lon, "latitude": s_lat, "azimuth": azimuth,
+        out.append({"name": name, "longitude": s_lon, "latitude": s_lat,
                     "operator": str(operator).strip() if operator else None,
-                    "indoor": str(cover_type) == "4",
                     "distance_m": round(DistanceCalculator.calculate_distance(lon, lat, s_lon, s_lat) * 1000, 1)})
     out.sort(key=lambda item: item["distance_m"])
     return out
 
 
 def _spacing(record: Dict[str, Any], nearby: List[Dict[str, Any]]
-             ) -> Tuple[Optional[int], List[str], Optional[str]]:
-    """平均站间距（最近 4 个其他物理点）、共站的其他运营商、方位角核对提示。"""
+             ) -> Tuple[Optional[int], List[str]]:
+    """平均站间距（最近 4 个其他物理点）与共站的其他运营商。"""
     points: List[float] = []
     co_site: set = set()
-    note = None
     for item in nearby:
         distance = item["distance_m"]
         if distance <= _CO_SITE_M:
@@ -184,9 +166,7 @@ def _spacing(record: Dict[str, Any], nearby: List[Dict[str, Any]]
             continue
         if len(points) < _NEAREST_POINTS:
             points.append(distance)
-        if note is None and distance <= _BEARING_CHECK_M and not item["indoor"]:
-            note = _bearing_note(record, item)
-    return (round(sum(points) / len(points)) if points else None), sorted(co_site), note
+    return (round(sum(points) / len(points)) if points else None), sorted(co_site)
 
 
 def spacing_band(cover_type: str, avg_spacing_m: Optional[int]) -> Optional[str]:
@@ -200,8 +180,7 @@ def spacing_band(cover_type: str, avg_spacing_m: Optional[int]) -> Optional[str]
     return SPACING_BANDS[-1][0]
 
 
-def _checks(record: Dict[str, Any], conflicts: List[str],
-            bearing_note: Optional[str]) -> List[Dict[str, str]]:
+def _checks(record: Dict[str, Any], conflicts: List[str]) -> List[Dict[str, str]]:
     """未通过的工参检查项；error 级会把工参可信度降为低。"""
     checks: List[Dict[str, str]] = []
 
@@ -224,8 +203,6 @@ def _checks(record: Dict[str, Any], conflicts: List[str],
             add("warn", f"{label} 缺失", f"工参{label}缺失，相关核查只能给出待核实结论")
     if not record["operators"]:
         add("warn", "运营商归属缺失", "工参未填写运营商，无法判断共站与共享影响范围")
-    if bearing_note:
-        add("warn", "方位角与最近邻方向偏差过大", bearing_note)
     return checks
 
 
@@ -331,8 +308,8 @@ def build(cell_name: str, network_type: Optional[str] = None, user=None,
         if not rows:
             return _missing(f"全量工参中未找到「{cell_name}」")
         record = _normalize(rows)
-        spacing_m, co_site, bearing_note = _spacing(record, _load_nearby(record, user))
-        checks = _checks(record, _conflicts(rows), bearing_note)
+        spacing_m, co_site = _spacing(record, _load_nearby(record, user))
+        checks = _checks(record, _conflicts(rows))
     except Exception as exc:
         logger.warning("小区画像生成失败：%s", exc, exc_info=True)
         return _missing(f"小区画像生成失败：{exc}")

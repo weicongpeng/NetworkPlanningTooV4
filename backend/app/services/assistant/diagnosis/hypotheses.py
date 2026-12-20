@@ -124,7 +124,7 @@ def _direction(scene: str, ctx: Dict[str, Any], facts: str, rules: set,
         if ctx["neighbor_down"]:
             return lead + "窗口内有邻区退服，本小区的弱覆盖可能是邻区退服造成的假象，先恢复邻区再复测", "medium"
         if ctx["azimuth_suspect"]:
-            return lead + "工参方位角可疑，弱覆盖可能来自工参错误或天馈姿态偏差，先核实工参与天馈", "medium"
+            return lead + "同名工参记录在方位角等规划字段上相互矛盾，弱覆盖可能来自工参错误，先核实工参", "medium"
         return lead + "弱覆盖，需结合路测与 MR 分布核实", "medium"
     if scene == "overlap_handover":
         if "lte_handover_poor" in rules or "nr_handover_poor" in rules:
