@@ -618,3 +618,19 @@ def test_carrier_load_gap_when_no_second_carrier(carrier_db):
     assert any(gap["code"] == "carrier_load" for gap in report["assessment"]["data_gaps"])
     capacity = next(h for h in report["assessment"]["hypotheses"] if h["scene"] == "capacity")
     assert "未匹配到同站异频载波" in capacity["direction"]
+
+
+def test_missing_cell_param_message_explains_coverage(profile_db):
+    """目标小区在工参里但不在参数包里时，提示数据集覆盖范围与导入入口。"""
+    from app.services.assistant import query_service
+
+    db = profile_db["session"]()
+    db.add(Workbook(id="wp0", user_id=1, city=CITY, operator=OPERATOR, name="4G系统内切换参数",
+                    file_type="station_params", status="ready", created_at="2026-12-10T13:10:48",
+                    metadata_json=json.dumps({"cellCount": 5})))
+    db.commit()
+    db.close()
+    info = query_service.get_cell_params(CELL, user=FakeUser())
+    assert info["found"] is False
+    assert "共 1 个包" in info["message"] and "只覆盖 0 个小区" in info["message"]
+    assert "网优助手" in info["message"]

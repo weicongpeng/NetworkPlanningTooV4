@@ -203,8 +203,13 @@ def get_cell_params(cell_name: str, user=None) -> Dict[str, Any]:
     """取某小区全部基站参数行并合并（同一小区按 PLMN 分支与目标频点存多行）。"""
     with SessionLocal() as db:
         if db.query(StationParamRow.id).first() is None:
-            return {"cell_name": cell_name, "found": False,
-                    "message": "尚未导入任何基站参数数据"}
+            summary = param_dataset_summary(user)
+            if summary["datasets"]:
+                message = (f"「{cell_name}」未包含在已导入的基站参数数据集中：共 {summary['datasets']} 个包、"
+                           f"只覆盖 {summary['cells']} 个小区；请在【网优助手 → 数据集】导入该小区的 RANCM 参数包")
+            else:
+                message = "尚未导入任何基站参数数据"
+            return {"cell_name": cell_name, "found": False, "message": message}
         resolved, candidates = _resolve_cell_name(db, cell_name, user)
         if not resolved:
             return {"cell_name": cell_name, "found": False, "candidates": candidates,
@@ -216,8 +221,13 @@ def get_cell_params(cell_name: str, user=None) -> Dict[str, Any]:
             q = q.filter(f)
         rows = q.order_by(StationParamRow.created_at.desc(), StationParamRow.id.desc()).all()
         if not rows:
-            return {"cell_name": resolved, "found": False,
-                    "message": f"「{resolved}」在参数数据集中不存在"}
+            summary = param_dataset_summary(user)
+            if summary["datasets"]:
+                message = (f"「{resolved}」未包含在已导入的基站参数数据集中：共 {summary['datasets']} 个包、"
+                           f"只覆盖 {summary['cells']} 个小区；请在【网优助手 → 数据集】导入该小区的 RANCM 参数包")
+            else:
+                message = f"「{resolved}」在参数数据集中不存在：尚未导入任何基站参数数据"
+            return {"cell_name": resolved, "found": False, "message": message}
         wb = db.query(Workbook).filter_by(id=rows[0].workbook_id).first()
         plmns = sorted({f"{row.mcc}-{str(row.mnc).zfill(2)}" for row in rows if row.mcc and row.mnc})
     params = merge_param_rows(rows)
