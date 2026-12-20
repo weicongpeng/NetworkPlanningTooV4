@@ -69,6 +69,7 @@ def _similar(report: Dict[str, Any], report_id: int, user=None) -> List[Dict[str
 def _assess(collected: Dict[str, Any], findings: List[Dict[str, Any]], cell_name: str,
             network_type: Optional[str], user) -> Dict[str, Any]:
     """根因评估：小区画像（工参可信度、共享属性、场景、功率）+ 告警/邻区/规划/参数证据。"""
+    window = collected.get("window") or {}
     profile = cell_profile.build(cell_name, network_type, user,
                                  neighbors=collected.get("neighbors"))
     signals = evidence.collect(collected, profile, cell_name, user)
@@ -80,6 +81,20 @@ def _assess(collected: Dict[str, Any], findings: List[Dict[str, Any]], cell_name
     profile["params"] = {key: params[key] for key in ("found", "values", "plmns", "param_rows")}
     if params.get("gap"):
         profile.setdefault("data_gaps", []).append(params["gap"])
+    if any(f.get("rule_id") in ("lte_high_load", "nr_high_load")
+           and f.get("status") == "hit" for f in findings):
+        load = carrier_balance.analyze_carrier_load(
+            cell_name, network_type, user, window.get("start"), window.get("end"))
+        if load:
+            profile["carrier_load"] = load
+            profile.setdefault("evidence", []).append({
+                "id": "C1", "kind": "capacity", "category": "carrier_load",
+                "label": "同站异频载波负荷对比", "count": len(load["peers"]),
+                "value": load["best_peer"]["gap"], "detail": load["detail"]})
+        else:
+            profile.setdefault("data_gaps", []).append({
+                "code": "carrier_load",
+                "message": "未匹配到同站异频载波及其忙时 PRB，无法判断负荷均衡空间"})
     root_causes = hypotheses.converge(profile, findings)
     advice.attach(profile, root_causes, network_type)
     profile["hypotheses"] = root_causes

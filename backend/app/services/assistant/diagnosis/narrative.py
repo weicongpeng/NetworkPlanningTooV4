@@ -184,7 +184,7 @@ def _validate(texts: List[str], findings: List[Dict[str, Any]],
         valid_ids |= _assessment_ids(report)
     allowed_numbers = _allowed_numbers(findings, report)
     for text in texts:
-        for token in re.findall(r"(?<![A-Za-z0-9])[FKWGNPRH]\d+(?![A-Za-z0-9])", text):
+        for token in re.findall(r"(?<![A-Za-z0-9])[FKWGNPRHC]\d+(?![A-Za-z0-9])", text):
             if token not in valid_ids:
                 return f"引用 {token} 不存在"
         if re.search(r"hit\s*=\s*(true|false)", text):

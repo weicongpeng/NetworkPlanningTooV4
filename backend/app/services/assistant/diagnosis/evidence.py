@@ -148,7 +148,7 @@ def collect(collected: Dict[str, Any], profile: Dict[str, Any], cell_name: str, 
     items += _planning_items(collected.get("planning"))
     counters: Dict[str, int] = {}
     for item in items:
-        prefix = {"alarm": "G", "neighbor": "N", "planning": "P"}[item["kind"]]
+        prefix = {"alarm": "G", "neighbor": "N", "planning": "P", "capacity": "C"}[item["kind"]]
         counters[prefix] = counters.get(prefix, 0) + 1
         item["id"] = f"{prefix}{counters[prefix]}"
     return {"items": items, "alarms": alarms,

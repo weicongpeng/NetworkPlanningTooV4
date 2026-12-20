@@ -64,6 +64,7 @@ def context(assessment: Dict[str, Any]) -> Dict[str, Any]:
         "alarms_first": bool(assessment.get("alarms_first")),
         "dense": (assessment.get("scene") or {}).get("spacing_band") == "dense",
         "power_headroom": False,
+        "carrier_load": assessment.get("carrier_load") or {},
     }
     ctx["power_headroom"] = bool((assessment.get("power") or {}).get("headroom_available")
                                  and (assessment.get("power") or {}).get("headroom", 0) > 0)
@@ -154,8 +155,16 @@ def _direction(scene: str, ctx: Dict[str, Any], facts: str, rules: set,
             return lead + f"上行干扰偏高，存在 PCI 模值冲突（{_evidence_cells(assessment, _MOD_TYPES)}），需先做 PCI 规划", "medium"
         return lead + "上行干扰偏高，未关联到重叠覆盖、PCI 冲突或天馈告警，优先排查外部干扰与设备通道", "medium"
     if scene == "capacity":
+        load = ctx.get("carrier_load") or {}
+        if load:
+            peer = load["best_peer"]
+            if load["has_headroom"]:
+                return (lead + f"同站异频载波 {peer['cell_name']}（{peer['frequency']}MHz）忙时 PRB "
+                        f"{peer['prb']:.1f}%，比本小区低 {peer['gap']:.1f} 个百分点，存在负荷不均衡，可先做负荷均衡"), "medium"
+            return (lead + f"同站异频载波 {peer['cell_name']}（{peer['frequency']}MHz）忙时 PRB "
+                    f"{peer['prb']:.1f}%，与本小区相差 {peer['gap']:.1f} 个百分点，负荷均衡空间有限，倾向容量受限"), "medium"
         return lead + ("共享载波合并负荷偏高，需电信联通双方联合评估容量" if ctx["shared"]
-                       else "容量或负荷偏高，先看邻区与同站异频载波是否有容量余量"), "medium"
+                       else "容量或负荷偏高，未匹配到同站异频载波，无法判断负荷均衡空间"), "medium"
     if scene == "access":
         return lead + "接入成功率偏低，需核查 RACH 配置、接入门限与上行覆盖", "medium"
     if scene == "drop":

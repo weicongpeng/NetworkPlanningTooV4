@@ -548,3 +548,73 @@ def test_no_bearing_mismatch_check_for_nearby_cells(profile_db):
     profile = _build(profile_db, cell="NEARBEAR")
     assert all(check["check"] != "方位角与最近邻方向偏差过大"
                for check in profile["workparam_checks"])
+
+
+# ---------------------------------------------------------------- 同站异频负荷
+
+@pytest.fixture()
+def carrier_db(profile_db):
+    """一个 LTE 站点下两个异频载波，忙时 PRB 分别为 90% 与 30%。"""
+    from app.models.database import StationMetricRow
+
+    db = profile_db["session"]()
+    site = _site(db, "SLOAD", lat=23.8, network="LTE")
+    for name, freq in (("LOAD_A", 1800.0), ("LOAD_B", 2100.0)):
+        db.add(_sector(site, name, is_shared="否", frequency=freq, pci=1000 if name.endswith("A") else 1001))
+    for name, value in (("LOAD_A", 0.9), ("LOAD_B", 0.3)):
+        db.add(StationMetricRow(
+            workbook_id="wm", user_id=1, city=CITY, operator=OPERATOR, cell_name=name,
+            site_id="SLOAD", network_type="LTE", granularity="busy_hour",
+            metric_time=datetime(2026, 12, 15), metric_name="下行PRB平均利用率",
+            metric_id="lte_dl_prb", metric_value=value, created_at="2026-12-17"))
+    db.commit()
+    db.close()
+    return profile_db
+
+
+def _capacity_report(carrier_db, cell="LOAD_A"):
+    from app.services.assistant.diagnosis import service
+
+    return service.build_report(cell, user=FakeUser(), use_llm=False, persist=False,
+                                start="2026-12-11", end="2026-12-17")
+
+
+def test_carrier_load_evidence_and_advice(carrier_db):
+    report = _capacity_report(carrier_db)
+    assert report["ok"], report
+    load = report["assessment"]["carrier_load"]
+    assert load["target_prb"] == pytest.approx(90.0)
+    assert load["best_peer"]["cell_name"] == "LOAD_B"
+    assert load["best_peer"]["gap"] == pytest.approx(60.0)
+    assert load["has_headroom"] is True
+    assert any(item["id"] == "C1" for item in report["assessment"]["evidence"])
+    capacity = next(h for h in report["assessment"]["hypotheses"] if h["scene"] == "capacity")
+    assert "低 60.0 个百分点" in capacity["direction"]
+    assert "负荷均衡" in capacity["actions"][0]["text"]
+    assert "90.0%" in capacity["actions"][0]["text"] and "30.0%" in capacity["actions"][0]["text"]
+
+
+def test_carrier_load_without_headroom_suggests_capacity(carrier_db):
+    from app.models.database import StationMetricRow
+
+    db = carrier_db["session"]()
+    row = db.query(StationMetricRow).filter_by(cell_name="LOAD_B").one()
+    row.metric_value = 0.85
+    db.commit()
+    db.close()
+    report = _capacity_report(carrier_db)
+    capacity = next(h for h in report["assessment"]["hypotheses"] if h["scene"] == "capacity")
+    assert report["assessment"]["carrier_load"]["has_headroom"] is False
+    assert "负荷均衡空间有限" in capacity["direction"]
+    assert "扩容" in capacity["actions"][0]["text"]
+
+
+def test_carrier_load_gap_when_no_second_carrier(carrier_db):
+    db = carrier_db["session"]()
+    db.query(Sector).filter_by(name="LOAD_B").delete()
+    db.commit()
+    db.close()
+    report = _capacity_report(carrier_db)
+    assert any(gap["code"] == "carrier_load" for gap in report["assessment"]["data_gaps"])
+    capacity = next(h for h in report["assessment"]["hypotheses"] if h["scene"] == "capacity")
+    assert "未匹配到同站异频载波" in capacity["direction"]

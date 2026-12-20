@@ -96,6 +96,7 @@ def attach(assessment: Dict[str, Any], hypotheses: List[Dict[str, Any]],
     tpl = templates()
     ctx = hypotheses_module.context(assessment)
     sharing = assessment.get("sharing") or {}
+    load = assessment.get("carrier_load") or {}
     joint = ctx["shared"] or bool(sharing.get("co_site_operators"))
     for hypothesis in hypotheses:
         actions = _gate_actions(_scene_actions(hypothesis, ctx, tpl), ctx, hypothesis)
@@ -112,4 +113,10 @@ def attach(assessment: Dict[str, Any], hypotheses: List[Dict[str, Any]],
                      "verification_window": tpl["verification_window"] if action["monitoring"] else "",
                      "rollback": tpl["rollback"] if action["monitoring"] else ""}
             blocks.append(block)
+        if hypothesis["scene"] == "capacity" and load:
+            for block in blocks:
+                if block["type"] == "capacity":
+                    block["text"] = load["detail"] + ("；优先在低负荷载波上分邻区对、小步长调整负荷均衡参数"
+                                                        if load["has_headroom"] else
+                                                        "；容量均衡空间有限，建议扩容、新增载波或站间协同，不用切换参数硬均衡")
         hypothesis["actions"] = blocks
