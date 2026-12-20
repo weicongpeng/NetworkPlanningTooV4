@@ -151,24 +151,33 @@ def merge_param_rows(rows: List[Any]) -> Dict[str, str]:
     """同一小区的多行参数（PLMN 分支 × 网管对象 × 目标频点）合并成键值对。
 
     各行取值一致记单值；不一致时用 " | " 连接全部不同取值，保留"按分支/频点不同"这一事实。
+    单元格本身含多个实例（形如 "-95|\n-109"）时先按竖线拆开，结果按数值排序，保证同一小区每次一致。
     """
     order: List[str] = []
-    values: Dict[str, List[str]] = {}
+    values: Dict[str, set] = {}
     for row in rows:
         try:
             params = json.loads(row.params_json or "{}")
         except (TypeError, ValueError):
             continue
         for key, value in params.items():
-            text = str(value).strip()
-            if not text:
+            parts = [part.strip() for part in str(value).split("|") if part.strip()]
+            if not parts:
                 continue
             if key not in values:
-                values[key] = []
+                values[key] = set()
                 order.append(key)
-            if text not in values[key]:
-                values[key].append(text)
-    return {key: " | ".join(values[key]) for key in order}
+            values[key].update(parts)
+
+    def _sorted(parts: set) -> List[str]:
+        def sort_key(part: str):
+            try:
+                return (0, float(part))
+            except ValueError:
+                return (1, part)
+        return sorted(parts, key=sort_key)
+
+    return {key: " | ".join(_sorted(values[key])) for key in order}
 
 
 def get_cell_params(cell_name: str, user=None) -> Dict[str, Any]:

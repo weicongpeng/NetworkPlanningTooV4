@@ -16,6 +16,7 @@ _SYSTEM = """你是网优诊断助手。只基于给定的 hypotheses（根因�
 - 只写命中的异常，不要罗列正常指标、正常规则或"未见异常"；不要写「数据不足」「其余正常」等兜底描述；
 - 置信度为"低"或带待核实标记的假设，必须写成"疑似/需核实"，不得写成确定结论；
 - 不要出现 hit=true、status、rule_id 这类内部字段名；不要出现给定材料之外的数字、百分比、日期或小区名。"""
+_CONFIDENCE_LABELS = {"high": "高", "medium": "中", "low": "低"}
 _DATE_RE = re.compile(r"\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?")
 _NUMBER_RE = re.compile(r"(?<![\w.])(-?\d+(?:\.\d+)?)(?=\s*(?:%|％|个|次|分|dBm|Mbps|GB)?(?![\w.]))")
 
@@ -117,7 +118,8 @@ def _from_assessment(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     lines = []
     if hypotheses:
         lines.append("结论：" + "；".join(
-            f"{h['id']} {h['direction']}（置信度{h['confidence']}）" for h in hypotheses))
+            f"{h['id']} {h['direction']}（置信度{_CONFIDENCE_LABELS.get(h['confidence'], '低')}）"
+            for h in hypotheses))
         lines.append("依据：" + "；".join(
             f"{h['id']} 见 {' '.join(h['evidence'][:4])}" for h in hypotheses if h.get("evidence")))
     else:
@@ -362,8 +364,8 @@ def compose(report: Dict[str, Any], findings: List[Dict[str, Any]],
         else:
             error = None
         if parsed:
-            texts = [parsed["conclusion"], *(s["text"] for s in parsed["suggestions"])]
-            error = _validate(texts, findings, report)
+            # 建议段由建议块确定性生成，不经过模型；守卫只校验模型写的结论段
+            error = _validate([parsed["conclusion"]], findings, report)
             if error is None:
                 return _llm_result(parsed, report, model)
         messages.append({"role": "user", "content": f"上次输出不合规：{error}。请按原要求重新输出 JSON。"})

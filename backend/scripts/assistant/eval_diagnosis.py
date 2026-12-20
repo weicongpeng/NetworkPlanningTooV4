@@ -39,14 +39,13 @@ def _check(report: dict) -> List[str]:
         problems.append("证据编号重复")
     valid = {f["id"] for f in findings} | set(evidence_ids)
     narrative = report.get("narrative") or {}
-    texts = [narrative.get("conclusion") or "",
-             *(s.get("text") or "" for s in narrative.get("suggestions") or [])]
-    for text in texts:
-        # 带上报告：规划核查里的数字（PCI/TAC/冲突数）本就允许出现在结论中
-        bad = narrative_module._validate([text], findings, report)
-        if bad:
-            problems.append(f"结论守卫失败：{bad}")
-    if not texts:
+    conclusion = narrative.get("conclusion") or ""
+    # 带上报告：规划核查与根因评估里的数字本就允许出现在结论中。
+    # 建议段由建议块确定性生成，不经过模型，不需要守卫。
+    bad = narrative_module._validate([conclusion], findings, report) if conclusion else None
+    if bad:
+        problems.append(f"结论守卫失败：{bad}")
+    if not conclusion:
         problems.append("结论段为空")
     draft_hint = " ".join([narrative.get("conclusion") or "", *(narrative.get("notes") or [])])
     if any(f.get("status") == "hit" and f.get("threshold_status") == "draft"
