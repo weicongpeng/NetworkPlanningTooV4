@@ -138,11 +138,8 @@ def _from_assessment(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             if action.get("monitoring"):
                 text += f"。反向监控：{'、'.join(action['monitoring'])}；验证窗口：{action['verification_window']}；回退条件：{action['rollback']}"
             suggestions.append({"text": text, "evidence": (hypothesis.get("evidence") or [])[:3]})
-    notes = []
-    if any(f.get("status") == "hit" for f in report.get("findings") or []):
-        notes.append("规则阈值与场景建议均为草稿，待省公司口径确认")
     return {"conclusion": "\n".join(lines), "suggestions": suggestions,
-            "source": "template", "notes": notes}
+            "source": "template", "notes": []}
 
 
 def _planning_summary(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:

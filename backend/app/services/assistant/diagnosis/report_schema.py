@@ -460,5 +460,4 @@ def to_markdown(report: Dict[str, Any]) -> str:
     for item in narrative.get("suggestions") or []:
         lines.append(f"- {item.get('text')} {item.get('evidence') or ''}")
     lines.append("")
-    lines.append("> 本报告阈值均为草稿，待省公司口径复核。")
     return "\n".join(lines)

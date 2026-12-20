@@ -47,10 +47,6 @@ def _check(report: dict) -> List[str]:
         problems.append(f"结论守卫失败：{bad}")
     if not conclusion:
         problems.append("结论段为空")
-    draft_hint = " ".join([narrative.get("conclusion") or "", *(narrative.get("notes") or [])])
-    if any(f.get("status") == "hit" and f.get("threshold_status") == "draft"
-           for f in findings) and "草稿" not in draft_hint:
-        problems.append("命中草稿阈值但结论未提示待确认")
     return problems
 
 

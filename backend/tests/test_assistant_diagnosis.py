@@ -273,7 +273,7 @@ def test_markdown_export_contains_all_slots(diag_db):
     # 旧标题已改名
     assert "小区标识与基础工参" not in text
     assert "未导入" in text
-    assert "阈值均为草稿" in text
+    assert "阈值均为草稿" not in text
 
 
 def test_narrative_rejects_fabricated_number_and_citation(diag_db, monkeypatch):
