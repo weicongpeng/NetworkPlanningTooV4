@@ -15,6 +15,8 @@ import json
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
+from sqlalchemy import func
+
 from app.core.database import SessionLocal
 from app.models.database import (
     Sector, Site, StationMetricRow, StationParamRow, Workbook,
@@ -145,6 +147,23 @@ def search_cells(keyword: str, user=None, network_type: str = "",
             kept = {r[0] for r in q.all()}
         names = [n for n in names if n in kept]
     return {"keyword": keyword, "cells": names[:limit], "count": len(names[:limit])}
+
+
+def param_dataset_summary(user=None) -> Dict[str, Any]:
+    """本组基站参数数据集的覆盖情况（只读数据集元数据），用于说明"参数中查不到某小区"的原因。"""
+    with SessionLocal() as db:
+        q = db.query(Workbook.name).filter(
+            Workbook.file_type == "station_params", Workbook.deleted_at.is_(None))
+        f = group_sql_filter(Workbook.city, Workbook.operator, user)
+        if f is not None:
+            q = q.filter(f)
+        names = [row[0] for row in q.all()]
+        cells = db.query(func.count(StationParamRow.cell_name.distinct())).select_from(StationParamRow)
+        f = group_sql_filter(StationParamRow.city, StationParamRow.operator, user)
+        if f is not None:
+            cells = cells.filter(f)
+        cell_count = cells.scalar() or 0
+    return {"datasets": len(names), "cells": cell_count, "names": names}
 
 
 def merge_param_rows(rows: List[Any]) -> Dict[str, str]:

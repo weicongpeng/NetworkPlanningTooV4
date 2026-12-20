@@ -65,7 +65,7 @@
     "availability": {
       "label": "小区可用率",
       "actions": [
-        {"type": "alarm", "when": "always", "text": "按告警发生时间定位退服、掉电或传输中断，先恢复设备", "monitoring": ["小区可用率"]}
+        {"type": "verify", "when": "always", "text": "窗口内未关联到影响业务的告警：核对小区是否被人工闭塞、传输是否中断，以及指标采集是否完整", "monitoring": ["小区可用率"]}
       ]
     },
     "pci": {

@@ -4,17 +4,14 @@
 工参可不可信（缺失与矛盾逐项检查）、处在什么场景（覆盖类型、站间距、功率余量）。
 数字全部来自全量工参与网管邻区关系；拿不到的只记数据缺口，不补全、不猜测。
 """
-import json
 import logging
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.algorithms.distance_calculator import DistanceCalculator, Point
 from app.algorithms.pci_check_candidates import angle_within
-from app.models.database import Sector, Site, Workbook
+from app.models.database import Sector, Site
 from app.services.data_group import group_sql_filter
-
-from ..active_datasets import active_workbook_ids
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +137,7 @@ def _bearing_note(record: Dict[str, Any], item: Dict[str, Any]) -> Optional[str]
     azimuth = float(record["azimuth"])
     if angle_within(azimuth, bearing, _BEARING_MAX_DEG):
         return None
-    return (f"方位角 {azimuth:.0f}° 与最近的异站小区 {item['name']}"
+    return (f"方位角 {azimuth:.0f}° 与最近的异站宏小区 {item['name']}"
             f"（{item['distance_m']:.0f}m，方向 {bearing:.0f}°）"
             f"偏差超过 {_BEARING_MAX_DEG:.0f}°，疑似方位角与规划不一致")
 
@@ -154,7 +151,7 @@ def _load_nearby(record: Dict[str, Any], user) -> List[Dict[str, Any]]:
     lon_delta = _NEARBY_RADIUS_KM / max(111.32 * math.cos(math.radians(lat)), 1e-6)
     with _session_factory()() as db:
         q = db.query(Sector.name, Sector.longitude, Sector.latitude, Sector.azimuth,
-                     Sector.operator_name).filter(
+                     Sector.operator_name, Sector.cell_cover_type).filter(
             Sector.latitude.between(lat - lat_delta, lat + lat_delta),
             Sector.longitude.between(lon - lon_delta, lon + lon_delta))
         f = group_sql_filter(Sector.city, Sector.operator, user)
@@ -162,11 +159,12 @@ def _load_nearby(record: Dict[str, Any], user) -> List[Dict[str, Any]]:
             q = q.filter(f)
         rows = q.all()
     out = []
-    for name, s_lon, s_lat, azimuth, operator in rows:
+    for name, s_lon, s_lat, azimuth, operator, cover_type in rows:
         if not _valid_coord(s_lon, s_lat):
             continue
         out.append({"name": name, "longitude": s_lon, "latitude": s_lat, "azimuth": azimuth,
                     "operator": str(operator).strip() if operator else None,
+                    "indoor": str(cover_type) == "4",
                     "distance_m": round(DistanceCalculator.calculate_distance(lon, lat, s_lon, s_lat) * 1000, 1)})
     out.sort(key=lambda item: item["distance_m"])
     return out
@@ -186,7 +184,7 @@ def _spacing(record: Dict[str, Any], nearby: List[Dict[str, Any]]
             continue
         if len(points) < _NEAREST_POINTS:
             points.append(distance)
-        if note is None and distance <= _BEARING_CHECK_M:
+        if note is None and distance <= _BEARING_CHECK_M and not item["indoor"]:
             note = _bearing_note(record, item)
     return (round(sum(points) / len(points)) if points else None), sorted(co_site), note
 
@@ -202,40 +200,8 @@ def spacing_band(cover_type: str, avg_spacing_m: Optional[int]) -> Optional[str]
     return SPACING_BANDS[-1][0]
 
 
-def _latest_metric_end(db, user) -> Optional[str]:
-    """本组指标数据的最晚日期（只读数据集元数据，不扫行表）。"""
-    q = db.query(Workbook.metadata_json).filter(
-        Workbook.file_type == "station_metrics", Workbook.deleted_at.is_(None))
-    f = group_sql_filter(Workbook.city, Workbook.operator, user)
-    if f is not None:
-        q = q.filter(f)
-    ends = []
-    for (meta,) in q.all():
-        try:
-            span = json.loads(meta or "{}").get("timeRange") or []
-        except (TypeError, ValueError):
-            continue
-        if len(span) == 2 and span[1]:
-            ends.append(str(span[1])[:10])
-    return max(ends) if ends else None
-
-
-def _version_note(db, user, window_end: Optional[str]) -> Optional[str]:
-    """工参导入日晚于指标周期结束日：工参可能与指标期间的实际配置不一致。"""
-    full_ids = active_workbook_ids(db, "full_params", user)
-    if not full_ids:
-        return None
-    imported = [str(row[0])[:10] for row in db.query(Workbook.created_at)
-                .filter(Workbook.id.in_(full_ids)).all() if row[0]]
-    kpi_end = (window_end or "")[:10] or _latest_metric_end(db, user)
-    if imported and kpi_end and max(imported) > kpi_end:
-        return (f"工参于 {max(imported)} 导入，晚于指标周期结束日 {kpi_end}，"
-                "工参可能与指标期间的实际配置不一致")
-    return None
-
-
-def _checks(record: Dict[str, Any], conflicts: List[str], bearing_note: Optional[str],
-            version_note: Optional[str]) -> List[Dict[str, str]]:
+def _checks(record: Dict[str, Any], conflicts: List[str],
+            bearing_note: Optional[str]) -> List[Dict[str, str]]:
     """未通过的工参检查项；error 级会把工参可信度降为低。"""
     checks: List[Dict[str, str]] = []
 
@@ -260,8 +226,6 @@ def _checks(record: Dict[str, Any], conflicts: List[str], bearing_note: Optional
         add("warn", "运营商归属缺失", "工参未填写运营商，无法判断共站与共享影响范围")
     if bearing_note:
         add("warn", "方位角与最近邻方向偏差过大", bearing_note)
-    if version_note:
-        add("warn", "工参版本与指标周期不一致", version_note)
     return checks
 
 
@@ -360,8 +324,7 @@ def _confidence(checks: List[Dict[str, str]]) -> str:
 
 
 def build(cell_name: str, network_type: Optional[str] = None, user=None,
-          neighbors: Optional[Dict[str, Any]] = None,
-          window_end: Optional[str] = None) -> Dict[str, Any]:
+          neighbors: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """生成小区画像；任何失败都降级为"低可信度 + 原因"，不让整份诊断失败。"""
     try:
         rows = _load_cell_rows(cell_name, user)
@@ -369,9 +332,7 @@ def build(cell_name: str, network_type: Optional[str] = None, user=None,
             return _missing(f"全量工参中未找到「{cell_name}」")
         record = _normalize(rows)
         spacing_m, co_site, bearing_note = _spacing(record, _load_nearby(record, user))
-        with _session_factory()() as db:
-            version_note = _version_note(db, user, window_end)
-        checks = _checks(record, _conflicts(rows), bearing_note, version_note)
+        checks = _checks(record, _conflicts(rows), bearing_note)
     except Exception as exc:
         logger.warning("小区画像生成失败：%s", exc, exc_info=True)
         return _missing(f"小区画像生成失败：{exc}")

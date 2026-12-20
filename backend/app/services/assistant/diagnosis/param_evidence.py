@@ -151,8 +151,13 @@ def collect(cell_name: str, network_type: Optional[str], user=None,
     try:
         info = query_service.get_cell_params(cell_name, user=user)
         if not info.get("found"):
-            return {**empty, "gap": {"code": "params",
-                                     "message": "未导入该小区的基站参数，切换与互操作配置无法核对"}}
+            summary = query_service.param_dataset_summary(user)
+            if summary["datasets"]:
+                message = (f"基站参数数据集共 {summary['datasets']} 个、只覆盖 {summary['cells']} 个小区，"
+                           "未包含该小区；切换与互操作配置无法核对，需在网管按该小区导出参数包后导入")
+            else:
+                message = "尚未导入基站参数，切换与互操作配置无法核对"
+            return {**empty, "gap": {"code": "params", "message": message}}
         values = _value_list(registry(network_type), info["params"])
         items = [{"kind": "param", "category": "contradiction", "code": code,
                   "label": "参数之间自相矛盾", "detail": text}

@@ -68,11 +68,10 @@ def profile_db(assistant_db):
     return assistant_db
 
 
-def _build(profile_db, cell=CELL, network="NR", user=None, neighbors=None, window_end="2026-12-20"):
+def _build(profile_db, cell=CELL, network="NR", user=None, neighbors=None):
     from app.services.assistant.diagnosis import cell_profile
 
-    return cell_profile.build(cell, network, user or FakeUser(), neighbors=neighbors,
-                              window_end=window_end)
+    return cell_profile.build(cell, network, user or FakeUser(), neighbors=neighbors)
 
 
 def test_shared_nr_cell_merges_plmn_rows(profile_db):
@@ -117,14 +116,6 @@ def test_confidence_high_without_workparam_issues(profile_db):
     profile = _build(profile_db)
     assert profile["workparam_checks"] == []
     assert profile["confidence"] == "high"
-
-
-def test_workparam_imported_after_kpi_window_is_flagged(profile_db):
-    """工参 12-18 导入、指标 12-16 结束：提示版本可能不一致，可信度降为中。"""
-    profile = _build(profile_db, window_end="2026-12-16")
-    checks = {check["check"]: check for check in profile["workparam_checks"]}
-    assert "工参版本与指标周期不一致" in checks
-    assert profile["confidence"] == "medium"
 
 
 def test_conflicting_records_lower_confidence(profile_db):
@@ -516,9 +507,13 @@ def test_guard_accepts_assessment_ids_and_rejects_fabrication(profile_db):
 
     report = service.build_report(CELL, user=FakeUser(), use_llm=False, persist=False)
     findings = report["findings"]
-    ids = {item["id"] for item in report["assessment"]["evidence"]}
-    assert ids                                    # W# 检查项编号可用
-    good = f"结论：工参需核实，见 {sorted(ids)[0]}。"
+    # 工参检查项与假设编号都可供结论引用
+    report["assessment"]["workparam_checks"] = [
+        {"id": "W1", "level": "warn", "check": "TAC 缺失", "message": "工参TAC缺失"}]
+    report["assessment"]["evidence"] = list(report["assessment"]["workparam_checks"])
+    ids = narrative._assessment_ids(report)
+    assert "W1" in ids
+    good = "结论：工参需核实，见 W1。"
     assert narrative._validate([good], findings, report) is None
     assert "引用 G9 不存在" in narrative._validate(["依据 G9"], findings, report)
     assert "内部字段名" in narrative._validate(["该指标 hit=true"], findings, report)
@@ -535,3 +530,50 @@ def test_markdown_and_narrative_render_assessment(profile_db):
     legacy = {**report, "assessment": {}}
     legacy_text = report_schema.to_markdown(legacy)
     assert "根因评估" not in legacy_text and "综合诊断结论与建议" in legacy_text
+
+
+def test_bearing_check_ignores_indoor_neighbors(profile_db):
+    """室分邻区的方位角没有规划意义：最近的邻区是室分时不做方向核对。"""
+    from app.services.assistant.diagnosis import cell_profile
+
+    db = profile_db["session"]()
+    site = _site(db, "SIND", lat=23.0 + 180 / _M_PER_DEG_LAT)
+    db.add(_sector(site, "INDOOR_NEAR", azimuth=360.0, is_shared="否", cell_cover_type=4))
+    db.commit()
+    db.close()
+    nearby = cell_profile._load_nearby(cell_profile._normalize(
+        cell_profile._load_cell_rows(CELL, FakeUser())), FakeUser())
+    indoor = next(item for item in nearby if item["name"] == "INDOOR_NEAR")
+    assert indoor["indoor"] is True and indoor["distance_m"] <= 300
+    profile = _build(profile_db)
+    assert all(check["check"] != "方位角与最近邻方向偏差过大"
+               for check in profile["workparam_checks"])
+
+
+def test_hypothesis_direction_cites_kpi_values_and_baseline(profile_db):
+    from app.services.assistant.diagnosis import hypotheses
+
+    profile = _build(profile_db)
+    finding = {"id": "F1", "rule_id": "lte_overlap", "scene": "重叠覆盖", "status": "hit",
+               "severity": "low", "evidence": [{"id": "K1", "hit": True, "label": "重叠覆盖比",
+                                                "value": 49.2, "unit": "percent", "op": ">",
+                                                "threshold": 30.0, "baseline": 24.9}]}
+    result = hypotheses.converge(profile, [finding])
+    assert result[0]["confidence"] == "medium"
+    assert "重叠覆盖比49.2%高于门限30%（同组基线24.9%）" in result[0]["direction"]
+    # 只命中重叠覆盖时不能说成"PCI 冲突导致切换异常"
+    assert "切换异常" not in result[0]["direction"]
+
+
+def test_missing_params_gap_explains_dataset_coverage(profile_db):
+    from app.models.database import Workbook as Wb
+    from app.services.assistant.diagnosis import param_evidence
+
+    db = profile_db["session"]()
+    db.add(Wb(id="wp0", user_id=1, city=CITY, operator=OPERATOR, name="4G系统内切换参数",
+              file_type="station_params", status="ready", created_at="2026-12-10T13:10:48",
+              metadata_json=json.dumps({"cellCount": 5})))
+    db.commit()
+    db.close()
+    gap = param_evidence.collect(CELL, "NR", FakeUser())["gap"]
+    assert "共 1 个" in gap["message"] and "未包含该小区" in gap["message"]

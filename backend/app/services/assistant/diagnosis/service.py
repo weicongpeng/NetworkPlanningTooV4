@@ -69,9 +69,8 @@ def _similar(report: Dict[str, Any], report_id: int, user=None) -> List[Dict[str
 def _assess(collected: Dict[str, Any], findings: List[Dict[str, Any]], cell_name: str,
             network_type: Optional[str], user) -> Dict[str, Any]:
     """根因评估：小区画像（工参可信度、共享属性、场景、功率）+ 告警/邻区/规划/参数证据。"""
-    window = collected.get("window") or {}
     profile = cell_profile.build(cell_name, network_type, user,
-                                 neighbors=collected.get("neighbors"), window_end=window.get("end"))
+                                 neighbors=collected.get("neighbors"))
     signals = evidence.collect(collected, profile, cell_name, user)
     hit_rules = [finding.get("rule_id") for finding in findings if finding.get("status") == "hit"]
     params = param_evidence.collect(cell_name, network_type, user, hit_rules)

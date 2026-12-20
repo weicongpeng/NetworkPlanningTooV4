@@ -33,6 +33,7 @@ _CONFIDENCE_ORDER = ["high", "medium", "low"]
 _PERCEPTION_SCENES = {"access", "drop"}
 _PCI_TYPES = {"reuse_distance", "collision", "confusion", "mod3_same_site", "mod3_facing",
               "mod30_same_site"}
+_MOD_TYPES = {"mod3_same_site", "mod3_facing", "mod30_same_site"}
 
 
 def context(assessment: Dict[str, Any]) -> Dict[str, Any]:
@@ -84,42 +85,83 @@ def _evidence_ids(evidence: List[Dict[str, Any]], *categories: str) -> List[str]
     return [item["id"] for item in evidence if item.get("category") in categories]
 
 
-def _direction(scene: str, ctx: Dict[str, Any]) -> Tuple[str, str]:
-    """按证据组合给出根因方向与基础置信度。"""
+def _fmt(value: Any, unit: str) -> str:
+    text = f"{float(value):.2f}".rstrip("0").rstrip(".")
+    if unit in ("percent", "%"):
+        return f"{text}%"
+    return text if unit in ("", "count", "个", "条", "次") else f"{text}{unit}"
+
+
+def kpi_facts(items: List[Dict[str, Any]]) -> str:
+    """命中指标的数值事实：取值、与门限的关系、同组基线。假设里的数字只来自这里。"""
+    parts = []
+    for item in items:
+        for entry in (item.get("evidence") or [])[:2]:
+            if entry.get("hit") is not True or entry.get("value") is None:
+                continue
+            unit = str(entry.get("unit") or "")
+            relation = "高于" if entry.get("op") in (">", ">=") else "低于"
+            fact = (f"{entry.get('label')}{_fmt(entry['value'], unit)}{relation}门限"
+                    f"{_fmt(entry['threshold'], unit)}")
+            if entry.get("baseline") is not None:
+                fact += f"（同组基线{_fmt(entry['baseline'], unit)}）"
+            parts.append(fact)
+    return "；".join(parts)
+
+
+def _evidence_cells(assessment: Dict[str, Any], categories: set) -> str:
+    """某类证据涉及的小区名（最多 3 个），用于把假设落到具体对象。"""
+    detail = next((item.get("detail") for item in assessment.get("evidence") or []
+                   if item.get("kind") == "planning" and item.get("category") in categories), "")
+    return detail.split("；")[0]
+
+
+def _direction(scene: str, ctx: Dict[str, Any], facts: str, rules: set,
+               assessment: Dict[str, Any]) -> Tuple[str, str]:
+    """按证据组合给出根因方向与基础置信度；方向只陈述已命中的证据，不替证据下结论。"""
+    lead = f"{facts}。" if facts else ""
     if scene == "weak_coverage":
-        if ctx["azimuth_suspect"]:
-            return "工参方位角可疑，弱覆盖可能来自工参错误或天馈姿态偏差", "medium"
         if ctx["neighbor_down"]:
-            return "邻区在窗口内退服，本小区的弱覆盖可能是邻区退服造成的假象", "medium"
-        return "弱覆盖，需结合路测与 MR 分布核实", "medium"
+            return lead + "窗口内有邻区退服，本小区的弱覆盖可能是邻区退服造成的假象，先恢复邻区再复测", "medium"
+        if ctx["azimuth_suspect"]:
+            return lead + "工参方位角可疑，弱覆盖可能来自工参错误或天馈姿态偏差，先核实工参与天馈", "medium"
+        return lead + "弱覆盖，需结合路测与 MR 分布核实", "medium"
     if scene == "overlap_handover":
-        if ctx["pci_issue"]:
-            return "PCI 复用或模值冲突导致切换异常", "high" if ctx["mod_issue"] else "medium"
-        if ctx["neighbor_issue"]:
-            return "邻区漏配、单向或偏置配置不当导致切换异常", "medium"
+        if "lte_handover_poor" in rules or "nr_handover_poor" in rules:
+            if ctx["pci_issue"]:
+                return lead + f"切换成功率偏低，存在 PCI 复用或模值冲突（{_evidence_cells(assessment, _PCI_TYPES)}）", "medium"
+            if ctx["neighbor_issue"]:
+                return lead + "切换成功率偏低，存在邻区漏配、单向或偏置配置不当", "medium"
+            if ctx["handover_param"]:
+                return lead + "切换成功率偏低，切换参数与同场景小区不一致或自相矛盾", "medium"
+            return lead + "切换成功率偏低，未关联到邻区、PCI 或参数异常，需结合切换失败原因核实", "medium"
         if ctx["handover_param"]:
-            return "切换参数与同场景小区不一致或自相矛盾，疑似切换参数配置不当", "medium"
-        return "重叠覆盖偏高，疑似切换参数与站间距不匹配", "medium"
+            return lead + "切换参数与同场景小区不一致或自相矛盾，疑似切换参数配置不当", "medium"
+        return lead + "重叠覆盖偏高，可能造成同频干扰与切换频繁，优先评估覆盖重叠", "medium"
     if scene == "interop":
         if ctx["interop_param"]:
-            return "EPS 回落或异系统测量参数配置不当，导致 NR→LTE 切换成功率低", "medium"
+            return lead + "EPS 回落或异系统测量参数配置不当，导致 NR→LTE 切换成功率低", "medium"
         if ctx["neighbor_issue"]:
-            return "缺少到 LTE 的邻区关系或邻区不允许切换，导致 NR→LTE 切换准备失败", "medium"
-        return "NR→LTE 互操作成功率低，需结合 NR 覆盖水平与回落门限核实", "medium"
+            return lead + "缺少到 LTE 的邻区关系或邻区不允许切换，导致 NR→LTE 切换准备失败", "medium"
+        return lead + "NR→LTE 互操作成功率低，需结合 NR 覆盖水平与回落门限核实", "medium"
     if scene == "interference":
-        if ctx["mod_issue"]:
-            return "同频干扰，存在 PCI 模值冲突，需先做 PCI 规划", "high"
         if ctx["antenna_alarm"]:
-            return "天馈告警引起的互调或驻波问题", "medium"
-        return "上行干扰偏高，未关联到 PCI 冲突或天馈告警，优先排查外部干扰与设备通道", "medium"
+            return lead + "上行干扰偏高，同时存在天馈告警，先处理天馈驻波或接头故障再复测", "medium"
+        if "lte_overlap" in rules:
+            return lead + "上行干扰偏高，同时重叠覆盖比偏高，优先判断为覆盖重叠引起的同频干扰", "medium"
+        if ctx["mod_issue"]:
+            return lead + f"上行干扰偏高，存在 PCI 模值冲突（{_evidence_cells(assessment, _MOD_TYPES)}），需先做 PCI 规划", "medium"
+        return lead + "上行干扰偏高，未关联到重叠覆盖、PCI 冲突或天馈告警，优先排查外部干扰与设备通道", "medium"
     if scene == "capacity":
-        return ("共享载波合并负荷偏高，需电信联通双方联合评估容量", "medium") if ctx["shared"] \
-            else ("容量或负荷偏高，先看邻区与异频载波是否有容量余量", "medium")
+        return lead + ("共享载波合并负荷偏高，需电信联通双方联合评估容量" if ctx["shared"]
+                       else "容量或负荷偏高，先看邻区与同站异频载波是否有容量余量"), "medium"
     if scene == "access":
-        return "接入成功率低，疑似接入拥塞或覆盖不足", "low"
+        return lead + "接入成功率偏低，需核查 RACH 配置、接入门限与上行覆盖", "medium"
     if scene == "drop":
-        return "掉线率偏高，可能由覆盖、干扰或切换失败引起", "low"
-    return "小区可用率偏低，未关联到窗口内告警，需核实", "low"
+        if "lte_overlap" in rules:
+            return lead + "掉线率偏高，同时重叠覆盖比偏高，可能由覆盖重叠引起的干扰导致", "medium"
+        return lead + "掉线率偏高，需按释放原因区分空口失败、切换失败与设备原因", "medium"
+    return lead + "小区可用率偏低，窗口内未查到本小区或所属站点的影响业务告警，需核对是否人工闭塞或传输中断", "medium"
 
 
 def _downgrade(confidence: str) -> str:
@@ -139,6 +181,8 @@ def _gate(hypothesis: Dict[str, Any], scene: str, ctx: Dict[str, Any]) -> None:
 
 def _hit_hypotheses(assessment: Dict[str, Any], findings: List[Dict[str, Any]],
                     ctx: Dict[str, Any]) -> List[Dict[str, Any]]:
+    # 方向判断要看本小区全部命中的规则（如干扰场景需要知道是否同时命中重叠覆盖）
+    all_rules = {item.get("rule_id") for item in findings if item.get("status") == "hit"}
     out = []
     all_evidence = assessment.get("evidence") or []
     neighbor_kinds = {
@@ -147,7 +191,7 @@ def _hit_hypotheses(assessment: Dict[str, Any], findings: List[Dict[str, Any]],
         "interop": ("none", "no_handover"),
     }
     for scene, items in _hit_groups(findings):
-        direction, confidence = _direction(scene, ctx)
+        direction, confidence = _direction(scene, ctx, kpi_facts(items), all_rules, assessment)
         evidence = [item["id"] for item in items]
         evidence += [entry["id"] for item in items for entry in (item.get("evidence") or [])[:2]]
         evidence += _evidence_ids(all_evidence, *neighbor_kinds.get(scene, ()))
