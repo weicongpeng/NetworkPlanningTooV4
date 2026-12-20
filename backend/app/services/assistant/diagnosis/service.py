@@ -10,7 +10,8 @@ from app.services.data_group import group_sql_filter, user_group
 
 from .. import catalog, knowledge, llm_config, logging_service, query_service
 from ..query_service import _resolve_cell_name  # 与查询工具共用同一套小区解析逻辑
-from . import carrier_balance, collector, narrative as narrative_module, report_schema, rule_engine
+from . import (carrier_balance, cell_profile, collector, narrative as narrative_module,
+               report_schema, rule_engine)
 
 
 def _network_type(db, cell_name: str, user=None) -> Optional[str]:
@@ -65,6 +66,28 @@ def _similar(report: Dict[str, Any], report_id: int, user=None) -> List[Dict[str
     return out[:3]
 
 
+def _assess(collected: Dict[str, Any], cell_name: str, network_type: Optional[str],
+            user) -> Dict[str, Any]:
+    """根因评估入口：小区画像（工参可信度、共享属性、场景、功率余量）。"""
+    window = collected.get("window") or {}
+    return cell_profile.build(cell_name, network_type, user,
+                              neighbors=collected.get("neighbors"), window_end=window.get("end"))
+
+
+def _carrier_advice(findings: List[Dict[str, Any]], cell_name: str, network_type: Optional[str],
+                    user, start: Optional[str], end: Optional[str]) -> None:
+    """高负荷命中时，结合同站异频载波的忙时 PRB 给出负荷均衡建议。"""
+    if not any(carrier_balance.is_high_load(f.get("rule_id")) and f.get("status") == "hit"
+               for f in findings):
+        return
+    advice = carrier_balance.build_carrier_advice(cell_name, network_type, user, start, end)
+    if not advice:
+        return
+    for finding in findings:
+        if carrier_balance.is_high_load(finding.get("rule_id")) and finding.get("status") == "hit":
+            finding["suggestions"] = [advice, *(finding.get("suggestions") or [])]
+
+
 def _persist_report(report: Dict[str, Any], hits: List[str], resolved: str,
                     network_type: Optional[str], start: Optional[str], end: Optional[str],
                     model: Optional[str], user) -> Tuple[Optional[int], str]:
@@ -104,16 +127,10 @@ def build_report(cell_name: str, user=None, start: Optional[str] = None,
     collected = collector.collect(resolved, network_type, user, start, end)
     rules = knowledge.loader.rules(network_type)
     findings = rule_engine.evaluate(collected, rules)
-    # 高负荷命中时，结合同站异频载波的忙时 PRB 给出负荷均衡建议
-    if any(carrier_balance.is_high_load(f.get("rule_id")) and f.get("status") == "hit"
-           for f in findings):
-        advice = carrier_balance.build_carrier_advice(resolved, network_type, user, start, end)
-        if advice:
-            for finding in findings:
-                if carrier_balance.is_high_load(finding.get("rule_id")) and finding.get("status") == "hit":
-                    finding["suggestions"] = [advice, *(finding.get("suggestions") or [])]
+    _carrier_advice(findings, resolved, network_type, user, start, end)
+    assessment = _assess(collected, resolved, network_type, user)
     model = llm_config.public_config()["model"] if use_llm else None
-    report = report_schema.build(collected, findings, model=model)
+    report = report_schema.build(collected, findings, model=model, assessment=assessment)
     report["narrative"] = (narrative_module.compose(report, findings, model)
                            if use_llm else narrative_module._fallback(
                                findings, "未启用大模型", report))

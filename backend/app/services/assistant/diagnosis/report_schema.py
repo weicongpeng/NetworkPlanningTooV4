@@ -301,7 +301,8 @@ def _planning(collected: Dict[str, Any], neighbors: Dict[str, Any]) -> Dict[str,
 def build(collected: Dict[str, Any], findings: List[Dict[str, Any]],
           narrative: Optional[Dict[str, Any]] = None,
           similar_cases: Optional[List[Dict[str, Any]]] = None,
-          model: Optional[str] = None) -> Dict[str, Any]:
+          model: Optional[str] = None,
+          assessment: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """组装完整报告 dict。report_id / created_at 由 service 落库时补写。"""
     window = collected.get("window") or {}
     neighbors = _neighbors(collected)
@@ -317,6 +318,7 @@ def build(collected: Dict[str, Any], findings: List[Dict[str, Any]],
         "planning": _planning(collected, neighbors),
         "findings": findings,
         "narrative": narrative or {},
+        "assessment": assessment or {},
         "similar_cases": similar_cases or [],
         "meta": {
             "model": model,
