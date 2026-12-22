@@ -420,9 +420,10 @@ export class Baidu3DSectorLayer {
       const style = resolvePlanningStyle(sector, this.renderMode, this.highlight)
         ?? resolveSectorStyle(sector, this.styleCtx)
       const strokeColor = selected ? '#ef4444' : style.strokeColor
-      const strokeWidth = selected ? 4 : style.strokeWidth
       maxFillOpacity = Math.max(maxFillOpacity, style.fillOpacity)
-      maxStrokeWidth = Math.max(maxStrokeWidth, strokeWidth)
+      // 描边线宽是整层共享属性：选中态不得拉高全局线宽，否则所有扇区边框都会变粗。
+      // 选中高亮靠描边颜色 + 独立 SVG 红框覆盖层表达，不依赖加粗线宽。
+      maxStrokeWidth = Math.max(maxStrokeWidth, style.strokeWidth)
 
       fills.push({
         type: 'Feature',
