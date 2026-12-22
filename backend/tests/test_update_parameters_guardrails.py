@@ -355,6 +355,7 @@ def test_lte_mapped_fields_written_including_shared_bandwidth(update_env):
 NR_MAPPED_HEADER = NR_HEADER + [
     "物理小区识别码", "根序列索引", "逻辑根索引长度",
     "下行bandwidth标识", "下行CarrierFrequency",
+    "AAU信道数", "小区最大配置功率", "小区实际配置功率", "小区参考功率",
 ]
 
 
@@ -368,7 +369,7 @@ def _write_nr_mapped_full_params():
     ws.append([])
     ws.append([])
     ws.append(["N1-站A-2", 7906604, 2, "站A", 114.5, 23.6, 460, "01",
-               "7906604-2", 30, 30, 1, 123] + [None] * 4)
+               "7906604-2", 30, 30, 1, 123] + [None] * 8)
     wb.save(settings.DATA_DIR / FULL_ID / "original.xlsx")
     wb.close()
 
@@ -383,13 +384,17 @@ def _write_nr_mapped_csv(current_dir):
         "prachRootSequenceIndex": "l839",
         "carrierBandwidth": 100,
         "frequency": 3450.0,
+        "aauChannel": 64,
+        "configuredMaxTxPower": 460,
+        "maximumTransmissionPower": 432,
+        "powerPerRERef": 400,
     }]).to_csv(
         current_dir / "NR_CellInfo_20260101000000.csv", index=False, encoding="gbk"
     )
 
 
 def test_nr_mapped_fields_written(update_env):
-    """现网 5G 的 l839/prachRootSequenceIndex/carrierBandwidth/frequency 写入全量工参。"""
+    """现网 5G 的功率/信道等映射字段写入全量工参（含与 4G 同名的 maximumTransmissionPower）。"""
     _write_nr_mapped_full_params()
     _write_nr_mapped_csv(update_env["current_dir"])
 
@@ -401,6 +406,10 @@ def test_nr_mapped_fields_written(update_env):
         "逻辑根索引长度": "l839",
         "下行bandwidth标识": 100,
         "下行CarrierFrequency": 3450.0,
+        "AAU信道数": 64,
+        "小区最大配置功率": 460,
+        "小区实际配置功率": 432,
+        "小区参考功率": 400,
     }
     for col, value in expected.items():
         assert _new_excel_values(

@@ -44,6 +44,8 @@ vi.mock('react-i18next', () => ({
         'data.stationMetrics': '基站指标（网优助手）',
         'data.stationUploadStart': '开始{{label}}上传：{{name}}',
         'data.stationImported': '{{label}}导入成功：{{name}}',
+        'data.stationParseFailed': '{{label}}解析失败：{{error}}',
+        'data.stationNoData': '未识别到可导入的数据表，文件未入库',
       }
       const raw = text[key] || (typeof options === 'string' ? options : key)
       const vars = options && typeof options === 'object' ? options as Record<string, unknown> : {}
@@ -123,6 +125,23 @@ describe('DataPage 基站参数/指标/历史告警多选导入', () => {
     const batch = (window as any).__nptLogByUser.tester.entries.find(
       (entry: any) => entry.opKey === 'upload:station_params:a.xlsx, b.xlsx')
     expect(batch?.status).toBe('success')
+  })
+
+  it('解析后无入库数据时不得提示导入成功', async () => {
+    h.uploadStatus.mockResolvedValue({
+      status: 'ready',
+      result: { noData: true, skippedFiles: [{ name: 'x.xlsx', reason: '未识别到小区名列' }] },
+    })
+    const { container } = render(<DataPage />)
+    const stationInput = Array.from(container.querySelectorAll('input[type="file"]'))[4] as HTMLInputElement
+    fireEvent.change(stationInput, { target: { files: [new File(['a'], 'sdr.zip')] } })
+
+    await waitFor(() => expect(h.deleteCache).toHaveBeenCalledWith('data_list_cache'))
+    const logs = (window as any).__nptLogByUser.tester.entries
+    expect(logs.some((entry: any) => entry.status === 'success'
+      && entry.message?.includes('导入成功'))).toBe(false)
+    expect(logs.some((entry: any) => entry.status === 'error'
+      && entry.message?.includes('未识别到小区名列'))).toBe(true)
   })
 
   it('历史告警入口多选时，每个文件都按 station_alarms 上传', async () => {

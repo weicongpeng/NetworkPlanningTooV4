@@ -293,7 +293,6 @@ export function buildExportContent(report: DiagnosisReport,
         h.id, h.label, h.direction, h.confidence, h.pending_verification ? '是' : '否',
         (h.actions || []).map(a => `${a.priority}. ${a.text}${a.requires_joint_review ? '（需电信联通联合评估/会签）' : ''}`
           + (a.param ? `（${a.param.name}；当前 ${a.param.current}；${a.param.direction}，${a.param.max_step}）` : '')
-          + (a.monitoring.length ? `；反向监控：${a.monitoring.join('、')}；验证窗口：${a.verification_window}；回退条件：${a.rollback}` : '')
         ).join('\n'),
       ]),
     })

@@ -175,7 +175,11 @@ export function groupDataItems(items: DataItem[]): Map<DataGroupKey, DataItem[]>
 const STATION_POLL_FAILED = 'data.stationPollFailed'
 
 /** 等待网优助手上传解析结束；unknown 视为失败，避免批量导入卡住。 */
-async function waitStationUpload(pollKey: string): Promise<{ status: string; error?: string }> {
+async function waitStationUpload(pollKey: string): Promise<{
+  status: string
+  error?: string
+  result?: { noData?: boolean; skippedFiles?: { name: string; reason: string }[] }
+}> {
   let status = ''
   let pollFailures = 0
   while (status !== 'ready' && status !== 'error' && status !== 'unknown') {
@@ -444,11 +448,14 @@ export function DataPage() {
     setStationProgress(prev => ({ ...prev, [dataType]: -1 }))
     for (const { file, pollKey, opKey } of uploaded) {
       const st = await waitStationUpload(pollKey)
-      if (st.status === 'ready') {
+      if (st.status === 'ready' && !st.result?.noData) {
         addLog('upload', t('data.stationImported', { label, name: file.name }), 'success', undefined, opKey)
       } else {
         allSuccess = false
-        const rawError = st.error || st.status
+        const rawError = st.result?.noData
+          ? `${t('data.stationNoData')}${st.result.skippedFiles?.length
+              ? `：${st.result.skippedFiles[0].reason}` : ''}`
+          : (st.error || st.status)
         const error = rawError === STATION_POLL_FAILED ? t(rawError) : rawError
         const failure = t('data.stationParseFailed', { label, error: `${file.name}: ${error}` })
         failures.push(failure)

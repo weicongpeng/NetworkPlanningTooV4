@@ -2996,6 +2996,9 @@ export interface AssistantDataset {
   rowCount?: number
   granularity?: string
   timeRange?: [string, string]
+  /** 文件已解析但没有任何可入库数据：后端不落 Workbook，不能按成功提示 */
+  noData?: boolean
+  skippedFiles?: { name: string; reason: string }[]
 }
 
 /** 诊断规则条件（与后端 rule_admin 白名单一致） */
@@ -3072,6 +3075,13 @@ export const assistantApi = {
     apiClient.get(`/assistant/reports/${id}`, {
       params: fromIm ? { from_im: 1 } : undefined,
     }),
+
+  deleteReport: async (id: number): Promise<{ success: boolean; deleted: number }> =>
+    apiClient.delete(`/assistant/reports/${id}`),
+
+  deleteReports: async (ids: number[]): Promise<{
+    success: boolean; deleted: number; missing: number[]
+  }> => apiClient.post('/assistant/reports/batch-delete', { report_ids: ids }),
 
   /** 发布报告快照（JSON + 视图状态），返回匿名分享令牌 */
   publishReportShare: async (reportId: number, report: DiagnosisReport,

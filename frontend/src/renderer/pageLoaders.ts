@@ -106,8 +106,11 @@ export function prefetchPage(href: string) {
     case '/desktop-releases': loadVersionManagementPage(); break
     case '/desktop-licenses': loadDesktopLicensesPage(); break
     case '/assistant': loadAssistantPage(); break
+    case '/assistant/diagnosis': loadCellDiagnosisPage(); break
     default: break
   }
 }
 export const loadAssistantPage = () => import('./pages/AssistantPage').then(m => ({ default: m.AssistantPage }))
 export const AssistantPageLazy = lazy(recoverable(loadAssistantPage))
+export const loadCellDiagnosisPage = () => import('./pages/assistant/CellDiagnosisPage').then(m => ({ default: m.CellDiagnosisPage }))
+export const CellDiagnosisPageLazy = lazy(recoverable(loadCellDiagnosisPage))

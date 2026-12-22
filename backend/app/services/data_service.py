@@ -4102,6 +4102,12 @@ class DataService:
                 "prachRootSequenceIndex": "逻辑根索引长度",
                 "carrierBandwidth": "下行bandwidth标识",
                 "frequency": "下行CarrierFrequency",
+                # 5G 功率/信道：现网 CSV camelCase 字段 → 全量工参中文列；
+                # maximumTransmissionPower 在 4G 指"小区最大传输功率"，5G CSV 中指"小区实际配置功率"
+                "aauChannel": "AAU信道数",
+                "configuredMaxTxPower": "小区最大配置功率",
+                "maximumTransmissionPower": "小区实际配置功率",
+                "powerPerRERef": "小区参考功率",
                 # 注意：coverageType 不在 field_map 中，而是单独处理
             }
 

@@ -49,9 +49,6 @@ def _hypothesis_lines(hypothesis: dict) -> list:
             text += (f"（{param['name']}；当前 {param['current']}；{param['direction']}，"
                      f"{param['max_step']}）")
         lines.append(text)
-        if action.get("monitoring"):
-            lines.append(f"     反向监控：{'、'.join(action['monitoring'])}；"
-                         f"验证窗口：{action['verification_window']}；回退条件：{action['rollback']}")
     return lines
 
 

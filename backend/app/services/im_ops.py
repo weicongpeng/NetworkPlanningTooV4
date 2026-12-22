@@ -293,6 +293,13 @@ def op_assistant_reports_list(db: Session, user_id: int, *,
         _assistant_relay_user(db, user_id), cell_name, int(limit))
 
 
+def op_assistant_reports_delete(db: Session, user_id: int, *, report_ids: list, **_: Any) -> dict:
+    """桌面共享模式删除历史报告：按 relay 解析出的真实用户与数据组隔离。"""
+    from app.services.assistant.diagnosis import service as diagnosis_service
+
+    return diagnosis_service.delete_reports(report_ids, _assistant_relay_user(db, user_id))
+
+
 def op_assistant_diagnose(db: Session, user_id: int, *, cell_name: str,
                           start: str | None = None, end: str | None = None, **_: Any) -> dict:
     """桌面共享模式生成诊断报告：用服务器数据和真实用户组取数。"""
@@ -405,6 +412,7 @@ OPS: Dict[str, Callable] = {
     "attachment_urls": op_attachment_urls,
     "assistant_report_get": op_assistant_report_get,
     "assistant_reports_list": op_assistant_reports_list,
+    "assistant_reports_delete": op_assistant_reports_delete,
     "assistant_diagnose": op_assistant_diagnose,
     "assistant_kpi": op_assistant_kpi,
     "assistant_rules_list": op_assistant_rules_list,

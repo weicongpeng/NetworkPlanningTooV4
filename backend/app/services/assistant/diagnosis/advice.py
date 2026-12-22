@@ -114,9 +114,17 @@ def attach(assessment: Dict[str, Any], hypotheses: List[Dict[str, Any]],
                      "rollback": tpl["rollback"] if action["monitoring"] else ""}
             blocks.append(block)
         if hypothesis["scene"] == "capacity" and load:
+            cross = load.get("cross_rat") or {}
             for block in blocks:
                 if block["type"] == "capacity":
-                    block["text"] = load["detail"] + ("；优先在低负荷载波上分邻区对、小步长调整负荷均衡参数"
-                                                        if load["has_headroom"] else
-                                                        "；容量均衡空间有限，建议扩容、新增载波或站间协同，不用切换参数硬均衡")
+                    if cross.get("has_headroom"):
+                        peer = cross["best_peer"]
+                        block["text"] = (cross["detail"] +
+                                         f"；建议将话务从同站 {cross['target_label']} 均衡到同站 "
+                                         f"{cross['label']} 小区 {peer['cell_name']}，"
+                                         "核对系统间重选/切换策略与负荷均衡门限")
+                    else:
+                        block["text"] = load["detail"] + ("；优先在低负荷载波上分邻区对、小步长调整负荷均衡参数"
+                                                            if load["has_headroom"] else
+                                                            "；容量均衡空间有限，建议扩容、新增载波或站间协同，不用切换参数硬均衡")
         hypothesis["actions"] = blocks

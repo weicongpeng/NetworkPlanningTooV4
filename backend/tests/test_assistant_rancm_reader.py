@@ -103,3 +103,23 @@ def test_classify_sheet():
     assert rr.classify_sheet("ExternalNRCellCU") == "external"
     assert rr.classify_sheet("ITRAN_LTEFDD_Connected_4TO5") == "param"
     assert rr.classify_sheet("NR-LTE连接态") == "param"
+    # SDR 导出的空闲态/互操作 sheet 与 ITBBU 命名不同，同样属于参数表
+    assert rr.classify_sheet("EUtranReselectionFDDLTE") == "param"
+    assert rr.classify_sheet("4G系统间空闲态互操作配置") == "param"
+
+
+def test_param_network_of_sdr_sheet():
+    from app.services.assistant.ingest_service import _param_network_of_sheet
+
+    assert _param_network_of_sheet("EUtranReselectionFDDLTE") == "LTE"
+    assert _param_network_of_sheet("NR系统内连接态互操作配置") == "NR"
+
+
+def test_sdr_sheet_with_unknown_name_classified_by_columns():
+    """SDR 导出的 sheet 名不含 ITRAN/连接态等关键词，按表头锚点识别为参数表。"""
+    sheets = rr.read_workbook(
+        _xlsx_bytes({"系统间空闲态互操作配置": PARAM_ROWS}), ".xlsx", "sdr.zip")
+    assert len(sheets) == 1
+    assert sheets[0].kind == "param"
+    assert sheets[0].df.iloc[0]["小区标识"] == "48"
+    assert rr.classify_param_columns(["网元ID", "LDN(EUtranReselectionFDDLTE.ldn)", "其他"]) is True

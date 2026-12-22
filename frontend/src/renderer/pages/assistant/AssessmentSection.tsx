@@ -73,13 +73,6 @@ function ActionBlock({ action }: { action: AssistantAction }) {
           <div className="pl-3">{action.param.direction}；{action.param.max_step}</div>
         </div>
       )}
-      {action.monitoring.length > 0 && (
-        <div className="pl-3 opacity-70">
-          {t('assistant.assessmentMonitoring')}：{action.monitoring.join('、')}
-          <span className="mx-1">·</span>{t('assistant.assessmentVerification')}：{action.verification_window}
-          <span className="mx-1">·</span>{t('assistant.assessmentRollback')}：{action.rollback}
-        </div>
-      )}
     </li>
   )
 }

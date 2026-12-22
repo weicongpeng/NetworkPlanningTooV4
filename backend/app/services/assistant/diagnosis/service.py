@@ -87,10 +87,12 @@ def _assess(collected: Dict[str, Any], findings: List[Dict[str, Any]], cell_name
             cell_name, network_type, user, window.get("start"), window.get("end"))
         if load:
             profile["carrier_load"] = load
+            peer = (load.get("best_peer") or
+                    (load.get("cross_rat") or {}).get("best_peer") or {})
             profile.setdefault("evidence", []).append({
                 "id": "C1", "kind": "capacity", "category": "carrier_load",
                 "label": "同站异频载波负荷对比", "count": len(load["peers"]),
-                "value": load["best_peer"]["gap"], "detail": load["detail"]})
+                "value": peer.get("gap", 0), "detail": load["detail"]})
         else:
             profile.setdefault("data_gaps", []).append({
                 "code": "carrier_load",
@@ -222,6 +224,26 @@ def list_reports(user=None, cell_name: Optional[str] = None, limit: int = 50) ->
             q = q.filter(AssistantReport.cell_name == cell_name)
         rows = q.order_by(AssistantReport.created_at.desc()).limit(min(limit, 200)).all()
         return [_to_summary(r) for r in rows]
+
+
+def delete_reports(report_ids: List[int], user=None) -> Dict[str, Any]:
+    """按数据组删除历史报告；返回实际删除数与未找到/越权的 id。"""
+    ids = sorted({int(rid) for rid in report_ids
+                  if not isinstance(rid, bool) and str(rid).strip().isdigit() and int(rid) > 0})
+    if not ids:
+        return {"deleted": 0, "missing": []}
+    with SessionLocal() as db:
+        q = db.query(AssistantReport).filter(AssistantReport.id.in_(ids))
+        group = _group(user)
+        if group["city"]:
+            q = q.filter(AssistantReport.city == group["city"],
+                         AssistantReport.operator == group["operator"])
+        rows = q.all()
+        found = {row.id for row in rows}
+        for row in rows:
+            db.delete(row)
+        db.commit()
+    return {"deleted": len(found), "missing": sorted(set(ids) - found)}
 
 
 def get_report(report_id: int, user=None) -> Optional[Dict[str, Any]]:

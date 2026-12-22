@@ -70,9 +70,26 @@ def classify_sheet(sheet_name: str) -> str:
         return "neighbor"
     if low in _EXTERNAL_SHEETS:
         return "external"
-    if low.startswith("itrAN_".lower()) or "interwork" in low or "连接态" in sheet_name:
+    # SDR 导出的参数 sheet 名与 ITBBU 不同（如 *FDDLTE / *Reselection），
+    # 同属 RANCM 参数表；空闲态/互操作配置也必须按参数入库，否则会静默丢数据。
+    param_hints = ("itran_", "interwork", "fddlte", "tddlte", "eutran", "nrcellcu",
+                   "nrcelldu", "reselection")
+    if (any(hint in low for hint in param_hints)
+            or "连接态" in sheet_name or "空闲态" in sheet_name or "互操作" in sheet_name):
         return "param"
     return "unknown"
+
+
+# RANCM 参数表列锚点：SDR 导出的 sheet 名可能完全不含已知关键词，
+# 只能按表头识别（LDN 常带对象名后缀，如 LDN(EUtranReselectionFDDLTE.ldn)）。
+_PARAM_COLUMN_ANCHORS = ("网元id", "网元类型", "ldn", "小区标识", "操作指示", "子网id", "网元名称")
+
+
+def classify_param_columns(columns: List[str]) -> bool:
+    """表头命中至少两个 RANCM 参数锚点即视为参数表。"""
+    lowered = [str(column).lower() for column in columns]
+    return sum(1 for anchor in _PARAM_COLUMN_ANCHORS
+               if any(anchor in column for column in lowered)) >= 2
 
 
 def _is_data_member_name(name: str) -> bool:
@@ -220,6 +237,8 @@ def read_workbook(handle: BinaryIO, suffix: str, source: str) -> List[RancmSheet
         if df.empty:
             continue
         kind = classify_sheet(sheet_name)
+        if kind == "unknown" and classify_param_columns(cols):
+            kind = "param"
         sheets.append(RancmSheet(source, sheet_name, kind, list(df.columns), en, df, hr, ds))
     return sheets
 

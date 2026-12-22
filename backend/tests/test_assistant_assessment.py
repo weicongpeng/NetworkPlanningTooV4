@@ -458,6 +458,69 @@ def test_interop_param_contradiction_points_to_eps_fallback(profile_db):
     assert "EPS 回落" in result[0]["direction"]
 
 
+def _neighbor_evidence(row_specs, reverse_count):
+    from app.services.assistant.diagnosis import evidence
+
+    rows = [{"source_mnc": "11", "target_mnc": "11", "target_cell_name": f"t{i}", **row}
+            for i, row in enumerate(row_specs)]
+    return evidence._neighbor_items(
+        {"source": "nms", "neighbors": rows, "reverse_count": reverse_count},
+        "CELL", None, None, None)
+
+
+def test_neighbor_count_evidence_by_relation_type(profile_db, monkeypatch):
+    """邻区条数按制式分三类取证，10 条门限；非本制式的类型不产生噪声证据。"""
+    from app.services.assistant.diagnosis import evidence
+
+    monkeypatch.setattr(evidence.neighbor_query, "relation_offsets", lambda *a, **k: [])
+    monkeypatch.setattr(evidence.alarm_query, "query_cells_service_alarms", lambda *a, **k: [])
+
+    lte_items = _neighbor_evidence([{"relation_type": "LTE-LTE"}] * 2, 2)
+    few_lte = next(item for item in lte_items if item["category"] == "few_lte_lte")
+    assert few_lte["count"] == 2 and "10 条" in few_lte["detail"]
+    assert not any(item["category"].startswith("few_nr") for item in lte_items)
+
+    nr_specs = [{"relation_type": "NR-NR"}] * 3 + [{"relation_type": "NR-LTE"}]
+    nr_items = _neighbor_evidence(nr_specs, 4)
+    assert next(item for item in nr_items if item["category"] == "few_nr_nr")["count"] == 3
+    assert next(item for item in nr_items if item["category"] == "few_nr_lte")["count"] == 1
+    assert not any(item["category"] == "few_lte_lte" for item in nr_items)
+
+    full_items = _neighbor_evidence([{"relation_type": "LTE-LTE"}] * 10, 10)
+    assert not any(item["category"].startswith("few_") for item in full_items)
+
+
+def test_few_lte_neighbors_correlates_with_lte_handover(profile_db):
+    profile, result = _converge(
+        profile_db, [_finding("lte_handover_poor")],
+        evidence=[{"id": "N1", "kind": "neighbor", "category": "few_lte_lte",
+                   "label": "4G→4G邻区关系过少", "count": 2, "value": 2, "detail": ""}])
+    handover = result[0]
+    assert "4G→4G" in handover["direction"] and "10 条" in handover["direction"]
+    assert "N1" in handover["evidence"]
+    assert any("4G→4G 邻区关系少于 10 条" in action["text"] for action in handover["actions"])
+
+
+def test_few_nr_neighbors_correlates_with_nr_handover_and_interop(profile_db):
+    items = [
+        {"id": "N1", "kind": "neighbor", "category": "few_nr_nr",
+         "label": "5G→5G邻区关系过少", "count": 3, "value": 3, "detail": ""},
+        {"id": "N2", "kind": "neighbor", "category": "few_nr_lte",
+         "label": "5G→4G邻区关系过少", "count": 1, "value": 1, "detail": ""},
+    ]
+    _, nr_result = _converge(profile_db, [_finding("nr_handover_poor")], evidence=items)
+    assert "5G→5G" in nr_result[0]["direction"] and "10 条" in nr_result[0]["direction"]
+    assert "N1" in nr_result[0]["evidence"]
+    assert any("5G→5G 邻区关系少于 10 条" in action["text"]
+               for action in nr_result[0]["actions"])
+
+    _, interop_result = _converge(profile_db, [_finding("nr_eps_fallback")], evidence=items)
+    assert "NR→LTE 邻区关系仅 1 条" in interop_result[0]["direction"]
+    assert "N2" in interop_result[0]["evidence"]
+    assert any("5G→4G 邻区关系少于 10 条" in action["text"]
+               for action in interop_result[0]["actions"])
+
+
 def test_planning_conflicts_become_hypotheses_without_kpi_hit(profile_db):
     profile, result = _converge(
         profile_db, [],
@@ -607,6 +670,73 @@ def test_carrier_load_without_headroom_suggests_capacity(carrier_db):
     assert report["assessment"]["carrier_load"]["has_headroom"] is False
     assert "负荷均衡空间有限" in capacity["direction"]
     assert "扩容" in capacity["actions"][0]["text"]
+
+
+@pytest.fixture()
+def cross_rat_db(carrier_db):
+    """同站 4G 高负荷 + 5G 低负荷：site_id 不同但站名与坐标一致（现场常见形态）。"""
+    from app.models.database import StationMetricRow
+
+    db = carrier_db["session"]()
+    lte_site = db.query(Site).filter_by(site_id="SLOAD").first()
+    nr_site = _site(db, "SLOAD_NR", lat=23.8, network="NR")
+    nr_site.name = lte_site.name
+    db.add(nr_site)
+    db.add(_sector(nr_site, "NR_LOAD", is_shared="否", frequency=3408.96, pci=300))
+    db.add(StationMetricRow(
+        workbook_id="wm", user_id=1, city=CITY, operator=OPERATOR, cell_name="NR_LOAD",
+        site_id="SLOAD_NR", network_type="NR", granularity="busy_hour",
+        metric_time=datetime(2026, 12, 15), metric_name="下行PRB平均利用率",
+        metric_id="nr_dl_prb", metric_value=0.2, created_at="2026-12-17"))
+    db.commit()
+    db.close()
+    return carrier_db
+
+
+def test_cross_rat_load_balance_direction(cross_rat_db):
+    """4G 高负荷、同站 5G 低负荷 → 根因与建议都指向把话务均衡到 5G。"""
+    report = _capacity_report(cross_rat_db, cell="LOAD_A")
+    load = report["assessment"]["carrier_load"]
+    cross = load["cross_rat"]
+    assert cross and cross["best_peer"]["cell_name"] == "NR_LOAD"
+    assert cross["best_peer"]["gap"] == pytest.approx(70.0)
+    capacity = next(h for h in report["assessment"]["hypotheses"] if h["scene"] == "capacity")
+    assert "将话务均衡到同站 5G 小区 NR_LOAD" in capacity["direction"]
+    assert "从同站 4G 均衡到同站 5G" in capacity["actions"][0]["text"]
+
+
+def test_cross_rat_advice_reverse_direction(cross_rat_db):
+    """5G 高负荷、同站 4G 低负荷 → 方向反过来，均衡到 4G 小区。"""
+    from app.models.database import StationMetricRow
+    from app.services.assistant.diagnosis import carrier_balance
+
+    db = cross_rat_db["session"]()
+    rows = db.query(StationMetricRow).filter(
+        StationMetricRow.cell_name.in_(("LOAD_A", "NR_LOAD"))).all()
+    by_name = {row.cell_name: row for row in rows}
+    by_name["LOAD_A"].metric_value = 0.2
+    by_name["NR_LOAD"].metric_value = 0.95
+    db.commit()
+    db.close()
+    advice = carrier_balance.build_carrier_advice(
+        "NR_LOAD", "NR", FakeUser(), "2026-12-11", "2026-12-17")
+    assert advice and "从同站 5G 小区均衡到同站 4G 小区" in advice, advice
+
+
+def test_cross_rat_no_headroom_without_same_rat_peer(cross_rat_db):
+    """只有异制式对端且负荷接近时，不因缺少同制式载波而报错或误判为无数据。"""
+    from app.models.database import StationMetricRow
+
+    db = cross_rat_db["session"]()
+    db.query(Sector).filter_by(name="LOAD_B").delete()
+    db.query(StationMetricRow).filter_by(cell_name="NR_LOAD").one().metric_value = 0.85
+    db.commit()
+    db.close()
+    report = _capacity_report(cross_rat_db, cell="LOAD_A")
+    assert not any(gap["code"] == "carrier_load"
+                   for gap in report["assessment"]["data_gaps"])
+    capacity = next(h for h in report["assessment"]["hypotheses"] if h["scene"] == "capacity")
+    assert "负荷基本均衡" in capacity["direction"]
 
 
 def test_carrier_load_gap_when_no_second_carrier(carrier_db):

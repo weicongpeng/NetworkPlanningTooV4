@@ -370,6 +370,37 @@ async def list_reports(cell_name: str | None = None,
     return {"success": True, "data": items, "total": len(items)}
 
 
+@router.delete("/reports/{report_id}")
+async def delete_report(report_id: int,
+                        current_user=Depends(require_assistant)) -> Dict[str, Any]:
+    """删除单份历史报告（桌面共享模式经 relay 回服务器删，保持组隔离）。"""
+    if im_desktop_proxy.is_shared_desktop():
+        result = await run_in_threadpool(
+            im_desktop_proxy.forward, "assistant_reports_delete",
+            {"report_ids": [report_id]})
+    else:
+        result = diagnosis.service.delete_reports([report_id], current_user)
+    if not result.get("deleted"):
+        raise HTTPException(status_code=404, detail="报告不存在或不属于当前数据组")
+    return {"success": True, **result}
+
+
+@router.post("/reports/batch-delete")
+async def batch_delete_reports(payload: Dict[str, Any],
+                               current_user=Depends(require_assistant)) -> Dict[str, Any]:
+    """批量删除历史报告；返回的 missing 为未找到或越权的 id。"""
+    report_ids = payload.get("report_ids")
+    if not isinstance(report_ids, list) or not report_ids or len(report_ids) > 100:
+        raise HTTPException(status_code=400, detail="report_ids 须为 1~100 个报告 id")
+    if im_desktop_proxy.is_shared_desktop():
+        result = await run_in_threadpool(
+            im_desktop_proxy.forward, "assistant_reports_delete",
+            {"report_ids": report_ids})
+    else:
+        result = diagnosis.service.delete_reports(report_ids, current_user)
+    return {"success": True, **result}
+
+
 @router.get("/reports/{report_id}")
 async def get_report(report_id: int, from_im: int = 0,
                      current_user=Depends(require_assistant)) -> Dict[str, Any]:

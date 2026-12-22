@@ -138,6 +138,18 @@ def test_report_persisted_and_group_isolated(diag_db):
     db.close()
 
 
+def test_delete_reports_group_isolated(diag_db):
+    from app.services.assistant.diagnosis import service
+
+    report = _build(diag_db)
+    rid = report["report_id"]
+    assert service.delete_reports([rid], FakeUser(city="惠州")) == {"deleted": 0, "missing": [rid]}
+    assert service.get_report(rid, FakeUser()) is not None
+    assert service.delete_reports([rid, 999999], FakeUser()) == {
+        "deleted": 1, "missing": [999999]}
+    assert service.get_report(rid, FakeUser()) is None
+
+
 def test_im_report_endpoint_uses_relay_in_shared_desktop(diag_db, monkeypatch):
     """桌面共享模式的报告读取必须回服务器（本机库不同步 assistant_reports）。"""
     import asyncio
@@ -864,5 +876,5 @@ def test_tac_inside_own_layer_skips_singularity_vote(monkeypatch):
     assert result["layer_status"] == "matched" and result["layer_tac"] == 1
     assert result["status"] == "ok" and result["is_singularity"] is False
     assert result["dominant_tac"] == 2
-    assert "不做插花判定" in result["note"]
+    assert "不做插花判定" not in result["note"]
     assert "vote" not in calls

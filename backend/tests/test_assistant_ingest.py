@@ -411,3 +411,39 @@ def test_mark_stale_processing_syncs_index(assistant_db, monkeypatch):
     assert data_service.index["stale-wb"]["status"] == "failed"
     index_file = data_service._index_file()
     assert json.loads(index_file.read_text(encoding="utf-8"))["stale-wb"]["status"] == "failed"
+
+
+def test_ingest_file_serializes_concurrent_uploads(monkeypatch):
+    """多份文件同时上传时后台解析必须串行，避免并发写 SQLite 报 database is locked。"""
+    import threading
+    import time
+
+    from app.services.assistant import ingest_service
+
+    entered = threading.Event()
+    release = threading.Event()
+    started = []
+
+    def fake_locked(*args, **kwargs):
+        started.append(args[1])
+        entered.set()
+        assert release.wait(3), "测试未及时释放解析"
+        return {"id": args[1]}
+
+    monkeypatch.setattr(ingest_service, "_ingest_file_locked", fake_locked)
+    threads = [
+        threading.Thread(target=ingest_service.ingest_file,
+                         args=(name, name, 1), kwargs={"data_type": "station_neighbors"})
+        for name in ("a.zip", "b.zip", "c.zip")
+    ]
+    for thread in threads:
+        thread.start()
+
+    assert entered.wait(3)
+    time.sleep(0.1)  # 让其余线程有机会抢锁：串行时它们必须停在锁外
+    assert len(started) == 1
+    release.set()
+    for thread in threads:
+        thread.join(3)
+    assert all(not thread.is_alive() for thread in threads)
+    assert len(started) == 3

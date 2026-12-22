@@ -130,12 +130,14 @@ function DataTable({ headers, rows }: {
 }
 
 export function ReportCard({ report, initialGranularity, initialMapView,
-  initialNetworkTypes, initialNearbyData }: {
+  initialNetworkTypes, initialNearbyData, stickyHeader }: {
   report: DiagnosisReport
   initialGranularity?: 'busy_hour' | 'day'
   initialMapView?: MapViewState | null
   initialNetworkTypes?: Record<string, boolean> | null
   initialNearbyData?: NearbyMapResponse | null
+  /** 独立浏览报告中冻结标题行，并填满顶部间隙 */
+  stickyHeader?: boolean
 }) {
   const { t } = useTranslation()
   const toast = useToastStore(s => s.show)
@@ -295,8 +297,9 @@ export function ReportCard({ report, initialGranularity, initialMapView,
   }
 
   return (
-    <div ref={rootRef} className="mt-2 space-y-2 rounded-lg border border-primary/30 bg-background/40 p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
+    <div ref={rootRef} className={`space-y-2 rounded-lg border border-primary/30 bg-background/40 p-3 ${stickyHeader ? '' : 'mt-2'}`}>
+      <div className={`flex flex-wrap items-center justify-between gap-2 pr-8 ${
+        stickyHeader ? 'sticky top-0 z-20 -mx-3 -mt-3 mb-2 border-b border-border bg-background/95 px-3 py-2 backdrop-blur' : ''}`}>
         <div className="text-sm font-medium text-foreground">
           {t('assistant.reportTitle')}：{report.cell_name}
         </div>

@@ -23,6 +23,8 @@
     "overlap_handover": {
       "label": "重叠覆盖/切换",
       "actions": [
+        {"type": "neighbor", "when": "few_lte_lte", "text": "4G→4G 邻区关系少于 10 条门限，按覆盖与切换关系补齐到至少 10 条后复测切换成功率", "monitoring": ["切换成功率"]},
+        {"type": "neighbor", "when": "few_nr_nr", "text": "5G→5G 邻区关系少于 10 条门限，按同频/异频切换关系补齐到至少 10 条后复测切换成功率", "monitoring": ["切换成功率"]},
         {"type": "neighbor", "when": "neighbor_issue", "text": "补齐漏配或反向邻区关系，核对单向邻区与非零小区个体偏移是否为有意配置", "monitoring": ["切换成功率"]},
         {"type": "pci", "when": "pci_issue", "text": "对复用距离不足或模值冲突的小区重新规划 PCI，保持邻区关系不变、最小改动", "monitoring": ["切换成功率", "SINR"]},
         {"type": "mobility", "when": "always", "text": "按小区场景小步长调整切换参数，一次只调整一类参数", "monitoring": ["乒乓切换", "掉线率", "过晚切换"]},
@@ -32,6 +34,7 @@
     "interop": {
       "label": "NR→LTE 互操作",
       "actions": [
+        {"type": "neighbor", "when": "few_nr_lte", "text": "5G→4G 邻区关系少于 10 条门限，补齐回落目标 LTE 邻区到至少 10 条并核对允许切换", "monitoring": ["NR→LTE 切换成功率"]},
         {"type": "neighbor", "when": "neighbor_issue", "text": "补配到目标 LTE 频点的邻区关系，核对跨运营商邻区是否允许切换", "monitoring": ["NR→LTE 切换成功率"]},
         {"type": "mobility", "when": "always", "text": "对照本小区 MR 覆盖水平核对 EPS 回落门限、异系统 A1/A2 与 B1/B2 门限，小步长调整", "monitoring": ["NR→LTE 切换成功率", "EPS 回落成功率", "NR 用户驻留比"]}
       ]

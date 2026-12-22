@@ -1,4 +1,4 @@
-/** 根因评估分区：标签、建议块（会签/参数/反向监控）与数据缺口的渲染；旧报告无该槽位时给占位。 */
+/** 根因评估分区：标签、建议块（会签/参数）与数据缺口的渲染；旧报告无该槽位时给占位。 */
 import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 
@@ -44,12 +44,12 @@ describe('AssessmentSection 根因评估', () => {
     expect(screen.getByText(/assistant.assessmentConfidence/)).toBeTruthy()
   })
 
-  it('建议块展示会签标识、参数当前值与反向监控', () => {
+  it('建议块展示会签标识与参数当前值，不展示反向监控文案', () => {
     render(<AssessmentSection assessment={assessment} />)
     expect(screen.getByText('assistant.assessmentJointReview')).toBeTruthy()
     expect(screen.getByText(/A3 事件偏移=3dB/)).toBeTruthy()
-    expect(screen.getByText(/乒乓切换、掉线率/)).toBeTruthy()
-    expect(screen.getByText(/观察 3 个忙时/)).toBeTruthy()
+    expect(screen.queryByText(/乒乓切换、掉线率/)).toBeNull()
+    expect(screen.queryByText(/观察 3 个忙时/)).toBeNull()
   })
 
   it('证据默认折叠，工参检查项不重复列入证据', () => {

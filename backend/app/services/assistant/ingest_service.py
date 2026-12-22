@@ -47,9 +47,11 @@ _ROW_CLEANUP_BATCH = 20000
 _ROW_CLEANUP_QUEUE: "queue.Queue[str]" = queue.Queue()
 _ROW_CLEANUP_STARTED = False
 _ROW_CLEANUP_GUARD = threading.Lock()
-# 指标入库串行锁：大文件会摘/建全表索引并双写独立库，两份并发会互相踩踏索引
-# 与主库写窗口。NPT_WORKERS=1 单进程，进程内锁即可覆盖所有后台解析线程。
-_METRIC_INGEST_LOCK = threading.Lock()
+# 助手数据集解析串行锁：一次上传多份文件时，complete 端点会为每份文件各起一个
+# 后台解析线程；指标会摘/建全表索引，邻区/参数/告警也会批量写同一 SQLite 库，
+# 并发会互相踩踏写窗口并报 database is locked。NPT_WORKERS=1 单进程，
+# 进程内锁即可覆盖所有后台解析线程；锁在 ingest_file 入口统一获取。
+_DATASET_INGEST_LOCK = threading.Lock()
 
 PARAM_TYPE = "station_params"
 METRIC_TYPE = "station_metrics"
@@ -348,6 +350,14 @@ def _is_rancm_package(path: Path, data_type: Optional[str]) -> bool:
                 for sn in xls.sheet_names:
                     if rancm_reader.classify_sheet(sn) in ("param", "neighbor", "external"):
                         return True
+                    # SDR 导出 sheet 名不含已知关键词：按表头锚点兜底识别参数表
+                    raw = xls.parse(sn, header=None, nrows=10)
+                    if raw.empty:
+                        continue
+                    _, _, cn, en = rancm_reader.detect_header(raw)
+                    cols = rancm_reader._dedupe_columns(cn, en)
+                    if rancm_reader.classify_param_columns(cols):
+                        return True
     except zipfile.BadZipFile:
         return False
     return False
@@ -554,11 +564,17 @@ def _find_reingest_metric(name: str, city: Optional[str],
     return summary
 
 
-def ingest_file(file_path: str, original_name: str, user_id: int,
-                city: Optional[str] = None, operator: Optional[str] = None,
-                data_type: Optional[str] = None, *,
-                workbook_id: Optional[str] = None,
-                notify_sync: bool = True) -> Dict[str, Any]:
+def ingest_file(*args, **kwargs) -> Dict[str, Any]:
+    """所有助手数据集解析的唯一入口：进程内串行，避免并发写 SQLite 相互抢锁。"""
+    with _DATASET_INGEST_LOCK:
+        return _ingest_file_locked(*args, **kwargs)
+
+
+def _ingest_file_locked(file_path: str, original_name: str, user_id: int,
+                        city: Optional[str] = None, operator: Optional[str] = None,
+                        data_type: Optional[str] = None, *,
+                        workbook_id: Optional[str] = None,
+                        notify_sync: bool = True) -> Dict[str, Any]:
     """解析并入库。返回 workbook 摘要 dict。失败抛 ValueError（含中文原因）
 
     city/operator: 数据所属组（地市+运营商）归属快照，取自上传者。
@@ -1107,7 +1123,8 @@ def _ingest_params(df: pd.DataFrame, col: Dict[str, Optional[str]],
 def _param_network_of_sheet(sheet_name: str) -> str:
     """参数 sheet 制式：ITRAN_LTEFDD_* → LTE；NR-LTE/NRLTE_* → NR。"""
     low = sheet_name.lower()
-    if low.startswith("itran_lte") or "ltefdd" in low:
+    if (low.startswith("itran_lte") or "ltefdd" in low or "fddlte" in low
+            or "eutran" in low or "tddlte" in low):
         return "LTE"
     return "NR"
 
@@ -1127,7 +1144,8 @@ def _ingest_rancm_params(sheet: "rancm_reader.RancmSheet", wb_id: str, user_id: 
     keys: List[Tuple[str, tuple]] = []
     cell_names: set = set()
     for r in records:
-        parsed = param_key_resolver.resolve_param_key(r, network)
+        row_network = param_key_resolver.infer_param_network(r, network)
+        parsed = param_key_resolver.resolve_param_key(r, row_network)
         if not parsed["valid"]:
             continue
         params = {c: _clean(r.get(c)) for c in param_cols if _clean(r.get(c)) is not None}
@@ -1135,14 +1153,14 @@ def _ingest_rancm_params(sheet: "rancm_reader.RancmSheet", wb_id: str, user_id: 
         cell_name = None
         if index is not None:
             info = (index.resolve_lte(parsed["enb_id"], parsed["cell_id"])
-                    if network == "LTE"
+                    if row_network == "LTE"
                     else index.resolve_nr(parsed["mcc"], parsed["mnc"],
                                           parsed["gnb_id"], parsed["cell_id"]))
             if info:
                 cell_name = info.get("cell_name")
         if cell_name:
             cell_names.add(cell_name)
-        if network == "LTE":
+        if row_network == "LTE":
             keys.append(("LTE", (parsed["enb_id"], parsed["cell_id"])))
         else:
             keys.append(("NR", (parsed["mcc"], parsed["mnc"],
@@ -1150,7 +1168,7 @@ def _ingest_rancm_params(sheet: "rancm_reader.RancmSheet", wb_id: str, user_id: 
         rows.append({
             "workbook_id": wb_id, "user_id": user_id, "city": city, "operator": operator,
             "cell_name": cell_name, "site_id": parsed["enb_id"] or parsed["gnb_id"],
-            "cell_id": parsed["cell_id"], "network_type": network,
+            "cell_id": parsed["cell_id"], "network_type": row_network,
             "enb_id": parsed["enb_id"], "gnb_id": parsed["gnb_id"],
             "mcc": parsed["mcc"], "mnc": parsed["mnc"],
             "ne_type": parsed["ne_type"], "ldn": parsed["ldn"],
@@ -1421,15 +1439,6 @@ def _ingest_metrics(df: pd.DataFrame, col: Dict[str, Optional[str]],
                     wb_id: str, user_id: int, created: str,
                     fname: str, city: Optional[str] = None,
                     operator: Optional[str] = None) -> Tuple[List[str], int, str, str, str, int]:
-    with _METRIC_INGEST_LOCK:
-        return _ingest_metrics_locked(df, col, wb_id, user_id, created,
-                                      fname, city, operator)
-
-
-def _ingest_metrics_locked(df: pd.DataFrame, col: Dict[str, Optional[str]],
-                           wb_id: str, user_id: int, created: str,
-                           fname: str, city: Optional[str] = None,
-                           operator: Optional[str] = None) -> Tuple[List[str], int, str, str, str, int]:
     time_col = col["time"]
     times = pd.to_datetime(df[time_col], errors="coerce")
     if times.notna().mean() < 0.5:
@@ -1585,7 +1594,7 @@ def _bulk_insert_metrics_fast(merged: pd.DataFrame, model) -> None:
         try:
             # 逐批构造+写入（不预构造全部批次：611 万行元组会再占 ~2GB 内存，
             # 服务有 MemoryMax=2G 限制，曾触发 swap 抖动拖慢全库）。
-            # 不再批间 sleep：NPT_WORKERS=1 单 worker，后台解析串行执行，
+            # 不再批间 sleep：ingest_file 统一串行锁保证后台解析不并发写库，
             # sleep 只增加 200 万行级导入的墙钟时间，不再有让出写窗口的必要。
             for start in range(0, len(arr), _BATCH):
                 chunk = arr[start:start + _BATCH]

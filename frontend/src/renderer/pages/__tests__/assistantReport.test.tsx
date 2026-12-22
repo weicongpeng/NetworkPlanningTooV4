@@ -64,6 +64,14 @@ const report: DiagnosisReport = {
 }
 
 describe('ReportCard', () => {
+  it('独立浏览模式冻结标题行并填满顶部间隙', () => {
+    const { container } = render(<ReportCard report={report} stickyHeader />)
+    const title = screen.getByText(/assistant.reportTitle/).parentElement as HTMLElement
+    expect(title.className).toContain('sticky')
+    expect(title.className).toContain('-mt-3')
+    expect(container.firstElementChild?.className).not.toContain('mt-2')
+  })
+
   it('规则证据百分比保留 2 位小数，0/100 显示整数', () => {
     const percentReport: DiagnosisReport = {
       ...report,

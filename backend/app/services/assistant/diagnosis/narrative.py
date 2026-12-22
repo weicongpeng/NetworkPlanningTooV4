@@ -135,8 +135,6 @@ def _from_assessment(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 text += "（需电信联通联合评估/会签）"
             if action.get("param"):
                 text += f"。{action['param']['name']}；当前 {action['param']['current']}；{action['param']['direction']}，{action['param']['max_step']}"
-            if action.get("monitoring"):
-                text += f"。反向监控：{'、'.join(action['monitoring'])}；验证窗口：{action['verification_window']}；回退条件：{action['rollback']}"
             suggestions.append({"text": text, "evidence": (hypothesis.get("evidence") or [])[:3]})
     return {"conclusion": "\n".join(lines), "suggestions": suggestions,
             "source": "template", "notes": []}

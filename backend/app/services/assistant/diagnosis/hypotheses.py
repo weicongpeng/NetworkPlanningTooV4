@@ -11,6 +11,8 @@
 """
 from typing import Any, Dict, List, Optional, Tuple
 
+from .evidence import MIN_NEIGHBOR_RELATIONS
+
 SCENE_LABELS = {
     "alarm": "设备/传输/电源告警", "weak_coverage": "弱覆盖", "overlap_handover": "重叠覆盖/切换",
     "interop": "NR→LTE 互操作", "interference": "干扰", "capacity": "容量/负荷",
@@ -53,6 +55,10 @@ def context(assessment: Dict[str, Any]) -> Dict[str, Any]:
         "neighbor_down": ("neighbor", "neighbor_down") in kinds,
         "neighbor_issue": bool(kinds & {("neighbor", key) for key in
                                         ("none", "one_way", "cio", "no_handover")}),
+        # 切换指标按制式关联对应邻区关系数量：4G→4G / 5G→5G / 5G→4G
+        "few_lte_lte": ("neighbor", "few_lte_lte") in kinds,
+        "few_nr_nr": ("neighbor", "few_nr_nr") in kinds,
+        "few_nr_lte": ("neighbor", "few_nr_lte") in kinds,
         "pci_issue": bool(kinds & {("planning", key) for key in _PCI_TYPES}),
         "mod_issue": bool(kinds & {("planning", key) for key in
                                    ("mod3_same_site", "mod3_facing", "mod30_same_site")}),
@@ -118,6 +124,12 @@ def _evidence_cells(assessment: Dict[str, Any], categories: set) -> str:
     return detail.split("；")[0]
 
 
+def _neighbor_count(assessment: Dict[str, Any], category: str) -> int:
+    """邻区数量证据里的条数，供根因方向引用具体数字。"""
+    return next((item.get("count") or 0 for item in assessment.get("evidence") or []
+                 if item.get("kind") == "neighbor" and item.get("category") == category), 0)
+
+
 def _direction(scene: str, ctx: Dict[str, Any], facts: str, rules: set,
                assessment: Dict[str, Any]) -> Tuple[str, str]:
     """按证据组合给出根因方向与基础置信度；方向只陈述已命中的证据，不替证据下结论。"""
@@ -132,6 +144,14 @@ def _direction(scene: str, ctx: Dict[str, Any], facts: str, rules: set,
         if "lte_handover_poor" in rules or "nr_handover_poor" in rules:
             if ctx["pci_issue"]:
                 return lead + f"切换成功率偏低，存在 PCI 复用或模值冲突（{_evidence_cells(assessment, _PCI_TYPES)}）", "medium"
+            few_key = "few_lte_lte" if "lte_handover_poor" in rules else "few_nr_nr"
+            if ctx[few_key]:
+                label = "4G→4G" if few_key == "few_lte_lte" else "5G→5G"
+                text = (f"切换成功率偏低，{label}邻区关系仅 {_neighbor_count(assessment, few_key)} 条"
+                        f"（门限 {MIN_NEIGHBOR_RELATIONS} 条），切换候选不足")
+                if ctx["neighbor_issue"]:
+                    text += "，并存在邻区漏配、单向或偏置配置不当"
+                return lead + text, "medium"
             if ctx["neighbor_issue"]:
                 return lead + "切换成功率偏低，存在邻区漏配、单向或偏置配置不当", "medium"
             if ctx["handover_param"]:
@@ -141,6 +161,12 @@ def _direction(scene: str, ctx: Dict[str, Any], facts: str, rules: set,
             return lead + "切换参数与同场景小区不一致或自相矛盾，疑似切换参数配置不当", "medium"
         return lead + "重叠覆盖偏高，可能造成同频干扰与切换频繁，优先评估覆盖重叠", "medium"
     if scene == "interop":
+        if ctx["few_nr_lte"]:
+            text = (f"NR→LTE 邻区关系仅 {_neighbor_count(assessment, 'few_nr_lte')} 条"
+                    f"（门限 {MIN_NEIGHBOR_RELATIONS} 条），回落切换候选不足")
+            if ctx["interop_param"]:
+                text += "，同时需核对回落与异系统测量门限"
+            return lead + text, "medium"
         if ctx["interop_param"]:
             return lead + "EPS 回落或异系统测量参数配置不当，导致 NR→LTE 切换成功率低", "medium"
         if ctx["neighbor_issue"]:
@@ -156,6 +182,17 @@ def _direction(scene: str, ctx: Dict[str, Any], facts: str, rules: set,
         return lead + "上行干扰偏高，未关联到重叠覆盖、PCI 冲突或天馈告警，优先排查外部干扰与设备通道", "medium"
     if scene == "capacity":
         load = ctx.get("carrier_load") or {}
+        cross = load.get("cross_rat") or {}
+        if cross.get("has_headroom"):
+            peer = cross["best_peer"]
+            return (lead + f"同站 {cross['target_label']} 高负荷、{cross['label']} 低负荷"
+                    f"（PRB {load['target_prb']:.1f}% / {peer['prb']:.1f}%），"
+                    f"建议将话务均衡到同站 {cross['label']} 小区 {peer['cell_name']}"), "medium"
+        if cross and not load.get("best_peer"):
+            peer = cross["best_peer"]
+            return (lead + f"同站 {cross['target_label']} 与 {cross['label']} 小区 "
+                    f"{peer['cell_name']} PRB 分别为 {load['target_prb']:.1f}% / {peer['prb']:.1f}%，"
+                    "负荷基本均衡，优先评估整体容量"), "medium"
         if load:
             peer = load["best_peer"]
             if load["has_headroom"]:
@@ -197,8 +234,9 @@ def _hit_hypotheses(assessment: Dict[str, Any], findings: List[Dict[str, Any]],
     all_evidence = assessment.get("evidence") or []
     neighbor_kinds = {
         "weak_coverage": ("neighbor_down",),
-        "overlap_handover": ("none", "one_way", "cio", "no_handover"),
-        "interop": ("none", "no_handover"),
+        "overlap_handover": ("none", "one_way", "cio", "no_handover",
+                             "few_lte_lte", "few_nr_nr"),
+        "interop": ("none", "no_handover", "few_nr_lte"),
     }
     for scene, items in _hit_groups(findings):
         direction, confidence = _direction(scene, ctx, kpi_facts(items), all_rules, assessment)

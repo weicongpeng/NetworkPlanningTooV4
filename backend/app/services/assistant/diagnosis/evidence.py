@@ -23,6 +23,27 @@ _CHECK_LABELS = {"reuse_distance": "PCI 复用距离过小", "collision": "同�
                  "confusion": "同频邻区 PCI 混淆", "mod3_same_site": "同站模 3 冲突",
                  "mod3_facing": "对打模 3 冲突", "mod30_same_site": "同站模 30 冲突"}
 _MAX_SAMPLES = 3
+# 切换场景的邻区数量门限：低于该条数即作为根因证据（4G→4G / 5G→5G / 5G→4G）
+MIN_NEIGHBOR_RELATIONS = 10
+_FEW_RELATION_TYPES = (
+    ("few_lte_lte", "LTE-LTE", "4G→4G"),
+    ("few_nr_nr", "NR-NR", "5G→5G"),
+    ("few_nr_lte", "NR-LTE", "5G→4G"),
+)
+
+
+def relation_type_of(row: Dict[str, Any]) -> str:
+    """统一邻区关系类型：平台导出的原始类型优先，缺失时按 sheet 与源标识兜底。"""
+    rel = str(row.get("relation_type") or "").strip()
+    if rel in ("LTE-LTE", "NR-NR", "NR-LTE", "LTE-NR"):
+        return rel
+    sheet = str(row.get("relation_sheet") or "")
+    nr_source = rel.startswith("NR-") or bool(row.get("source_gnb_id"))
+    if sheet == "NRCellRelation" or (nr_source and sheet != "EutranCellRelation"):
+        return "NR-NR"
+    if sheet == "EutranCellRelation" and nr_source:
+        return "NR-LTE"
+    return rel or "未知"
 
 
 def alarm_category(alarm: Dict[str, Any]) -> Tuple[str, str]:
@@ -87,9 +108,27 @@ def _neighbor_items(neighbors: Optional[Dict[str, Any]], cell_name: str, user,
 
     if not rows:
         add("none", "未配置邻区关系", 0, "该小区没有任何作为源的邻区配置，切换与重选只能靠重定向")
-    elif not src.get("reverse_count"):
-        add("one_way", "仅有去邻区、无反向邻区", len(rows),
-            f"配置了 {len(rows)} 条去邻区关系，但没有小区把本小区配为邻区")
+    else:
+        counts = {rel: 0 for rel in ("LTE-LTE", "NR-NR", "NR-LTE")}
+        for row in rows:
+            rel = relation_type_of(row)
+            if rel in counts:
+                counts[rel] += 1
+        nr_source = counts["NR-NR"] + counts["NR-LTE"] > 0
+        # 关系类型整列缺失时不臆测制式，避免把未知邻区误判为某一制式过少
+        if any(counts.values()):
+            for category, rel, label in _FEW_RELATION_TYPES:
+                if rel == "LTE-LTE" and nr_source:
+                    continue
+                if rel != "LTE-LTE" and not nr_source:
+                    continue
+                count = counts[rel]
+                if count < MIN_NEIGHBOR_RELATIONS:
+                    add(category, f"{label}邻区关系过少", count,
+                        f"{label}邻区关系仅 {count} 条，低于 {MIN_NEIGHBOR_RELATIONS} 条门限，切换候选不足")
+        if not src.get("reverse_count"):
+            add("one_way", "仅有去邻区、无反向邻区", len(rows),
+                f"配置了 {len(rows)} 条去邻区关系，但没有小区把本小区配为邻区")
     cross = sum(1 for row in rows
                 if str(row.get("source_mnc") or "").lstrip("0") != str(row.get("target_mnc") or "").lstrip("0")
                 and row.get("source_mnc") and row.get("target_mnc"))

@@ -1,4 +1,5 @@
 import {
+  Activity,
   Database,
   Settings,
   Network,
@@ -58,9 +59,10 @@ export function HomePage() {
       ],
     },
     {
-      title: t('nav.assistant', '网优助手'),
+      title: t('nav.assistant', '智能问答'),
       cards: [
-        { title: t('nav.assistant', '网优助手'), description: t('home.assistantDesc', '对话查询基站参数与小区指标，自动生成趋势图/柱状图/周边站点'), icon: Bot, link: '/assistant' },
+        { title: t('nav.diagnosis', '小区诊断'), description: t('home.diagnosisDesc', '按小区生成诊断报告，查看历史报告与根因评估'), icon: Activity, link: '/assistant/diagnosis' },
+        { title: t('nav.assistant', '智能问答'), description: t('home.assistantDesc', '对话查询基站参数与小区指标，自动生成趋势图/柱状图/周边站点'), icon: Bot, link: '/assistant' },
       ],
     },
     {

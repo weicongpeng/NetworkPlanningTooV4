@@ -27,6 +27,7 @@ import {
   VersionManagementPage,
   DesktopLicensesPage,
   AssistantPageLazy,
+  CellDiagnosisPageLazy,
 } from './pageLoaders'
 import { startHealthCheck, stopHealthCheck } from '@/renderer/services/api'
 import { useHeartbeat } from './hooks/useHeartbeat'
@@ -238,6 +239,14 @@ function App() {
                 }
               />
 
+              <Route
+                path="/assistant/diagnosis"
+                element={
+                  <ProtectedRoute requirePermission="can_assistant">
+                    <CellDiagnosisPageLazy />
+                  </ProtectedRoute>
+                }
+              />
               <Route
                 path="/assistant"
                 element={
