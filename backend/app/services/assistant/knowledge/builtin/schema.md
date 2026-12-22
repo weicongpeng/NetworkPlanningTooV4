@@ -45,3 +45,19 @@ status: draft
 ```
 
 `metric_id` 必须存在于指标口径注册表；阈值由工程师在覆盖文件中复核（`draft` 会在报告里提示"阈值待确认"）。
+
+## 诊断关注的基站参数（`param_registry.json`）
+
+```json
+{"params": [{
+  "id": "eps_fb_b1", "group": "nr_to_lte", "network": "NR",
+  "keys": ["B1事件邻区判决的RSRP绝对门限"], "unit": "dBm",
+  "label": "EPS 回落 B1 门限", "symptom": "过高则回落失败，过低则过早回落"
+}]}
+```
+
+只登记诊断需要的参数（以基于覆盖的切换与互操作为准）。`keys` 为导入列名，以 `*` 结尾表示前缀匹配；`group` 取 `lte_intra` / `nr_to_lte` / `lte_to_nr`。同 `id` 的条目可在用户目录的 `param_registry.json` 覆盖。
+
+## 场景模板（`advice_scenes.json`）
+
+`scenes` 按根因场景（`alarm`、`weak_coverage`、`overlap_handover`、`interop`、`interference`、`capacity`、`access`、`drop`、`availability`、`pci`、`tac`）给出动作清单，每个动作含 `type`、`when`（触发条件，如 `power_headroom`、`neighbor_issue`）、`text`、`monitoring`（反向监控指标）。`param_advice` 按"症状 × 制式"给出参数调整方向与单步上限。`verification_window` 与 `rollback` 为全局默认值。用户目录的同名文件按 `scene` / `symptom` 覆盖，全部为草稿状态。

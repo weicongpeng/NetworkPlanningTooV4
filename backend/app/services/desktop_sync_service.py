@@ -34,6 +34,20 @@ PREPULL_MAX_PER_SYNC = 30  # 每轮同步最多预拉取条数（首轮收敛，
 # 本机工参与服务器应用结果比对不上时的补拉节流（同一数据集 30 分钟内最多一次）
 PARAM_REPAIR_COOLDOWN_SECONDS = 30 * 60
 
+
+def _local_task_result(row) -> Optional[Dict[str, Any]]:
+    """读取本机任务完整结果：内联 JSON 优先，索引型任务回退到结果 sidecar。
+
+    邻区核查等索引型任务的 result_json 刻意留空，权威结果在
+    OUTPUT_DIR/task_results/<task_id>.json；桌面 push 必须与本机「查看结果」
+    同源，否则这类任务会被同步循环当成无结果而永远不上行。
+    """
+    if row.result_json:
+        return json.loads(row.result_json)
+    from app.services.task_manager import task_manager
+    return task_manager._read_result_sidecar(row.task_id)
+
+
 _sync_lock = threading.Lock()
 # 同步进行中标记（供前端展示"同步中"动画，读状态接口直接取）
 _sync_running = False
@@ -559,6 +573,21 @@ def _pull(
     return {"data_id": data_id, "action": "pull", "rev": server_rev}
 
 
+def _full_params_db_rows_missing(data_id: str) -> bool:
+    """索引说 ready 但本机 SQLite 没有可用工参行（空心条目）。"""
+    from app.core.database import SessionLocal
+    from app.models.database import Site, Workbook
+
+    db = SessionLocal()
+    try:
+        wb = db.query(Workbook).filter(Workbook.id == data_id).first()
+        if wb is None or wb.deleted_at is not None or wb.status != "ready":
+            return True
+        return db.query(Site).filter(Site.workbook_id == data_id).count() == 0
+    finally:
+        db.close()
+
+
 def repair_dataset(data_id: str) -> Dict[str, Any]:
     """共享模式：把某数据集从服务器整包补拉一次（本机镜像数据体缺失/损坏时用）。
 
@@ -614,7 +643,8 @@ def _push(data_id: str, expected_rev: int, changed_at: Optional[str] = None) -> 
         except Exception:
             pass
     rev = int((result or {}).get("rev") or 0)
-    record_synced(data_id, rev)
+    # 用服务器本次更新时间覆盖基线：沿用旧值会让上传端的 LWW 误判（见 record_synced）。
+    record_synced(data_id, rev, server_updated_at=(result or {}).get("updated_at"))
     return {"data_id": data_id, "action": "push", "rev": rev}
 
 
@@ -652,8 +682,6 @@ def sync_tasks(city: str, operator: str) -> Dict[str, Any]:
     - `is_applied` 双向同步：别处应用 → 本机显示已应用；本机刚应用未上行时保留本机值
     - 清单被 LIMIT 截断（`total > len(items)`）时不做删除判定，避免误删老任务
     """
-    import json as _json
-
     from app.core.database import SessionLocal
     from app.models.database import TaskResult
     from app.services import desktop_cloud_client as cloud
@@ -793,7 +821,7 @@ def sync_tasks(city: str, operator: str) -> Dict[str, Any]:
                         "completed_at": row.completed_at,
                         "is_applied": bool(row.is_applied),
                         "cell_count": row.cell_count if (row.cell_count or 0) > 0 else None,
-                    }, _json.loads(row.result_json) if row.result_json else None)
+                    }, _local_task_result(row))
                     pushed.add(row.task_id)
                 except Exception as exc:  # noqa: BLE001
                     summary["errors"].append(f"更新任务「{task_id[:8]}」失败：{exc}")
@@ -804,10 +832,12 @@ def sync_tasks(city: str, operator: str) -> Dict[str, Any]:
                 continue
             if row.task_type not in TaskManager.SHARED_TASK_TYPES:
                 continue
-            if (row.status or "") != "completed" or not row.result_json:
+            if (row.status or "") != "completed":
                 continue
             try:
-                result = _json.loads(row.result_json)
+                # 索引型任务（邻区核查等）result_json 为空，权威结果在 sidecar；
+                # 与服务端 get_shared_task_result 的回退口径保持一致
+                result = _local_task_result(row)
             except Exception as exc:  # noqa: BLE001
                 summary["errors"].append(f"任务「{row.task_name or row.task_id[:8]}」结果解析失败：{exc}")
                 continue
@@ -1021,7 +1051,9 @@ def sync_once() -> Dict[str, Any]:
                 continue
             local_rev = int((local_entry or {}).get("rev") or 0)
             name = (data_service.index.get(data_id) or {}).get("name") or data_id
-            dirty = (local_entry or {}).get("dirty") or local_entry is None
+            # 无 sync_state 记录的存量条目不算本地改动：否则缺 changed_at 时
+            # LWW 无法判定，每个数据集都会落人工冲突、既 pull 也不 push。
+            dirty = bool((local_entry or {}).get("dirty"))
 
             if dirty:
                 # 本地改过：服务器版本也变了 → 按「最后更新时间」自动选边（LWW），
@@ -1070,6 +1102,21 @@ def sync_once() -> Dict[str, Any]:
                 continue
 
             if server_rev == local_rev:
+                # 两边修订号相同不代表本机数据体还在：历史竞态可能留下
+                # 「index ready + DB 无站点行」的空心条目，此时必须强制重拉一次。
+                local_entry = data_service.index.get(data_id) or {}
+                is_full = (local_entry.get("fileType") == "full_params"
+                           or item.get("fileType") == "full_params")
+                if is_full and _full_params_db_rows_missing(data_id):
+                    try:
+                        _pull(data_id, user, city, operator, server_rev, server_updated_at)
+                        summary["pulled"] += 1
+                        summary.setdefault("details", []).append({
+                            "name": name, "action": "pull-repair",
+                            "note": "本机工参数据体缺失，已按修订号强制重拉",
+                        })
+                    except Exception as exc:  # noqa: BLE001
+                        summary["errors"].append(f"修复「{name}」失败：{exc}")
                 continue  # 两边都没动
 
             try:

@@ -175,7 +175,11 @@ export function groupDataItems(items: DataItem[]): Map<DataGroupKey, DataItem[]>
 const STATION_POLL_FAILED = 'data.stationPollFailed'
 
 /** 等待网优助手上传解析结束；unknown 视为失败，避免批量导入卡住。 */
-async function waitStationUpload(pollKey: string): Promise<{ status: string; error?: string }> {
+async function waitStationUpload(pollKey: string): Promise<{
+  status: string
+  error?: string
+  result?: { noData?: boolean; skippedFiles?: { name: string; reason: string }[] }
+}> {
   let status = ''
   let pollFailures = 0
   while (status !== 'ready' && status !== 'error' && status !== 'unknown') {
@@ -418,29 +422,42 @@ export function DataPage() {
     setStationProgress(prev => ({ ...prev, [dataType]: 0 }))
     let allSuccess = true
     const failures: string[] = []
+
+    // 阶段一：先把所有文件传输完成（后端 complete 即启动后台解析）。
+    // 不能边传边等解析——一份 7 天指标解析要数分钟，会阻塞后续文件传输。
+    const uploaded: { file: File; pollKey: string; opKey: string }[] = []
     for (const [index, file] of files.entries()) {
       const opKey = `upload:${dataType}:${index}:${file.name}`
       try {
         const res: any = await assistantApi.uploadDataset(file, dataType, (percent) => {
-          setStationProgress(prev => ({ ...prev, [dataType]: percent }))
+          // 多文件时按已完成份数折算整体上传进度
+          const overall = Math.round(((index + percent / 100) / files.length) * 100)
+          setStationProgress(prev => ({ ...prev, [dataType]: Math.min(overall, 100) }))
         })
-        // 分块传输完成，进入后台解析阶段：清掉百分比，UploadArea 回到「解析中」
-        setStationProgress(prev => ({ ...prev, [dataType]: -1 }))
-        const st = await waitStationUpload(res.pollKey || file.name)
-        if (st.status === 'ready') {
-          addLog('upload', t('data.stationImported', { label, name: file.name }), 'success', undefined, opKey)
-        } else {
-          allSuccess = false
-          const rawError = st.error || st.status
-          const error = rawError === STATION_POLL_FAILED ? t(rawError) : rawError
-          const failure = t('data.stationParseFailed', { label, error: `${file.name}: ${error}` })
-          failures.push(failure)
-          addLog('upload', failure, 'error', undefined, opKey)
-        }
+        uploaded.push({ file, pollKey: res.pollKey || file.name, opKey })
       } catch (err: any) {
         allSuccess = false
         const detail = err?.response?.data?.detail || err.message
         const failure = t('data.stationUploadFailed', { label, error: `${file.name}: ${detail}` })
+        failures.push(failure)
+        addLog('upload', failure, 'error', undefined, opKey)
+      }
+    }
+
+    // 阶段二：全部传输完成后逐个等待解析（后端串行锁保证不并发写库）
+    setStationProgress(prev => ({ ...prev, [dataType]: -1 }))
+    for (const { file, pollKey, opKey } of uploaded) {
+      const st = await waitStationUpload(pollKey)
+      if (st.status === 'ready' && !st.result?.noData) {
+        addLog('upload', t('data.stationImported', { label, name: file.name }), 'success', undefined, opKey)
+      } else {
+        allSuccess = false
+        const rawError = st.result?.noData
+          ? `${t('data.stationNoData')}${st.result.skippedFiles?.length
+              ? `：${st.result.skippedFiles[0].reason}` : ''}`
+          : (st.error || st.status)
+        const error = rawError === STATION_POLL_FAILED ? t(rawError) : rawError
+        const failure = t('data.stationParseFailed', { label, error: `${file.name}: ${error}` })
         failures.push(failure)
         addLog('upload', failure, 'error', undefined, opKey)
       }

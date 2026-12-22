@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -225,6 +225,31 @@ def test_update_lease_refreshes_expire_date(cloud_env):
     )
     assert resp.status_code == 200
     assert resp.json()["data"]["expire_date"] == "2000-01-01"
+
+
+def test_disabled_license_stays_visible_when_sibling_is_active(cloud_env):
+    """同账号同机器有 active 兄弟行时，禁用行仍须出现在管理列表并可启用。"""
+    from app.models.database import DesktopLicense
+    from app.services.desktop_license_service import desktop_license_service
+
+    now = datetime.now(timezone.utc).isoformat()
+    with cloud_env.session_factory() as db:
+        active = DesktopLicense(licensee_username="k20", username="k20",
+                                machine_code=MACHINE_A, mode="shared", status="active",
+                                created_at=now, activated_at=now)
+        disabled = DesktopLicense(licensee_username="k20", username="k20",
+                                  machine_code=MACHINE_A, mode="standalone",
+                                  status="disabled", disabled_at=now,
+                                  review_note="该授权已被管理员禁用，请联系管理员重新启用",
+                                  created_at=now)
+        db.add_all([active, disabled])
+        db.commit()
+        _, rows = desktop_license_service.list_licenses(db, 1, 20)
+        assert {row.status for row in rows} == {"active", "disabled"}
+
+        disabled_row = next(row for row in rows if row.status == "disabled")
+        desktop_license_service.enable(db, disabled_row.id)
+        assert disabled_row.review_note is None
 
 
 def test_disable_blocks_activate_and_renew(cloud_env):

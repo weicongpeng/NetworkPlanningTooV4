@@ -3,10 +3,12 @@
 遵循TDD方法论: RED → GREEN → REFACTOR
 """
 import math
+import re
 import pytest
 import pandas as pd
 from pathlib import Path
 from app.services.layer_service import (
+    adaptive_arc_points,
     circle_polygon,
     fast_destination,
     is_indoor_coverage,
@@ -629,8 +631,9 @@ def test_kml_sector_fill_none_is_hollow(service, sample_excel):
     text = result.read_text(encoding="utf-8", errors="replace")
     assert "<LineStyle><color>ff0000ff</color>" in text
     assert "<PolyStyle><fill>0</fill><outline>1</outline></PolyStyle>" in text
-    # 每个 Placemark 仍只有一个 Style
-    assert text.count("<Style>") == text.count("</Style>") == 2
+    # 样式提到 Document 级共享，Placemark 用 styleUrl 引用
+    assert text.count('<Style id="npt-layer-style">') == 1
+    assert text.count("<styleUrl>#npt-layer-style</styleUrl>") == 2
 
 
 def test_kml_sector_border_none_omits_line(service, sample_excel):
@@ -686,7 +689,7 @@ def test_kml_name_col_uses_cell_id(service, sample_excel):
 
 
 def test_kml_color_inline_xml_valid(service, sample_excel):
-    """扇区 KML 样式注入后 XML 合法：每个 Placemark 恰好一个 Style，含 LineStyle+PolyStyle"""
+    """扇区 KML 样式共享后 XML 合法：Document 级共享 Style，Placemark 用 styleUrl 引用"""
     import xml.etree.ElementTree as ET
     result, _ = service.generate_sector_layer(
         file_path=str(sample_excel), sheet_name="LTE",
@@ -701,21 +704,46 @@ def test_kml_color_inline_xml_valid(service, sample_excel):
     ns = {"kml": "http://www.opengis.net/kml/2.2"}
     placemarks = root.findall(".//kml:Placemark", ns)
     assert len(placemarks) == 2
+    shared = root.findall("./kml:Document/kml:Style", ns)
+    assert len(shared) == 1
+    style = shared[0]
+    assert style.get("id") == "npt-layer-style"
     for pm in placemarks:
-        # 每个 Placemark 恰好一个 Style（KML schema 只允许一个）
-        styles = pm.findall("kml:Style", ns)
-        assert len(styles) == 1, f"每个 Placemark 应恰好一个 Style，实际 {len(styles)}"
-        style = styles[0]
-        line_style = style.find("kml:LineStyle", ns)
-        assert line_style is not None
-        line_color = line_style.find("kml:color", ns)
-        assert line_color is not None
-        assert line_color.text == "ffd9904a"
-        poly_style = style.find("kml:PolyStyle", ns)
-        assert poly_style is not None
-        color_el = poly_style.find("kml:color", ns)
-        assert color_el is not None
-        assert color_el.text == "ffd9904a"
+        assert pm.findtext("kml:styleUrl", default="", namespaces=ns) == "#npt-layer-style"
+    line_style = style.find("kml:LineStyle", ns)
+    assert line_style is not None
+    line_color = line_style.find("kml:color", ns)
+    assert line_color is not None
+    assert line_color.text == "ffd9904a"
+    poly_style = style.find("kml:PolyStyle", ns)
+    assert poly_style is not None
+    color_el = poly_style.find("kml:color", ns)
+    assert color_el is not None
+    assert color_el.text == "ffd9904a"
+
+
+def test_adaptive_arc_points_clamps_to_bounds():
+    """自适应弧线段数：小半径少分段、大半径封顶，弓高误差 ≤1m"""
+    assert adaptive_arc_points(65, 500, 16) < 16
+    assert adaptive_arc_points(65, 5000, 16) == 16
+    assert adaptive_arc_points(120, 500, 16) > adaptive_arc_points(40, 500, 16)
+    assert adaptive_arc_points(1, 1, 16) == 4
+
+
+def test_kml_coordinate_precision_capped_at_7_decimals(service, sample_excel):
+    """KML 坐标最多 7 位小数（≈1cm），不再用 GDAL 默认的 16 位浮点全精度"""
+    result, _ = service.generate_sector_layer(
+        file_path=str(sample_excel), sheet_name="LTE",
+        name_col="NAME", lon_col="LONGITUDE", lat_col="LATITUDE",
+        azimuth_col="AZIMUTH", radius_m=500, beamwidth=65.0,
+        attributes=["NAME"], output_format="kml",
+    )
+    text = result.read_text(encoding="utf-8")
+    coords = " ".join(re.findall(r"<coordinates>(.*?)</coordinates>", text, re.S))
+    for token in coords.split():
+        for part in token.split(",")[:2]:
+            decimals = len(part.split(".")[1]) if "." in part else 0
+            assert decimals <= 7, f"坐标精度超出 7 位: {part}"
 
 
 def test_output_filename_uses_source_and_sheet(tmp_path):

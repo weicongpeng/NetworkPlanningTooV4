@@ -215,6 +215,25 @@ class CoordinateTransformer:
         return float(w_lat[0]), float(w_lng[0])
 
     @staticmethod
+    def bd09_to_gcj02(bd_lat: float, bd_lng: float) -> Tuple[float, float]:
+        """BD09 → GCJ02；多厂商搜索统一到 GCJ02 时使用（返回值顺序：纬度, 经度）"""
+        x = bd_lng - 0.0065
+        y = bd_lat - 0.006
+        z = math.sqrt(x * x + y * y) - 0.00002 * math.sin(y * CoordinateTransformer._X_PI)
+        theta = math.atan2(y, x) - 0.000003 * math.cos(x * CoordinateTransformer._X_PI)
+        return z * math.sin(theta), z * math.cos(theta)
+
+    @staticmethod
+    def gcj02_to_bd09(gcj_lat: float, gcj_lng: float) -> Tuple[float, float]:
+        """GCJ02 → BD09；调用百度 Web 服务时使用（返回值顺序：纬度, 经度）"""
+        x, y = gcj_lng, gcj_lat
+        z = math.sqrt(x * x + y * y) + 0.00002 * math.sin(y * CoordinateTransformer._X_PI)
+        theta = math.atan2(y, x) + 0.000003 * math.cos(x * CoordinateTransformer._X_PI)
+        bd_lng = z * math.cos(theta) + 0.0065
+        bd_lat = z * math.sin(theta) + 0.006
+        return bd_lat, bd_lng
+
+    @staticmethod
     def gcj02_to_wgs84_batch(gcj_lats: np.ndarray,
                              gcj_lngs: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """批量 GCJ02 → WGS84（固定点迭代，与正向转换严格互逆）。

@@ -87,12 +87,15 @@ export default function DraggableFab({
   }, [animateTo, height, width]);
 
   useEffect(() => {
+    // 用户未拖动过时按最新 bounds 重新取初始位置：首次 onLayout 高度可能偏小，
+    // 若只 clamp 旧坐标，控件会一直停在偏上位置而非中部。
+    const base = movedRef.current ? positionRef.current : initialPosition;
     const next = snappedRef.current
       ? snapPosition(positionRef.current, bounds, width, height)
-      : clampPosition(positionRef.current, bounds, width, height);
+      : clampPosition(base, bounds, width, height);
     positionRef.current = next;
     pan.setValue(next);
-  }, [bounds.width, bounds.height, height, pan, width]);
+  }, [bounds.width, bounds.height, height, initialPosition.x, initialPosition.y, pan, width]);
 
   useEffect(() => {
     scheduleSnap();

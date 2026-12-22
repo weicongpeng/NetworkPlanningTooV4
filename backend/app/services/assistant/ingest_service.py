@@ -47,6 +47,11 @@ _ROW_CLEANUP_BATCH = 20000
 _ROW_CLEANUP_QUEUE: "queue.Queue[str]" = queue.Queue()
 _ROW_CLEANUP_STARTED = False
 _ROW_CLEANUP_GUARD = threading.Lock()
+# 助手数据集解析串行锁：一次上传多份文件时，complete 端点会为每份文件各起一个
+# 后台解析线程；指标会摘/建全表索引，邻区/参数/告警也会批量写同一 SQLite 库，
+# 并发会互相踩踏写窗口并报 database is locked。NPT_WORKERS=1 单进程，
+# 进程内锁即可覆盖所有后台解析线程；锁在 ingest_file 入口统一获取。
+_DATASET_INGEST_LOCK = threading.Lock()
 
 PARAM_TYPE = "station_params"
 METRIC_TYPE = "station_metrics"
@@ -345,6 +350,14 @@ def _is_rancm_package(path: Path, data_type: Optional[str]) -> bool:
                 for sn in xls.sheet_names:
                     if rancm_reader.classify_sheet(sn) in ("param", "neighbor", "external"):
                         return True
+                    # SDR 导出 sheet 名不含已知关键词：按表头锚点兜底识别参数表
+                    raw = xls.parse(sn, header=None, nrows=10)
+                    if raw.empty:
+                        continue
+                    _, _, cn, en = rancm_reader.detect_header(raw)
+                    cols = rancm_reader._dedupe_columns(cn, en)
+                    if rancm_reader.classify_param_columns(cols):
+                        return True
     except zipfile.BadZipFile:
         return False
     return False
@@ -522,11 +535,46 @@ def _ingest_tables(prepared, wb_type: str, wb_id: str, user_id: int,
     return meta
 
 
-def ingest_file(file_path: str, original_name: str, user_id: int,
-                city: Optional[str] = None, operator: Optional[str] = None,
-                data_type: Optional[str] = None, *,
-                workbook_id: Optional[str] = None,
-                notify_sync: bool = True) -> Dict[str, Any]:
+def _find_reingest_metric(name: str, city: Optional[str],
+                          operator: Optional[str]) -> Optional[Dict[str, Any]]:
+    """同组同名指标文件重传：已有可用数据集则返回其摘要，免解析入库。"""
+    with SessionLocal() as db:
+        q = db.query(Workbook).filter(
+            Workbook.name == name,
+            Workbook.file_type == METRIC_TYPE,
+            Workbook.deleted_at.is_(None),
+            Workbook.status == "ready",
+        )
+        # 组隔离：与上传者归属严格一致，避免跨组命中同名文件
+        q = q.filter(Workbook.city == city) if city is not None else q.filter(
+            Workbook.city.is_(None))
+        q = q.filter(Workbook.operator == operator) if operator is not None else q.filter(
+            Workbook.operator.is_(None))
+        wb = q.order_by(Workbook.created_at.desc()).first()
+        if wb is None:
+            return None
+        try:
+            row_count = json.loads(wb.metadata_json or "{}").get("rowCount") or 0
+        except Exception:  # noqa: BLE001
+            return None
+        if not row_count:
+            return None
+        summary = _wb_summary(wb)
+    summary["unchanged"] = True
+    return summary
+
+
+def ingest_file(*args, **kwargs) -> Dict[str, Any]:
+    """所有助手数据集解析的唯一入口：进程内串行，避免并发写 SQLite 相互抢锁。"""
+    with _DATASET_INGEST_LOCK:
+        return _ingest_file_locked(*args, **kwargs)
+
+
+def _ingest_file_locked(file_path: str, original_name: str, user_id: int,
+                        city: Optional[str] = None, operator: Optional[str] = None,
+                        data_type: Optional[str] = None, *,
+                        workbook_id: Optional[str] = None,
+                        notify_sync: bool = True) -> Dict[str, Any]:
     """解析并入库。返回 workbook 摘要 dict。失败抛 ValueError（含中文原因）
 
     city/operator: 数据所属组（地市+运营商）归属快照，取自上传者。
@@ -534,6 +582,14 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
         zip 内多份表格仅对基站参数/邻区关系生效，其余类型仍要求单文件。
     workbook_id: 同步解包时沿用服务器 data_id；notify_sync: 解包侧不重复记账。
     """
+    # 同名指标文件重传免解析：跳过"删 200 万行 + 插 200 万行"。
+    # 仅拦用户上传；桌面同步解包沿用原 data_id（workbook_id 非空）必须照常重建。
+    if workbook_id is None and notify_sync and data_type == METRIC_TYPE:
+        reused = _find_reingest_metric(original_name, city, operator)
+        if reused is not None:
+            logger.info("同名指标数据集免重导: %s (%s)", original_name, reused["id"])
+            return reused
+
     path = Path(file_path)
     is_rancm = _is_rancm_package(path, data_type)
     rancm_sheets: List[rancm_reader.RancmSheet] = []
@@ -563,16 +619,9 @@ def ingest_file(file_path: str, original_name: str, user_id: int,
     if path.resolve() != saved.resolve():
         shutil.move(str(path), str(saved))
 
-    wb = Workbook(
-        id=wb_id, user_id=user_id, city=city, operator=operator,
-        name=original_name, file_type=wb_type,
-        status="processing", size=saved.stat().st_size if saved.is_file() else None,
-        original_path=str(saved), created_at=created,
-    )
     # 先提交 Workbook，行数据外键才合法
-    with SessionLocal() as db:
-        db.add(wb)
-        db.commit()
+    _register_workbook(wb_id, user_id, city, operator, original_name, wb_type,
+                       saved, created)
 
     try:
         if is_rancm:
@@ -724,6 +773,171 @@ def restore_dataset(workbook_id: str, source_path: Path, entry: Dict[str, Any],
         str(source_path), entry.get("name") or workbook_id, user_id, city, operator,
         wb_type, workbook_id=workbook_id, notify_sync=False,
     )
+
+
+def _register_workbook(wb_id: str, user_id: int, city: Optional[str], operator: Optional[str],
+                       name: str, wb_type: str, saved: Path, created: str, *,
+                       metadata: Optional[Dict[str, Any]] = None,
+                       status: str = "processing", size: Optional[int] = None) -> None:
+    """落 Workbook 元数据；同 id 已存在（同步覆盖）则复位软删标记后更新。"""
+    with SessionLocal() as db:
+        wb = db.query(Workbook).filter_by(id=wb_id).first()
+        if wb is None:
+            wb = Workbook(id=wb_id)
+            db.add(wb)
+        wb.user_id = user_id
+        wb.city = city
+        wb.operator = operator
+        wb.name = name
+        wb.file_type = wb_type
+        wb.status = status
+        wb.size = size if size is not None else (
+            saved.stat().st_size if saved.is_file() else None)
+        wb.original_path = str(saved)
+        wb.created_at = created
+        wb.deleted_at = None
+        wb.error_message = None
+        if metadata is not None:
+            wb.metadata_json = json.dumps(metadata, ensure_ascii=False)
+        db.commit()
+
+
+def _drop_same_name_metric_rows(workbook_id: str, source_name: str) -> None:
+    """快速路径的同名去重：整包删除其它同名数据集的指标行（对齐 _replace_metric_window）。"""
+    with SessionLocal() as db:
+        same_name_ids = [r[0] for r in db.query(Workbook.id).filter(
+            Workbook.name == source_name, Workbook.id != workbook_id).all()]
+    for old_id in same_name_ids:
+        while True:
+            with SessionLocal() as db:
+                ids = db.execute(
+                    select(StationMetricRow.id).where(
+                        StationMetricRow.workbook_id == old_id).limit(_ROW_CLEANUP_BATCH)
+                ).scalars().all()
+                if not ids:
+                    break
+                db.execute(delete(StationMetricRow).where(StationMetricRow.id.in_(ids)))
+                db.commit()
+            time.sleep(0.05)
+
+
+def _attach_rows_into_main(main_path: Path, snapshot_path: Path, workbook_id: str,
+                           user_id: int, city: Optional[str], operator: Optional[str]) -> None:
+    """把行快照批量灌入主库：先清空本 workbook 旧行，再 ATTACH + INSERT...SELECT。
+
+    大表先摘二级索引、灌完重建（与主库 ingest 同口径）；用单条 UPDATE 盖接收方章。
+    """
+    import sqlite3
+
+    models = (StationMetricRow, StationParamRow, StationAlarmRow,
+              StationNeighborRow, StationExternalRow)
+    con = sqlite3.connect(str(main_path), timeout=60)
+    try:
+        con.execute("PRAGMA synchronous=NORMAL")
+        con.execute("ATTACH DATABASE ? AS snap", (str(snapshot_path),))
+        try:
+            for model in models:
+                table = model.__tablename__
+                if not con.execute(
+                    "SELECT 1 FROM snap.sqlite_master WHERE type='table' AND name=?", (table,)
+                ).fetchone():
+                    continue
+                snap_cols = {r[1] for r in con.execute(f'PRAGMA snap.table_info("{table}")')}
+                cols = [c.name for c in model.__table__.columns
+                        if c.name != "id" and c.name in snap_cols]
+                if not cols:
+                    continue
+                col_sql = ", ".join(f'"{c}"' for c in cols)
+                count = int(con.execute(f'SELECT COUNT(*) FROM snap."{table}"').fetchone()[0])
+                # 先借 workbook_id 索引删旧行，再摘二级索引灌新行：顺序反了会全表扫描。
+                con.execute(f'DELETE FROM main."{table}" WHERE workbook_id=?', (workbook_id,))
+                con.commit()
+                saved_idx: List[Tuple[str, str]] = []
+                if count >= 500000:
+                    saved_idx = [(r[0], r[1]) for r in con.execute(
+                        "SELECT name, sql FROM sqlite_master WHERE type='index' "
+                        "AND tbl_name=? AND sql IS NOT NULL", (table,)).fetchall()]
+                    for name, _ in saved_idx:
+                        con.execute(f'DROP INDEX "{name}"')
+                    con.commit()
+                con.execute(
+                    f'INSERT INTO main."{table}" ({col_sql}) '
+                    f'SELECT {col_sql} FROM snap."{table}"')
+                con.commit()
+                if saved_idx:
+                    for name, sql in saved_idx:
+                        con.execute(sql)
+                    con.commit()
+                if "workbook_id" in cols:
+                    assignments = []
+                    params: List[Any] = []
+                    if "user_id" in cols:
+                        assignments.append("user_id=?")
+                        params.append(user_id)
+                    if "city" in cols:
+                        assignments.append("city=?")
+                        params.append(city)
+                    if "operator" in cols:
+                        assignments.append("operator=?")
+                        params.append(operator)
+                    if assignments:
+                        con.execute(
+                            f'UPDATE main."{table}" SET {", ".join(assignments)} '
+                            f'WHERE workbook_id=?', params + [workbook_id])
+                        con.commit()
+        finally:
+            con.execute("DETACH DATABASE snap")
+    finally:
+        con.close()
+
+
+def restore_dataset_from_rows(workbook_id: str, snapshot_path: Path,
+                              entry: Dict[str, Any], user_id: int,
+                              city: Optional[str], operator: Optional[str]) -> Dict[str, Any]:
+    """同步包携带行快照时直接装载，跳过 Excel 解析与双写。
+
+    校验失败抛 ValueError，由 install_package 回退到 restore_dataset 重解析源文件。
+    """
+    from . import dataset_rows
+
+    schema_version = entry.get("rowsSchemaVersion")
+    if schema_version is not None and int(schema_version) != dataset_rows.ROWS_SCHEMA_VERSION:
+        raise ValueError(f"不支持的行快照版本：{schema_version}")
+
+    expected_sha = entry.get("rowsSha256")
+    expected_rows = entry.get("rowCount")
+    if expected_sha and dataset_rows.sha256_file(snapshot_path) != expected_sha:
+        raise ValueError("行快照 sha256 校验失败")
+    info = dataset_rows.snapshot_info(snapshot_path)
+    if expected_rows is not None and int(info["total_rows"]) != int(expected_rows):
+        raise ValueError(f"行快照行数不符：{info['total_rows']} != {expected_rows}")
+
+    wb_type = entry.get("fileType")
+    if wb_type not in DATASET_TYPES:
+        raise ValueError(f"不支持的助手数据集类型：{wb_type}")
+
+    name = entry.get("name") or workbook_id
+    meta = dict(entry.get("metadata") or {})
+    created = entry.get("uploadDate") or _now()
+    suffix = Path(str(entry.get("originalPath") or "")).suffix or ".xlsx"
+    saved = settings.UPLOAD_DIR / f"{workbook_id}{suffix}"
+
+    if wb_type == METRIC_TYPE:
+        _drop_same_name_metric_rows(workbook_id, name)
+
+    from app.core import database as db_module
+
+    _attach_rows_into_main(Path(db_module.engine.url.database), snapshot_path,
+                           workbook_id, user_id, city, operator)
+    dataset_rows.install_snapshot(workbook_id, snapshot_path)
+    _register_workbook(workbook_id, user_id, city, operator, name, wb_type, saved,
+                       created, metadata=meta, status="ready", size=entry.get("size"))
+
+    from . import catalog
+
+    catalog.invalidate_cache()
+    return {"id": workbook_id, "name": name, "fileType": wb_type,
+            "status": "ready", "rowCount": info["total_rows"], **meta}
 
 
 def _cell_network_map(city: Optional[str], operator: Optional[str]) -> Dict[str, str]:
@@ -909,7 +1123,8 @@ def _ingest_params(df: pd.DataFrame, col: Dict[str, Optional[str]],
 def _param_network_of_sheet(sheet_name: str) -> str:
     """参数 sheet 制式：ITRAN_LTEFDD_* → LTE；NR-LTE/NRLTE_* → NR。"""
     low = sheet_name.lower()
-    if low.startswith("itran_lte") or "ltefdd" in low:
+    if (low.startswith("itran_lte") or "ltefdd" in low or "fddlte" in low
+            or "eutran" in low or "tddlte" in low):
         return "LTE"
     return "NR"
 
@@ -929,7 +1144,8 @@ def _ingest_rancm_params(sheet: "rancm_reader.RancmSheet", wb_id: str, user_id: 
     keys: List[Tuple[str, tuple]] = []
     cell_names: set = set()
     for r in records:
-        parsed = param_key_resolver.resolve_param_key(r, network)
+        row_network = param_key_resolver.infer_param_network(r, network)
+        parsed = param_key_resolver.resolve_param_key(r, row_network)
         if not parsed["valid"]:
             continue
         params = {c: _clean(r.get(c)) for c in param_cols if _clean(r.get(c)) is not None}
@@ -937,14 +1153,14 @@ def _ingest_rancm_params(sheet: "rancm_reader.RancmSheet", wb_id: str, user_id: 
         cell_name = None
         if index is not None:
             info = (index.resolve_lte(parsed["enb_id"], parsed["cell_id"])
-                    if network == "LTE"
+                    if row_network == "LTE"
                     else index.resolve_nr(parsed["mcc"], parsed["mnc"],
                                           parsed["gnb_id"], parsed["cell_id"]))
             if info:
                 cell_name = info.get("cell_name")
         if cell_name:
             cell_names.add(cell_name)
-        if network == "LTE":
+        if row_network == "LTE":
             keys.append(("LTE", (parsed["enb_id"], parsed["cell_id"])))
         else:
             keys.append(("NR", (parsed["mcc"], parsed["mnc"],
@@ -952,7 +1168,7 @@ def _ingest_rancm_params(sheet: "rancm_reader.RancmSheet", wb_id: str, user_id: 
         rows.append({
             "workbook_id": wb_id, "user_id": user_id, "city": city, "operator": operator,
             "cell_name": cell_name, "site_id": parsed["enb_id"] or parsed["gnb_id"],
-            "cell_id": parsed["cell_id"], "network_type": network,
+            "cell_id": parsed["cell_id"], "network_type": row_network,
             "enb_id": parsed["enb_id"], "gnb_id": parsed["gnb_id"],
             "mcc": parsed["mcc"], "mnc": parsed["mnc"],
             "ne_type": parsed["ne_type"], "ldn": parsed["ldn"],
@@ -1317,15 +1533,7 @@ def _bulk_insert(model, rows: List[Dict[str, Any]]) -> None:
     with SessionLocal() as db:
         db.bulk_insert_mappings(model, rows)
         db.commit()
-    # 同批写一份独立库：后续删除可退化为删文件（O(1)），主表行仍保留供当前查询
-    workbook_id = rows[0].get("workbook_id")
-    if workbook_id:
-        try:
-            from . import dataset_rows
-
-            dataset_rows.insert_rows(workbook_id, model, rows)
-        except Exception:  # noqa: BLE001
-            logger.warning("独立库写入失败 %s（忽略）", workbook_id, exc_info=True)
+    # 独立库不再随入库双写：桌面同步打包时从主库现取行快照（见 dataset_rows.snapshot_from_main）。
 
 
 # 指标长表批量插入的列序（与 StationMetricRow 模型对齐；id 自增不写）
@@ -1344,7 +1552,8 @@ def _bulk_insert_metrics_fast(merged: pd.DataFrame, model) -> None:
     2. SQLAlchemy bulk_insert_mappings 逐行 ORM 开销 → 原生 sqlite3 executemany；
     3. 随机序插入在 8 索引下 B-tree 页分裂严重（≈3000 行/秒）→ 按最大覆盖索引
        (cell_name, granularity, metric_time) 排序后顺序写（≈8000+ 行/秒）。
-    独立库双写保留（删除 O(1) 依赖），但独立库无索引、排序后同样受益。
+    只写主库：桌面同步快照改由打包时从主库现取（dataset_rows.snapshot_from_main），
+    不再随入库常驻独立库；不缓存全部批次避免内存峰值。
     """
     if merged.empty:
         return
@@ -1356,15 +1565,11 @@ def _bulk_insert_metrics_fast(merged: pd.DataFrame, model) -> None:
         frame = frame.sort_values(sort_keys, kind="mergesort")
     arr = frame.to_numpy(dtype=object)
     arr[pd.isna(arr)] = None
-    # 主库原生连接：datetime → ISO 字符串（sqlite3 默认适配器已弃用，显式转换
-    # 与 ORM 存储口径一致）；独立库走 SQLAlchemy，保留 datetime 对象由其适配。
+    # datetime → ISO 字符串（sqlite3 默认适配器已弃用，显式转换与 ORM 存储口径一致）
     ti = cols.index("metric_time") if "metric_time" in cols else None
     placeholders = ", ".join("?" * len(cols))
     insert_sql = f"INSERT INTO {model.__tablename__} ({', '.join(cols)}) VALUES ({placeholders})"
 
-    from . import dataset_rows
-
-    workbook_id = str(arr[0][cols.index("workbook_id")])
     # 从当前引擎取库路径（测试会 monkeypatch 引擎到 tmp 库，不能写死生产路径）
     from app.core import database as _db_module
     main_path = Path(_db_module.engine.url.database)
@@ -1389,7 +1594,8 @@ def _bulk_insert_metrics_fast(merged: pd.DataFrame, model) -> None:
         try:
             # 逐批构造+写入（不预构造全部批次：611 万行元组会再占 ~2GB 内存，
             # 服务有 MemoryMax=2G 限制，曾触发 swap 抖动拖慢全库）。
-            # 批间 sleep 让出 GIL 与数据库写窗口，避免其它请求饿死。
+            # 不再批间 sleep：ingest_file 统一串行锁保证后台解析不并发写库，
+            # sleep 只增加 200 万行级导入的墙钟时间，不再有让出写窗口的必要。
             for start in range(0, len(arr), _BATCH):
                 chunk = arr[start:start + _BATCH]
                 if ti is not None:
@@ -1407,26 +1613,13 @@ def _bulk_insert_metrics_fast(merged: pd.DataFrame, model) -> None:
                     batch = [tuple(row) for row in chunk]
                 con.executemany(insert_sql, batch)
                 con.commit()
-                time.sleep(0.01)
         finally:
             if drop_indexes:
                 for name, sql in saved_idx:
                     con.execute(sql)
                     con.commit()
-                    time.sleep(0.05)
     finally:
         con.close()
-
-    # 独立库双写（无索引，WAL+NORMAL 已在 dataset_rows 引擎设置）：
-    # 主库写完后再写，用原始 datetime 对象（SQLAlchemy DateTime 适配器要求非字符串）。
-    try:
-        for start in range(0, len(arr), _BATCH):
-            chunk = arr[start:start + _BATCH]
-            dataset_rows.insert_rows(
-                workbook_id, model, [dict(zip(cols, row)) for row in chunk])
-            time.sleep(0.01)
-    except Exception:  # noqa: BLE001
-        logger.warning("独立库写入失败 %s（忽略）", workbook_id, exc_info=True)
 
 
 def _wb_summary(wb: Workbook) -> Dict[str, Any]:

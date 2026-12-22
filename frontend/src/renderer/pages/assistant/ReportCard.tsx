@@ -1,13 +1,18 @@
 /**
  * 诊断报告卡：按固定槽位分段渲染，证据可展开；配色仅用主题语义 token。
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { FileText, Table2, BellRing, Activity, ListChecks, Download, MapPin } from 'lucide-react'
-import { assistantApi, type DiagnosisReport } from '../../services/api'
+import { FileText, Table2, BellRing, Activity, ListChecks, ListTree, MapPin } from 'lucide-react'
+import { assistantApi, imApi, type DiagnosisReport, type NearbyMapResponse } from '../../services/api'
+import { buildSharedReportUrl, getShareBaseUrl } from '../../services/shareLink'
+import { useToastStore } from '../../store/toastStore'
+import { ImForwardDialog } from '../../components/Im/ImForwardDialog'
 import { ChartRenderer } from './Charts'
-import { MiniMap } from './MiniMap'
+import { MiniMap, type MapViewState } from './MiniMap'
 import { PlanningSection } from './PlanningSection'
+import { AssessmentSection } from './AssessmentSection'
+import { ReportActions } from './ReportActions'
 import {
   captureReportSnapshots, comparisonSymbol, exportReportPdf, exportReportWord,
 } from './ReportExport'
@@ -26,7 +31,8 @@ function Section({ title, icon, children, defaultOpen = false }: {
 }
 
 /** KPI 数值展示：百分比加 %、计数去单位，统一保留 2 位小数 */
-function formatKpiValue(row: { value: number; unit?: string }): string {
+function formatKpiValue(row: { value: number | null | undefined; unit?: string }): string {
+  if (row.value === null || row.value === undefined) return '—'
   const v = Number(row.value)
   if (!Number.isFinite(v)) return String(row.value)
   const text = v.toFixed(2)
@@ -34,6 +40,55 @@ function formatKpiValue(row: { value: number; unit?: string }): string {
   if (unit === 'percent' || unit === '%') return `${text}%`
   if (['count', '个', '条', '次'].includes(unit) || !unit) return text
   return `${text}${row.unit}`
+}
+
+/** 规则证据沿用指标元数据的 percent 单位，展示时统一为 % */
+function formatEvidenceUnit(unit?: string): string {
+  const normalized = (unit || '').trim().toLowerCase()
+  return normalized === 'percent' || normalized === '%' ? '%' : unit || ''
+}
+
+/** 规则证据：百分比保留 2 位小数，0/100 显示为整数，其余单位原样。 */
+function formatEvidenceValue(value: unknown, unit?: string): string {
+  const normalized = (unit || '').trim().toLowerCase()
+  const numeric = Number(value)
+  if ((normalized === 'percent' || normalized === '%') && Number.isFinite(numeric)) {
+    if (numeric === 0 || numeric === 100) return `${numeric}%`
+    return `${numeric.toFixed(2)}%`
+  }
+  return `${value ?? ''}${formatEvidenceUnit(unit)}`
+}
+
+/** 关键性能指标按日横向展开：行=指标，列=日期，末列=窗口汇总 */
+function kpiDailyTable(kpi: DiagnosisReport['kpi'], t: (key: string) => string) {
+  const metrics = kpi?.rows || []
+  const trend = kpi?.trend || []
+  const dates = trend.map(row => String(row?.['时间(日)'] ?? '')).filter(Boolean)
+  const valueHeader = t('assistant.reportKpiValue')
+  if (!dates.length) {
+    return {
+      headers: [t('assistant.reportKpiMetric'), valueHeader],
+      rows: metrics.map(row => [row.name, formatKpiValue(row)]),
+    }
+  }
+  const byDate = new Map(trend.map(row => [String(row['时间(日)']), row]))
+  const dateHeaders = dates.map(date => {
+    const interval = byDate.get(date)?.['忙时时段']
+    // 忙时段由后端给出（如 16:00-17:00），表头只展示起始时间，兼容 - / ~ 两种分隔符
+    const start = interval ? String(interval).split(/[-~～]/)[0].trim() : ''
+    return start ? `${date} ${start}` : date
+  })
+  return {
+    headers: [t('assistant.reportKpiMetric'), ...dateHeaders, valueHeader],
+    rows: metrics.map(row => [
+      row.name,
+      ...dates.map(date => formatKpiValue({
+        value: byDate.get(date)?.[row.metric_id] as number | undefined,
+        unit: row.unit,
+      })),
+      formatKpiValue(row),
+    ]),
+  }
 }
 
 /** 结论按句末标点/换行拆段，避免长句挤成一整块 */
@@ -74,12 +129,36 @@ function DataTable({ headers, rows }: {
   )
 }
 
-export function ReportCard({ report }: { report: DiagnosisReport }) {
+export function ReportCard({ report, initialGranularity, initialMapView,
+  initialNetworkTypes, initialNearbyData, stickyHeader }: {
+  report: DiagnosisReport
+  initialGranularity?: 'busy_hour' | 'day'
+  initialMapView?: MapViewState | null
+  initialNetworkTypes?: Record<string, boolean> | null
+  initialNearbyData?: NearbyMapResponse | null
+  /** 独立浏览报告中冻结标题行，并填满顶部间隙 */
+  stickyHeader?: boolean
+}) {
   const { t } = useTranslation()
+  const toast = useToastStore(s => s.show)
   const rootRef = useRef<HTMLDivElement>(null)
   const [exporting, setExporting] = useState(false)
+  const [shareBusy, setShareBusy] = useState(false)
+  const [shareMessage, setShareMessage] = useState('')
+  const [forwardOpen, setForwardOpen] = useState(false)
+  const [conversations, setConversations] = useState<any[]>([])
+  const [shareLink, setShareLink] = useState('')
+  const [shareToken, setShareToken] = useState('')
   const [granularity, setGranularity] = useState<'busy_hour' | 'day'>(
-    report.kpi?.granularity === 'day' ? 'day' : 'busy_hour')
+    initialGranularity ?? (report.kpi?.granularity === 'day' ? 'day' : 'busy_hour'))
+  // 视野只作为分享快照的采集值：若用 state 回传给 MiniMap 的 initialView，
+  // moveend → setView 会形成回环，用户一拖动地图就被重置，表现为无法平移。
+  const mapViewRef = useRef<MapViewState | null>(initialMapView ?? null)
+  const nearbyDataRef = useRef<NearbyMapResponse | null>(initialNearbyData ?? null)
+  const onNearbyData = useCallback((data: NearbyMapResponse) => { nearbyDataRef.current = data }, [])
+  const [networkTypes, setNetworkTypes] = useState<Record<string, boolean>>(
+    initialNetworkTypes ?? { LTE: true, NR: true })
+  const onMapViewChange = useCallback((view: MapViewState) => { mapViewRef.current = view }, [])
   const [kpiOverride, setKpiOverride] = useState<DiagnosisReport['kpi']>()
   const [switchingKpi, setSwitchingKpi] = useState(false)
   const [granularityError, setGranularityError] = useState(false)
@@ -92,10 +171,10 @@ export function ReportCard({ report }: { report: DiagnosisReport }) {
   const hits = findings.filter(f => f.status === 'hit')
 
   useEffect(() => {
-    setGranularity(report.kpi?.granularity === 'day' ? 'day' : 'busy_hour')
+    setGranularity(initialGranularity ?? (report.kpi?.granularity === 'day' ? 'day' : 'busy_hour'))
     setKpiOverride(undefined)
     setGranularityError(false)
-  }, [report.report_id, report.cell_name, report.kpi?.granularity])
+  }, [report.report_id, report.cell_name, report.kpi?.granularity, initialGranularity])
 
   const switchGranularity = async (next: 'busy_hour' | 'day') => {
     if (next === granularity || switchingKpi || !report.cell_name) return
@@ -130,23 +209,103 @@ export function ReportCard({ report }: { report: DiagnosisReport }) {
     }
   }
 
+  const createShareLink = async () => {
+    if (!report.report_id) throw new Error('报告尚未保存')
+    const res = await assistantApi.publishReportShare(report.report_id, report, {
+      map_view: mapViewRef.current,
+      kpi_granularity: granularity,
+      network_types: networkTypes,
+      nearby_map: nearbyDataRef.current,
+    })
+    setShareToken(res.token)
+    return buildSharedReportUrl(res.token, await getShareBaseUrl())
+  }
+
+  const copyText = async (text: string): Promise<boolean> => {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text)
+        return true
+      } catch { /* 无剪贴板权限时退回手工复制 */ }
+    }
+    try {
+      const input = document.createElement('textarea')
+      input.value = text
+      document.body.appendChild(input)
+      input.select()
+      const copied = document.execCommand('copy')
+      input.remove()
+      return copied
+    } catch {
+      return false
+    }
+  }
+
+  const copyShareLink = async () => {
+    setShareBusy(true)
+    setShareMessage('')
+    try {
+      const link = await createShareLink()
+      setShareLink(link)
+      const copied = await copyText(link)
+      setShareMessage(copied ? t('assistant.shareLinkCopied') : link)
+      if (copied) toast(t('assistant.shareLinkCopied'))
+    } catch (error) {
+      console.error('[ReportCard] 生成分享链接失败', error)
+      setShareMessage(t('assistant.shareLinkFailed'))
+      toast(t('assistant.shareLinkFailed'))
+    } finally {
+      setShareBusy(false)
+    }
+  }
+
+  const openForward = async () => {
+    setShareBusy(true)
+    setShareMessage('')
+    try {
+      const link = await createShareLink()
+      setShareLink(link)
+      const res = await imApi.conversations()
+      setConversations(res?.data?.items || [])
+      setForwardOpen(true)
+    } catch (error) {
+      console.error('[ReportCard] 分享给成员失败', error)
+      setShareMessage(t('assistant.shareLinkFailed'))
+      toast(t('assistant.shareLinkFailed'))
+    } finally {
+      setShareBusy(false)
+    }
+  }
+
+  const confirmForward = async (ids: number[]) => {
+    let ok = true
+    const payload = {
+      report_id: report.report_id,
+      cell_name: report.cell_name || '',
+      ...(shareToken ? { share_token: shareToken } : {}),
+    }
+    for (const id of ids) {
+      try {
+        await imApi.send(id, {
+          kind: 'diagnosis_report', content_text: JSON.stringify(payload),
+        })
+      } catch {
+        ok = false
+      }
+    }
+    return ok
+  }
+
   return (
-    <div ref={rootRef} className="mt-2 space-y-2 rounded-lg border border-primary/30 bg-background/40 p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
+    <div ref={rootRef} className={`space-y-2 rounded-lg border border-primary/30 bg-background/40 p-3 ${stickyHeader ? '' : 'mt-2'}`}>
+      <div className={`flex flex-wrap items-center justify-between gap-2 pr-8 ${
+        stickyHeader ? 'sticky top-0 z-20 -mx-3 -mt-3 mb-2 border-b border-border bg-background/95 px-3 py-2 backdrop-blur' : ''}`}>
         <div className="text-sm font-medium text-foreground">
-          {t('assistant.reportTitle')}：{report.cell_name} · {window.start || '—'} ~ {window.end || '—'}
-          {report.report_id ? <span className="ml-2 opacity-60">#{report.report_id}</span> : null}
+          {t('assistant.reportTitle')}：{report.cell_name}
         </div>
-        <div className="flex gap-1.5">
-          <button onClick={() => doExport('word')} disabled={exporting}
-            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary disabled:opacity-50">
-            <Download size={12} /> {t('assistant.exportWord')}
-          </button>
-          <button onClick={() => doExport('pdf')} disabled={exporting}
-            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary hover:text-primary disabled:opacity-50">
-            <Download size={12} /> {t('assistant.exportPdf')}
-          </button>
-        </div>
+        <ReportActions shareBusy={shareBusy} exporting={exporting}
+          onForward={() => { void openForward() }} onCopyLink={() => { void copyShareLink() }}
+          onExport={kind => { void doExport(kind) }} />
       </div>
 
       <Section title={t('assistant.reportIdentity')} icon={<FileText size={14} />}>
@@ -159,7 +318,10 @@ export function ReportCard({ report }: { report: DiagnosisReport }) {
           />
         ) : <div>{identity.message || t('assistant.noData')}</div>}
         {identity.found && report.cell_name && (
-          <MiniMap cellName={report.cell_name} />
+          <MiniMap cellName={report.cell_name} initialView={initialMapView ?? null}
+            initialNetworkTypes={networkTypes} onNetworkTypesChange={setNetworkTypes}
+            initialNearbyData={initialNearbyData ?? null} onNearbyData={onNearbyData}
+            onViewChange={onMapViewChange} />
         )}
       </Section>
 
@@ -236,18 +398,17 @@ export function ReportCard({ report }: { report: DiagnosisReport }) {
         {granularity === 'day' && (
           <div className="pb-1 text-warning-foreground">{t('assistant.kpiGranularityNote')}</div>
         )}
-        {(kpi.rows || []).length > 0 && (
-          <DataTable
-            headers={[t('assistant.reportKpiMetric'), t('assistant.reportKpiValue')]}
-            rows={(kpi.rows || []).map(row => [row.name, formatKpiValue(row)])}
-          />
-        )}
+        {(kpi.rows || []).length > 0 && <DataTable {...kpiDailyTable(kpi, t)} />}
         {(kpi.charts || []).slice(0, 6).map((chart, i) => <ChartRenderer key={i} chart={chart} />)}
         {(kpi.notes || []).map((note, i) => <div key={i} className="text-warning-foreground">{note}</div>)}
       </Section>
 
       <Section title={t('assistant.reportPlanning')} icon={<MapPin size={14} />} defaultOpen>
         <PlanningSection planning={report.planning} />
+      </Section>
+
+      <Section title={t('assistant.assessmentTitle')} icon={<ListTree size={14} />} defaultOpen>
+        <AssessmentSection assessment={report.assessment} />
       </Section>
 
       <Section title={`${t('assistant.reportFindings')}（${hits.length}）`} icon={<ListChecks size={14} />} defaultOpen>
@@ -265,7 +426,7 @@ export function ReportCard({ report }: { report: DiagnosisReport }) {
             <div key={`${f.id}-evidence`} className="whitespace-normal">
               {f.evidence.map(e => (
                 <div key={e.id}>
-                  {e.id} {e.label} {e.value}{e.unit} {comparisonSymbol(e.value, e.threshold, e.op)} {e.threshold}
+                  {e.id} {e.label} {formatEvidenceValue(e.value, e.unit)} {comparisonSymbol(e.value, e.threshold, e.op)} {e.threshold}
                 </div>
               ))}
             </div>,
@@ -299,6 +460,12 @@ export function ReportCard({ report }: { report: DiagnosisReport }) {
           </div>
         )}
       </Section>
+      {(report.narrative?.notes || []).map((note, i) => (
+        <div key={i} className="text-warning-foreground">{note}</div>
+      ))}
+      {shareMessage && <div className="text-xs text-muted-foreground">{shareMessage}</div>}
+      <ImForwardDialog open={forwardOpen} conversations={conversations} count={1}
+        onClose={() => setForwardOpen(false)} onConfirm={confirmForward} />
     </div>
   )
 }

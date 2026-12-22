@@ -202,13 +202,30 @@ def fast_destination(lat: float, lng: float, azimuth_deg: float, distance_m: flo
     return lat + dlat, lng + dlng
 
 
+def adaptive_arc_points(beamwidth_deg: float, radius_m: float, max_points: int) -> int:
+    """按弧线最大弓高误差 ≤1m 求最少分段数，钳制在 [4, max_points]。
+
+    弓高 = r*(1-cos(θ/2))，θ = 波瓣角/n；反解 n 使弓高不超过 1m。
+    地图比例尺下 1m 偏差不可见，避免为小半径扇区写无意义的密集顶点。
+    """
+    beam = math.radians(max(1.0, float(beamwidth_deg)))
+    r = max(float(radius_m), 1.0)
+    ratio = min(0.5, 1.0 / r)
+    step = 2 * math.acos(1 - ratio)
+    if step <= 0:
+        return max_points
+    return max(4, min(max_points, math.ceil(beam / step)))
+
+
 def sector_polygon(lat: float, lng: float, azimuth: float, beamwidth: float,
-                   radius_m: float, arc_points: int = 16) -> Polygon:
+                   radius_m: float, arc_points: Optional[int] = None) -> Polygon:
     """生成扇形（楔形）多边形
     角度以正北为 0，顺时针。azimuth ± beamwidth/2 构成扇区两边界，弧线 arc_points 段。
-    默认 16 段（每扇区 18 顶点）：相比原 30 段（32 顶点）MIF 文件体积降 ~44%，
-    MapInfo 拖拽更流畅，弧线在制图比例下仍平滑。
+    未指定时按 adaptive_arc_points 自适应（上限 16）：小半径/窄波瓣少写顶点，
+    弓高误差 ≤1m，制图比例下与固定 16 段肉眼一致。
     """
+    if arc_points is None:
+        arc_points = adaptive_arc_points(beamwidth, radius_m, 16)
     half = beamwidth / 2
     start, end = azimuth - half, azimuth + half
     pts = [(lng, lat)]
@@ -222,8 +239,12 @@ def sector_polygon(lat: float, lng: float, azimuth: float, beamwidth: float,
     return Polygon(pts)
 
 
-def circle_polygon(lat: float, lng: float, radius_m: float, arc_points: int = 24) -> Polygon:
-    """生成圆形多边形（室内覆盖），圆心为 (lat, lng)、半径 radius_m，首尾闭合。"""
+def circle_polygon(lat: float, lng: float, radius_m: float, arc_points: Optional[int] = None) -> Polygon:
+    """生成圆形多边形（室内覆盖），圆心为 (lat, lng)、半径 radius_m，首尾闭合。
+    未指定时按 adaptive_arc_points 自适应（上限 24），弓高误差 ≤1m。
+    """
+    if arc_points is None:
+        arc_points = adaptive_arc_points(360.0, radius_m, 24)
     pts = []
     for i in range(arc_points):
         lat2, lng2 = fast_destination(lat, lng, 360.0 * i / arc_points, radius_m)
@@ -570,9 +591,14 @@ class LayerService:
             self._write_shapefile(gdf, out_path, style)
             return out_path
         else:
+            if output_format == "kml":
+                gdf = gdf.copy()
+                gdf.geometry = gdf.geometry.set_precision(1e-7)
             gdf.to_file(out_path, driver=DRIVER_MAP[output_format])
         if self._has_effective_style(style):
             self._apply_style(out_path, output_format, **style)
+        if output_format == "kml":
+            self._dedupe_kml_styles(out_path)
         return out_path
 
     def _write_shapefile(self, gdf: gpd.GeoDataFrame, out_path: Path,
@@ -910,6 +936,24 @@ class LayerService:
                 )
             out_path.write_text(text, encoding="utf-8")
         return out_path
+
+    @staticmethod
+    def _dedupe_kml_styles(out_path: Path) -> None:
+        """逐要素完全相同的内联 <Style> 提到 Document 层共享，Placemark 改用 <styleUrl>。
+
+        图层样式是整层统一参数，原本每个要素重复写一份（点图层还含 SVG Data URI）。
+        样式不一致时保留内联，避免误合并不同要素的样式。
+        """
+        text = out_path.read_text(encoding="utf-8")
+        style_re = re.compile(r"<Style>(.*?)</Style>", re.S)
+        matches = style_re.findall(text)
+        if len(matches) < 2 or any(s != matches[0] for s in matches[1:]):
+            return
+        shared_id = "npt-layer-style"
+        shared = f'<Style id="{shared_id}">{matches[0]}</Style>'
+        text = style_re.sub(f"<styleUrl>#{shared_id}</styleUrl>", text)
+        text = re.sub(r"(<Document[^>]*>)", rf"\1\n{shared}", text, count=1)
+        out_path.write_text(text, encoding="utf-8")
 
     def _verify_readable(self, out_path: Path, expected_rows: int, output_format: str):
         """生成后读回验证：文件可解析且行数一致，否则抛 ValueError。"""

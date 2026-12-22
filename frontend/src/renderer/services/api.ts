@@ -673,6 +673,11 @@ export const desktopLoginApi = {
     return apiClient.post('/desktop/login', data) as any
   },
 
+  /** 记住账号/Token 恢复登录态后放行启动闸门并触发一次共享同步 */
+  resumeSync: async (): Promise<ApiResponse<null>> => {
+    return apiClient.post('/desktop/resume-sync', {}) as any
+  },
+
   /** 最近一次记住的登录账号/密码（本机加密存储；没保存过返回 null） */
   getLastLogin: async (): Promise<ApiResponse<{ username: string; password: string; mode: 'shared' | 'standalone' } | null>> => {
     return apiClient.get('/desktop/last-login') as any
@@ -1784,6 +1789,17 @@ export const mapApi = {
     return apiClient.get('/map/cells')
   },
 
+  // 地名/道路搜索（后端代理百度地点建议 API，返回 BD09 坐标）
+  searchPlace: async (keyword: string, region: string = '全国'): Promise<ApiResponse<{
+    name: string
+    address: string
+    district: string
+    location: string
+    uid: string
+  }[]> & { error?: string }> => {
+    return apiClient.get('/map/place/search', { params: { keyword, region } })
+  },
+
   // 获取在线地图配置
   getOnlineConfig: async (): Promise<ApiResponse<any>> => {
     return apiClient.get('/map/online-config')
@@ -2781,6 +2797,8 @@ export interface PlanningNeighborRelations {
     relation_type?: string
     source_vendor?: string | null
     target_vendor?: string | null
+    source_frequency?: string | null
+    target_frequency?: string | null
     is_external?: boolean
     distance_km?: number
     pci?: number | null
@@ -2837,6 +2855,74 @@ export interface AssistantPlanningConfig {
   source: 'builtin' | 'override'
 }
 
+/** 根因评估的建议块：动作、会签要求、参数建议、反向监控、验证窗口与回退条件 */
+export interface AssistantAction {
+  type: string
+  text: string
+  priority: number
+  requires_joint_review: boolean
+  param?: { name: string; current: string; direction: string; max_step: string } | null
+  monitoring: string[]
+  verification_window: string
+  rollback: string
+}
+
+export interface AssistantHypothesis {
+  id: string
+  scene: string
+  label: string
+  direction: string
+  confidence: 'high' | 'medium' | 'low'
+  /** 证据编号：F/K 规则与指标、W 工参、G 告警、N 邻区、P 规划、R 基站参数 */
+  evidence: string[]
+  pending_verification: boolean
+  note?: string
+  actions: AssistantAction[]
+}
+
+export interface AssistantEvidence {
+  id: string
+  kind?: string
+  category?: string
+  label?: string
+  count?: number
+  value?: number | null
+  detail?: string
+}
+
+/** 根因评估：工参可信度、共享属性、场景画像、功率余量、证据、根因假设与数据缺口 */
+export interface AssistantAssessment {
+  found?: boolean
+  confidence?: 'high' | 'medium' | 'low'
+  confidence_label?: string
+  message?: string
+  workparam_checks?: { id: string; level: 'error' | 'warn'; check: string; message: string }[]
+  profile?: Record<string, unknown>
+  sharing?: {
+    mode?: string; mode_label?: string; operators?: string[]; plmns?: string[]
+    is_boundary?: boolean; cross_operator_neighbors?: number; co_site_operators?: string[]
+    kpi_by_plmn?: boolean
+  }
+  scene?: {
+    cover_type?: string; cover_type_label?: string; avg_site_spacing_m?: number | null
+    spacing_band?: string | null; spacing_band_label?: string | null; bandwidth?: string | null
+  }
+  power?: {
+    unit?: string; rs_power?: number | null; max_tx_power?: number | null
+    actual_tx_power?: number | null; headroom?: number | null; headroom_available?: boolean
+    tx_antenna_ports?: string | null; aau_channels?: number | null
+  }
+  evidence?: AssistantEvidence[]
+  alarms?: Record<string, unknown>
+  alarms_first?: boolean
+  params?: {
+    found?: boolean; plmns?: string[]; param_rows?: number
+    values?: Record<string, { label: string; value: string; unit: string; group?: string; symptom?: string; mixed?: boolean }>
+  }
+  hypotheses?: AssistantHypothesis[]
+  data_gaps?: { code: string; message: string }[]
+}
+
 export interface DiagnosisReport {
   ok?: boolean
   report_id?: number
@@ -2876,12 +2962,14 @@ export interface DiagnosisReport {
   neighbors?: { found?: boolean; message?: string; note?: string; rows?: Record<string, unknown>[] }
   /** 规划参数核查：PCI 复用距离/模值 + TAC 插花（几何口径） */
   planning?: AssistantPlanning
+  /** 根因评估；旧报告没有该槽位 */
+  assessment?: AssistantAssessment
   findings?: {
     id: string; rule_id: string; scene: string; severity: string; status: string; status_label: string
     threshold_status: string; evidence: { id: string; metric_id: string; label: string; value: number; unit: string; op: string; threshold: number; baseline?: unknown }[]
     root_causes: string[]; suggestions: string[]; references: string[]
   }[]
-  narrative?: { conclusion?: string; suggestions?: { text: string; evidence: string[] }[]; source?: string }
+  narrative?: { conclusion?: string; suggestions?: { text: string; evidence: string[] }[]; source?: string; notes?: string[] }
   similar_cases?: { report_id: number; cell_name: string; created_at: string; overlap: number }[]
   meta?: Record<string, unknown>
 }
@@ -2908,6 +2996,9 @@ export interface AssistantDataset {
   rowCount?: number
   granularity?: string
   timeRange?: [string, string]
+  /** 文件已解析但没有任何可入库数据：后端不落 Workbook，不能按成功提示 */
+  noData?: boolean
+  skippedFiles?: { name: string; reason: string }[]
 }
 
 /** 诊断规则条件（与后端 rule_admin 白名单一致） */
@@ -2984,6 +3075,27 @@ export const assistantApi = {
     apiClient.get(`/assistant/reports/${id}`, {
       params: fromIm ? { from_im: 1 } : undefined,
     }),
+
+  deleteReport: async (id: number): Promise<{ success: boolean; deleted: number }> =>
+    apiClient.delete(`/assistant/reports/${id}`),
+
+  deleteReports: async (ids: number[]): Promise<{
+    success: boolean; deleted: number; missing: number[]
+  }> => apiClient.post('/assistant/reports/batch-delete', { report_ids: ids }),
+
+  /** 发布报告快照（JSON + 视图状态），返回匿名分享令牌 */
+  publishReportShare: async (reportId: number, report: DiagnosisReport,
+    viewState: Record<string, unknown>): Promise<{
+      success: boolean; token: string; expires_at: string
+    }> => apiClient.post(`/assistant/reports/${reportId}/share`, {
+      report, view_state: viewState,
+    }),
+
+  /** 匿名读取分享快照；分享页在 AuthGuard 外，无需登录 */
+  getSharedReportData: async (token: string): Promise<{
+    success: boolean
+    data: { report: DiagnosisReport; view_state: Record<string, any>; expires_at: string }
+  }> => apiClient.get(`/assistant/shared/${encodeURIComponent(token)}/data`),
 
   /** 切换 KPI 口径（忙时/全天）：只重算指标槽位，规则结论不变 */
   recomputeKpi: async (payload: {

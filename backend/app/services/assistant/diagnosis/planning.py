@@ -259,7 +259,6 @@ def _check_pci(target: Dict[str, Any], cells: List[Dict[str, Any]],
         "checked_neighbors": len(others),
         "neighbor_assoc": neighbor_assoc,
         "conflicts": deduped,
-        "note": "模3 4G/5G 同查、模30 仅 NR；同站同频同模按 100m 门限",
     }
 
 
@@ -301,7 +300,7 @@ def _check_tac(target: Dict[str, Any], cells: List[Dict[str, Any]],
                 if layer_tac is None:
                     layer_note = "目标小区未落入本组任一 TAC 图层，按插花核查"
                 elif _tac_key(layer_tac) == _tac_key(target.get("tac")):
-                    layer_note = f"目标小区落入归属 TAC 图层 {layer_tac}，不做插花判定"
+                    layer_note = ""
                 else:
                     layer_note = (f"目标小区落入图层 TAC {layer_tac}，"
                                   f"与本小区 TAC {target.get('tac')} 不一致，按插花核查")
@@ -400,7 +399,7 @@ def _check_tac(target: Dict[str, Any], cells: List[Dict[str, Any]],
         "diff_tac_ratio": diff_ratio,
         "valid_neighbor_count": valid_count,
         "neighbor_tac_distribution": distribution_rows,
-        "note": f"{layer_note}；按邻区距离加权多数投票复核",
+        "note": "；".join(part for part in (layer_note, "按邻区距离加权多数投票复核") if part),
     }
 
 

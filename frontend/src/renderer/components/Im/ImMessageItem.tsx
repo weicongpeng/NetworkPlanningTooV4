@@ -395,7 +395,7 @@ function ImMessageItemBase({
         if (selectionMode) { onToggleSelect?.(message.id); return }
         onContextMenu?.(event, message)
       }}
-      className={`flex w-full gap-2 px-1 ${isMine ? 'flex-row-reverse' : 'flex-row'}
+      className={`flex w-full gap-2 px-1
         ${selectionMode ? 'rounded-lg bg-primary/5 py-0.5' : ''}
         ${selected ? 'ring-1 ring-primary/70' : ''}`}>
       {selectionMode && (
@@ -406,6 +406,8 @@ function ImMessageItemBase({
           {selected ? '✓' : ''}
         </button>
       )}
+      {/* 多选复选框固定最左，仅头像+气泡按收发方向镜像 */}
+      <div className={`flex min-w-0 flex-1 gap-2 ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
       <ImAvatar
         name={message.sender_name || initial}
         avatar={message.sender_avatar}
@@ -521,6 +523,7 @@ function ImMessageItemBase({
             <Loader2 size={10} className="animate-spin" /> {t('im.message.sending', '发送中')}
           </span>
         )}
+      </div>
       </div>
     </div>
   )

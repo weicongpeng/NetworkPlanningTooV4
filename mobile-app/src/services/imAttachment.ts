@@ -171,7 +171,8 @@ export async function uploadAttachment(
   const uploadId = started.upload_id;
   const total = started.total_chunks;
   try {
-    // 后端 write_chunk 带锁按 offset 写入，分片顺序无关；并发 3 片把公网 RTT 叠加去掉
+    // 后端 write_chunk 带锁按 offset 写入、分片顺序无关；提高并发摊薄公网 RTT 与弱网等待
+    const concurrency = Math.min(6, total);
     let nextIndex = 0;
     let done = 0;
     const worker = async () => {
@@ -190,7 +191,7 @@ export async function uploadAttachment(
         onProgress?.(Math.round((done / total) * 100));
       }
     };
-    await Promise.all(Array.from({ length: Math.min(3, total) }, () => worker()));
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
     return await imApi.attachmentComplete(uploadId);
   } catch (error) {
     if (isCancelled?.()) await imApi.attachmentCancel(uploadId);
@@ -298,6 +299,21 @@ export async function resolveImageUri(attachmentId: number, thumb: boolean): Pro
   return cachedOrDownload(attachmentId, variant, thumb, `${imageCacheDir}${attachmentId}-${variant}`);
 }
 
+/** 发送成功后把本地图片直接落入缓存，让本端气泡立即显示，不必重新下载。 */
+export async function seedImageCache(attachmentId: number, localUri: string): Promise<void> {
+  await ensureCacheDir();
+  const full = `${imageCacheDir}${attachmentId}-full`;
+  try {
+    await FileSystem.copyAsync({ from: localUri, to: full });
+    localMedia.set(variantKey(attachmentId, 'full'), full);
+    // 气泡先请求缩略图：让原图先命中缩略图 key，后台拿到真缩略图后会覆盖
+    localMedia.set(variantKey(attachmentId, 'thumb'), full);
+  } catch (e) {
+    // content:// 权限失效等情况忽略，回到正常的网络下载链路
+    console.warn('[imAttachment] seedImageCache failed', attachmentId, e);
+  }
+}
+
 /** 视频首次用签名直链边下边播，同时后台落盘；再次打开直接读本地文件。 */
 export function resolveVideoUri(attachmentId: number): Promise<string> {
   const hit = peekCachedMediaUri(attachmentId, 'video');
@@ -325,6 +341,24 @@ export async function getMediaCacheSize(): Promise<number> {
     if (info.exists && info.size) total += info.size;
   }
   return total;
+}
+
+/** 撤回消息后按附件 id 销毁媒体缓存（缩略图/全图/视频文件 + 内存映射）。 */
+export async function removeMediaCache(attachmentId: number): Promise<void> {
+  if (pendingCacheClear) await pendingCacheClear;
+  const variants: MediaVariant[] = ['thumb', 'full', 'video'];
+  // 正在下载的解析任务先等它结束，避免删完又被写回
+  const inFlight = variants
+    .map((variant) => pendingMedia.get(variantKey(attachmentId, variant)))
+    .filter((p): p is Promise<string> => !!p);
+  await Promise.allSettled(inFlight);
+  const files = [
+    `${imageCacheDir}${attachmentId}-thumb`,
+    `${imageCacheDir}${attachmentId}-full`,
+    `${imageCacheDir}${attachmentId}-video.mp4`,
+  ];
+  await Promise.all(files.map((file) => FileSystem.deleteAsync(file, { idempotent: true })));
+  variants.forEach((variant) => localMedia.delete(variantKey(attachmentId, variant)));
 }
 
 export async function clearMediaCache(): Promise<void> {

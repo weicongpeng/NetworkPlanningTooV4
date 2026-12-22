@@ -29,6 +29,8 @@ KINDS = ("direct", "auto_group", "custom_group")
 DIAGNOSIS_REPORT_KIND = "diagnosis_report"
 MESSAGE_KINDS = ("text", "image", "file", DIAGNOSIS_REPORT_KIND)
 MAX_TEXT_LENGTH = 8000
+# 匿名分享令牌与 share_link.publish 一致：token_urlsafe(18) → 24 位 URL 安全字符
+SHARE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{24}$")
 # 发出 5 分钟内可撤回；前端菜单按同一时限置灰，服务端再做权威校验
 RECALL_WINDOW_SECONDS = 300
 # 头像一律是前端裁剪到 128×128 后的 base64 data URL，限制体积避免把 data.db 撑爆
@@ -1051,10 +1053,16 @@ def send_message(db: Session, conversation_id: int, user_id: int, kind: str,
         payload = _report_payload(text_value)
         if payload is None or len(text_value) > MAX_TEXT_LENGTH:
             raise _err(400, "IM_INVALID_MESSAGE")
-        text_value = json.dumps({
+        normalized = {
             "report_id": payload["report_id"],
             "cell_name": str(payload.get("cell_name") or "").strip()[:120],
-        }, ensure_ascii=False)
+        }
+        # 网页/桌面端分享给成员时带匿名快照令牌：非法令牌直接忽略，
+        # 老客户端/移动端只带 report_id 的消息行为完全不变。
+        token = payload.get("share_token")
+        if isinstance(token, str) and SHARE_TOKEN_RE.fullmatch(token):
+            normalized["share_token"] = token
+        text_value = json.dumps(normalized, ensure_ascii=False)
         attachment_id = None
     else:
         if not attachment_id:

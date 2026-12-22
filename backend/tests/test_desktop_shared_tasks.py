@@ -119,6 +119,24 @@ def test_upsert_and_list_are_group_scoped(temp_db):
     assert task_manager.get_shared_task_result("t-pci-1", "惠州", "电信") is None
 
 
+def test_shared_result_falls_back_to_sidecar(temp_db, tmp_path, monkeypatch):
+    """索引型任务（邻区核查等）只写 sidecar，共享结果接口必须能回退读到。"""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "OUTPUT_DIR", str(tmp_path), raising=False)
+    payload = {"summary": {"cellCount": 1}}
+    task_manager._write_result_sidecar("t-neighbor-check-1", payload)
+    task_manager.upsert_shared_task(
+        {"task_id": "t-neighbor-check-1", "task_type": "neighbor_check",
+         "status": "completed", "created_at": "2026-12-15T10:00:00"},
+        city="河源", operator="联通",
+    )
+    assert task_manager.get_shared_task_result(
+        "t-neighbor-check-1", "河源", "联通") == payload
+    assert task_manager.get_shared_task_result(
+        "t-neighbor-check-1", "惠州", "电信") is None
+
+
 def test_upsert_rejects_apply_tasks(temp_db):
     """应用类任务绑定本机工参，不参与同组共享。"""
     with pytest.raises(ValueError):
@@ -343,6 +361,64 @@ def _patch_cloud(monkeypatch_, cloud, manifest_items, uploads=None, deletes=None
     monkeypatch_.setattr(cloud, "upload_shared_task", _upload)
     monkeypatch_.setattr(cloud, "delete_shared_task", lambda tid: server["deletes"].append(tid) or {"deleted": True})
     return server
+
+
+def test_sync_tasks_pushes_indexed_task_from_sidecar(desktop_task_env, temp_db, monkeypatch):
+    """邻区核查等索引型任务 result_json 为空，桌面 push 必须从 sidecar 读结果上行。"""
+    sync = desktop_task_env
+    from app.services import desktop_cloud_client as cloud
+
+    uploaded: dict = {}
+
+    def _upload(task, result=None):
+        uploaded[task["task_id"]] = result
+        return {"task_id": task["task_id"]}
+
+    monkeypatch.setattr(cloud, "shared_tasks_manifest", lambda: {"items": [], "total": 0})
+    monkeypatch.setattr(cloud, "upload_shared_task", _upload)
+
+    db = temp_db()
+    try:
+        db.add(TaskResult(
+            task_id="t-nc-sidecar", task_type="neighbor_check", task_name="5G邻区核查",
+            user_name="pwc", status="completed", progress=100.0,
+            created_at="2026-12-19T23:17:00", completed_at="2026-12-19T23:19:00",
+            result_json=None, origin="local", city="河源", operator="电信",
+        ))
+        db.commit()
+    finally:
+        db.close()
+
+    expected = {"results": {"none": [{"aCellKey": "NR:460_01_7905883_1"}]}}
+    task_manager._write_result_sidecar("t-nc-sidecar", expected)
+
+    summary = sync.sync_tasks("河源", "电信")
+    assert summary["pushed"] == 1
+    assert uploaded["t-nc-sidecar"] == expected
+
+
+def test_upsert_indexed_task_externalizes_result_and_notifies(temp_db, monkeypatch):
+    """服务端收到索引型大结果后写 sidecar、清空 result_json，并广播 tasks_changed。"""
+    notified = []
+    monkeypatch.setattr(
+        task_manager, "_notify_tasks_changed",
+        lambda city, operator, task_id="": notified.append((city, operator, task_id)),
+    )
+    payload = {"results": {"missing": [{"bCellKey": "NR:460_01_7906632_1"}]}}
+    task_manager.upsert_shared_task(
+        {"task_id": "t-nc-notify", "task_type": "neighbor_check", "user_name": "pwc",
+         "status": "completed", "created_at": "2026-12-19T23:17:00", "result": payload},
+        city="河源", operator="电信",
+    )
+    db = temp_db()
+    try:
+        row = db.query(TaskResult).filter(TaskResult.task_id == "t-nc-notify").first()
+        assert row.result_json is None  # 大结果不落巨型 TEXT
+        assert row.summary_json is not None
+    finally:
+        db.close()
+    assert task_manager.get_shared_task_result("t-nc-notify", "河源", "电信") == payload
+    assert notified == [("河源", "电信", "t-nc-notify")]
 
 
 def test_sync_tasks_prunes_pushed_local_task_deleted_remotely(desktop_task_env, temp_db):

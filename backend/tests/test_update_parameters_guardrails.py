@@ -74,13 +74,13 @@ def _write_current_csv(current_dir, rows):
     return path
 
 
-def _new_excel_values(new_file_id, *, col: str):
+def _new_excel_values(new_file_id, *, col: str, sheet: str = "LTE Project Parameters"):
     from app.core.config import settings
 
     path = settings.DATA_DIR / new_file_id / "original.xlsx"
     wb = openpyxl.load_workbook(path, read_only=True)
     try:
-        ws = wb["LTE Project Parameters"]
+        ws = wb[sheet]
         header = [str(c).strip().split("\n")[0] if c else "" for c in
                   next(ws.iter_rows(min_row=1, max_row=1, values_only=True))]
         idx = header.index(col)
@@ -288,3 +288,130 @@ def test_repair_dataset_noop_outside_desktop_shared():
 
     assert settings.NPT_DESKTOP is False
     assert sync.repair_dataset("d1")["repaired"] is False
+
+
+# ---------------------------------------------------------------- 新增字段映射
+
+LTE_MAPPED_HEADER = LTE_HEADER + [
+    "小区参考信号功率", "小区下行系统频域带宽", "小区上行系统频域带宽",
+    "根序列索引", "小区实际传输功率", "小区最大传输功率",
+    "基站发射天线端口数", "基站接收天线端口数",
+]
+
+
+def _write_lte_mapped_full_params():
+    from app.core.config import settings
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "LTE Project Parameters"
+    ws.append(LTE_MAPPED_HEADER)
+    ws.append([])
+    ws.append([])
+    ws.append(["1001", "1", "A-1", None, 113.0, 23.0, 1] + [None] * 8)
+    wb.save(settings.DATA_DIR / FULL_ID / "original.xlsx")
+    wb.close()
+
+
+def _write_lte_mapped_csv(current_dir):
+    import pandas as pd
+
+    pd.DataFrame([{
+        "eNBId": "1001", "cellLocalId": "1",
+        "cpSpeRefSigPwr": -93.5,
+        "bandWidth": 4,
+        "rootSequenceIndex": 12,
+        "cpTransPwr": 43.2,
+        "maxCPTransPwr": 46,
+        "antMapDlSeq": 2,
+        "antMapUlSeq": 1,
+    }]).to_csv(
+        current_dir / "LTE_SDR_CellInfo_20260101000000.csv", index=False
+    )
+
+
+def test_lte_mapped_fields_written_including_shared_bandwidth(update_env):
+    """现网 4G 的 bandWidth 同时写入全量工参的下行/上行频域带宽两列。"""
+    _write_lte_mapped_full_params()
+    _write_lte_mapped_csv(update_env["current_dir"])
+
+    result = data_service.update_parameters(FULL_ID, CUR_ID, username="u", user_id=1)
+
+    assert result["stats"]["LTE"]["matched"] == 1
+    expected = {
+        "小区参考信号功率": -93.5,
+        "小区下行系统频域带宽": 4,
+        "小区上行系统频域带宽": 4,
+        "根序列索引": 12,
+        "小区实际传输功率": 43.2,
+        "小区最大传输功率": 46,
+        "基站发射天线端口数": 2,
+        "基站接收天线端口数": 1,
+    }
+    for col, value in expected.items():
+        assert _new_excel_values(result["newFileId"], col=col)[0] == value
+
+
+NR_MAPPED_HEADER = NR_HEADER + [
+    "物理小区识别码", "根序列索引", "逻辑根索引长度",
+    "下行bandwidth标识", "下行CarrierFrequency",
+    "AAU信道数", "小区最大配置功率", "小区实际配置功率", "小区参考功率",
+]
+
+
+def _write_nr_mapped_full_params():
+    from app.core.config import settings
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "NR Project Parameters"
+    ws.append(NR_MAPPED_HEADER)
+    ws.append([])
+    ws.append([])
+    ws.append(["N1-站A-2", 7906604, 2, "站A", 114.5, 23.6, 460, "01",
+               "7906604-2", 30, 30, 1, 123] + [None] * 8)
+    wb.save(settings.DATA_DIR / FULL_ID / "original.xlsx")
+    wb.close()
+
+
+def _write_nr_mapped_csv(current_dir):
+    import pandas as pd
+
+    pd.DataFrame([{
+        "gNBId": 7906604, "cellLocalId": 2, "plmn": "460-01",
+        "CellName": "N1-站A-2",
+        "l839": 291,
+        "prachRootSequenceIndex": "l839",
+        "carrierBandwidth": 100,
+        "frequency": 3450.0,
+        "aauChannel": 64,
+        "configuredMaxTxPower": 460,
+        "maximumTransmissionPower": 432,
+        "powerPerRERef": 400,
+    }]).to_csv(
+        current_dir / "NR_CellInfo_20260101000000.csv", index=False, encoding="gbk"
+    )
+
+
+def test_nr_mapped_fields_written(update_env):
+    """现网 5G 的功率/信道等映射字段写入全量工参（含与 4G 同名的 maximumTransmissionPower）。"""
+    _write_nr_mapped_full_params()
+    _write_nr_mapped_csv(update_env["current_dir"])
+
+    result = data_service.update_parameters(FULL_ID, CUR_ID, username="u", user_id=1)
+
+    assert result["stats"]["NR"]["matched"] == 1
+    expected = {
+        "根序列索引": 291,
+        "逻辑根索引长度": "l839",
+        "下行bandwidth标识": 100,
+        "下行CarrierFrequency": 3450.0,
+        "AAU信道数": 64,
+        "小区最大配置功率": 460,
+        "小区实际配置功率": 432,
+        "小区参考功率": 400,
+    }
+    for col, value in expected.items():
+        assert _new_excel_values(
+            result["newFileId"], col=col, sheet="NR Project Parameters"
+        )[0] == value

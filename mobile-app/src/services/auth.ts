@@ -179,6 +179,17 @@ function extractError(e: any, fallback: string): Error {
 
 // ==================== 业务 API ====================
 
+const LOGIN_TIMEOUT_MS = 12000;
+
+/** RN 上 axios 的 timeout 在 DNS/连接阶段可能不触发，用显式超时兜底并给出可排查的提示。 */
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error(message)), ms)),
+  ]);
+}
+
 /**
  * 登录
  * 请求体：{ username, password, client_type: 'app' }
@@ -187,11 +198,16 @@ function extractError(e: any, fallback: string): Error {
 export async function login(username: string, password: string): Promise<AuthResponse> {
   try {
     console.log('[Auth] login →', username, 'client_type=app');
-    const resp = await client.post<BackendEnvelope<AuthResponse>>('/auth/login', {
-      username,
-      password,
-      client_type: 'app',  // 关键字段：后端用于区分客户端类型
-    });
+    const baseURL = await getEffectiveApiUrl();
+    const resp = await withTimeout(
+      client.post<BackendEnvelope<AuthResponse>>('/auth/login', {
+        username,
+        password,
+        client_type: 'app',  // 关键字段：后端用于区分客户端类型
+      }),
+      LOGIN_TIMEOUT_MS,
+      `连接后端超时（${baseURL}），请检查网络或到「我的 → 后端地址设置」核对地址`,
+    );
     const payload = pickAuthPayload(resp.data);
     if (!payload.token) throw new Error('登录成功但未返回 token');
     await setToken(payload.token);
@@ -258,35 +274,36 @@ export async function fetchMe(): Promise<AuthUser> {
 
 /**
  * 退出登录
- * 1) 调用后端 /api/v1/auth/logout（带当前 token），让后端立即将会话标记为已登出
- * 2) 不管后端是否成功，清除本地 token + user
- *
- * 失败兜底：后端调用失败不阻塞本地清理，5 分钟后后端也会通过 last_activity 自动判定离线
+ * 1) 先清本地 token + user：网络不通时后端请求可能长时间挂起，绝不能让它卡住退出
+ * 2) 后端 /auth/logout 仅作会话通知，后台尽力而为，失败/超时都不影响本地退出
  */
 export async function logout(): Promise<void> {
+  const token = await getToken();
+  await clearToken();
+  await clearStoredUser();
+  if (token) void notifyServerLogout(token);
+}
+
+const LOGOUT_TIMEOUT_MS = 3000;
+
+async function notifyServerLogout(token: string): Promise<void> {
   try {
-    const token = await getToken();
-    if (token) {
-      // 调用后端登出接口，立即标记为离线
-      // 注：不使用全局 apiClient，避免和 apiService 的业务接口混在一起；走独立 client
-      const baseURL = await getEffectiveApiUrl();
-      await fetch(`${baseURL}/auth/logout`, {
+    const baseURL = await getEffectiveApiUrl();
+    await Promise.race([
+      fetch(`${baseURL}/auth/logout`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-Client': 'app',
           'Authorization': `Bearer ${token}`,
         },
-      }).catch((e) => {
-        console.warn('[Auth] 后端 logout 调用失败（不影响本地清理）:', e?.message);
-      });
-    }
-  } catch (e) {
-    console.warn('[Auth] logout 异常:', e);
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('logout timeout')), LOGOUT_TIMEOUT_MS)),
+    ]);
+  } catch (e: any) {
+    console.warn('[Auth] 后端 logout 通知失败（不影响本地退出）:', e?.message);
   }
-  // 无论后端调用结果如何，都清本地
-  await clearToken();
-  await clearStoredUser();
 }
 
 /**

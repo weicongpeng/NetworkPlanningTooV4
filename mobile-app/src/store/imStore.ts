@@ -2,10 +2,10 @@
 import { create } from 'zustand';
 import { AppState } from 'react-native';
 
-import { imApi, clearSignedAttachmentCache } from '../services/imApi';
+import { imApi, clearSignedAttachmentCache, clearSignedAttachmentUrls } from '../services/imApi';
 import { imWebSocket } from '../services/imWebSocket';
 import { getToken, getStoredUser, type AuthUser } from '../services/auth';
-import { newClientMsgId, uploadAttachment } from '../services/imAttachment';
+import { newClientMsgId, removeMediaCache, seedImageCache, uploadAttachment } from '../services/imAttachment';
 import { loadCachedMessages, saveCachedMessages, setImCacheUser } from '../services/imMessageCache';
 import {
   presentMessageNotification, playMessageSound, requestNotificationPermission,
@@ -442,6 +442,9 @@ export const useImStore = create<ImState>((set, get) => ({
         attachment_id: uploaded.id,
         client_msg_id: clientMsgId,
       });
+      if (kind === 'image' && uploaded.id > 0) {
+        await seedImageCache(uploaded.id, attachment.uri);
+      }
       // 用发送响应直接替换乐观消息，省掉一次增量拉取；会话摘要交给后台刷新
       set((state) => ({
         messages: { ...state.messages, [id]: mergeMessages(state.messages[id] || [], [saved]) },
@@ -474,6 +477,7 @@ export const useImStore = create<ImState>((set, get) => ({
 
   recall: async (id, messageId) => {
     try {
+      const target = (get().messages[id] || []).find((m) => m.id === messageId);
       await imApi.recall(id, messageId);
       const page = await imApi.messages(id, { ids: String(messageId) });
       if (page.items.length) {
@@ -481,6 +485,12 @@ export const useImStore = create<ImState>((set, get) => ({
           messages: { ...state.messages, [id]: mergeMessages(state.messages[id] || [], page.items) },
         }));
         void saveCachedMessages(id, get().messages[id] || []);
+      }
+      // 撤回即销毁：清掉该附件的本地媒体与签名直链，避免大图浏览仍能从缓存翻出已撤回图片
+      const attachmentId = target?.attachment?.id;
+      if (attachmentId && attachmentId > 0) {
+        clearSignedAttachmentUrls(attachmentId);
+        void removeMediaCache(attachmentId);
       }
       await get().refreshConversations();
     } catch (e) { set({ error: errorMessage(e) }); }

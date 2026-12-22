@@ -101,7 +101,7 @@ export const SECTOR_CONFIG: Record<NetworkType, SectorStyle> = {
     radius: 60,            // 60米（默认，会根据覆盖类型调整）
     angle: 40,             // 40度夹角（默认，会根据覆盖类型调整）
     strokeColor: '#000000',
-    strokeWidth: 1         // 边框宽度 1px（与"默认设置"面板初始值一致）
+    strokeWidth: 2         // 边框宽度 2px（与"默认设置"面板初始值一致）
   },
   NR: {
     color: '#10b981',      // 绿色
@@ -109,7 +109,7 @@ export const SECTOR_CONFIG: Record<NetworkType, SectorStyle> = {
     radius: 60,            // 60米（默认，会根据覆盖类型调整）
     angle: 40,             // 40度夹角（默认，会根据覆盖类型调整）
     strokeColor: '#000000',
-    strokeWidth: 1         // 边框宽度 1px（与"默认设置"面板初始值一致）
+    strokeWidth: 2         // 边框宽度 2px（与"默认设置"面板初始值一致）
   }
 } as const
 

@@ -13,7 +13,6 @@ import json
 import math
 import time
 import uuid
-import httpx
 
 router = APIRouter()
 
@@ -124,37 +123,45 @@ def _load_map_data_from_files(data_service, user=None) -> Dict[str, Any]:
         # 组过滤条件（管理员返回 None = 不加过滤）
         group_filter = group_sql_filter(Workbook.city, Workbook.operator, user)
 
-        # 只取该组最新的 full_params 工作簿
-        wb_query = db.query(Workbook).filter(
-            Workbook.file_type == "full_params",
-            Workbook.status == "ready"
-        )
+        # 只取该组最新的 full_params 工作簿。必须排除软删条目：删除只写 deleted_at
+        # 并清掉 Site/Sector，Workbook.status 仍是 ready，若不过滤会选中这份空工参，
+        # 地图整片空白（"列表已导入但地图不渲染"的根因之一）。
+        base_filter = [Workbook.file_type == "full_params", Workbook.deleted_at.is_(None)]
+        wb_query = db.query(Workbook).filter(*base_filter, Workbook.status == "ready")
         if group_filter is not None:
             wb_query = wb_query.filter(group_filter)
-        wb = wb_query.order_by(Workbook.created_at.desc()).first()
+        candidates = wb_query.order_by(Workbook.created_at.desc()).all()
 
-        if not wb:
-            wb_query2 = db.query(Workbook).filter(
-                Workbook.file_type == "full_params"
-            )
+        if not candidates:
+            # 兼容存量无 status 的旧工参
+            wb_query2 = db.query(Workbook).filter(*base_filter)
             if group_filter is not None:
                 wb_query2 = wb_query2.filter(group_filter)
-            wb = wb_query2.order_by(Workbook.created_at.desc()).first()
+            candidates = wb_query2.order_by(Workbook.created_at.desc()).all()
 
-        if not wb:
+        if not candidates:
             return {"sites": [], "bounds": _default_bounds(), "center": _default_center()}
 
-        data_id = wb.id
-
-        # 批量加载站点（同一 site_id 可能有重复行：历史覆盖上传曾追加写入，
-        # 保留主键最大的一行即最新一次导入的副本，避免地图重复渲染/取到旧小区）。
-        # site_id 为空的行走独立键，不能被合并成一个站点。
+        # 选中"最新且有站点行"的工参：刚导入/解析中的空壳不能压过上一份可用数据。
+        data_id: Optional[str] = None
         sites_by_id: Dict[str, Any] = {}
-        for site in db.query(Site).filter(Site.workbook_id == data_id).order_by(Site.id).all():
-            sites_by_id[site.site_id or f"__pk_{site.id}"] = site
-        sites_raw = list(sites_by_id.values())
-        if not sites_raw:
+        for wb in candidates:
+            by_id: Dict[str, Any] = {}
+            # 批量加载站点（同一 site_id 可能有重复行：历史覆盖上传曾追加写入，
+            # 保留主键最大的一行即最新一次导入的副本，避免地图重复渲染/取到旧小区）。
+            # site_id 为空的行走独立键，不能被合并成一个站点。
+            for site in db.query(Site).filter(
+                Site.workbook_id == wb.id).order_by(Site.id).all():
+                by_id[site.site_id or f"__pk_{site.id}"] = site
+            if not by_id:
+                continue
+            data_id = wb.id
+            sites_by_id = by_id
+            break
+
+        if data_id is None or not sites_by_id:
             return {"sites": [], "bounds": _default_bounds(), "center": _default_center()}
+        sites_raw = list(sites_by_id.values())
 
         # 批量加载扇区（按主键升序：同一小区有重复行时后写入的覆盖先写入的）
         sectors_raw = (
@@ -551,74 +558,18 @@ async def update_offline_path(config: OfflineMapConfig) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-# ---------- 导航路线规划代理 ----------
-
-AMAP_DIRECTION_API = "https://restapi.amap.com/v3/direction"
-AMAP_IP_LOCATION_API = "https://restapi.amap.com/v3/ip"
-
-MODE_MAP = {
-    "drive": "driving",
-    "walk": "walking",
-    "bicycling": "bicycling",
-}
+# ---------- 地图 Web 服务代理（多厂商自动降级） ----------
 
 
 @router.get("/ip-location", response_model=Dict[str, Any])
 async def get_ip_location():
-    """通过高德 IP 定位获取当前位置（兜底方案，适合室内/无 GPS 环境）
-    
-    注意：IP 定位精度较低（城市级），仅作为无法获取精确位置时的兜底。
-    精度说明：
-    - WiFi 环境：约 100m-1km
-    - 移动网络：约 1km-5km
-    - 宽带/企业网络：可能不准
+    """通过 IP 定位获取当前位置（兜底方案，适合室内/无 GPS 环境）。
+
+    高德 → 腾讯 → 百度依次尝试，额度超限/鉴权失败自动降级；坐标统一为 GCJ02。
+    IP 定位精度为城市级，仅作为无法获取精确位置时的兜底。
     """
-    params = {
-        "key": settings.AMAP_API_KEY,
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(AMAP_IP_LOCATION_API, params=params)
-            data = resp.json()
-
-        if data.get("status") != "1":
-            info = data.get("info", "未知错误")
-            return {"success": False, "error": f"IP定位失败: {info}"}
-
-        # 解析返回数据
-        # 返回格式: {rectangle:"minlng,minlat,maxlng,maxlat", location:"lng,lat", ...}
-        location = data.get("location", "")
-        if not location:
-            return {"success": False, "error": "IP定位未返回坐标"}
-
-        lng, lat = location.split(",")
-        rectangle = data.get("rectangle", "")
-        accuracy = "unknown"
-        
-        if rectangle:
-            # 根据边界框估算精度
-            parts = rectangle.split(",")
-            if len(parts) == 4:
-                min_lng, min_lat, max_lng, max_lat = map(float, parts)
-                # 粗略估算精度（米）
-                accuracy = f"{int(max(abs(max_lng - min_lng) * 111000, int(abs(max_lat - min_lat) * 111000)))}m"
-
-        return {
-            "success": True,
-            "data": {
-                "lat": float(lat),
-                "lng": float(lng),
-                "accuracy": accuracy,
-                "source": "ip",
-                "city": data.get("city", ""),
-                "province": data.get("province", ""),
-            }
-        }
-    except httpx.TimeoutException:
-        return {"success": False, "error": "IP定位请求超时"}
-    except Exception as e:
-        return {"success": False, "error": f"IP定位失败: {str(e)}"}
+    from app.services.map_webservice import ip_location
+    return await ip_location()
 
 
 @router.get("/direction", response_model=Dict[str, Any])
@@ -627,51 +578,27 @@ async def get_direction(
     destination: str = Query(..., description="终点坐标 lng,lat（GCJ-02）"),
     mode: str = Query("drive", description="出行方式: drive/walk/bicycling"),
 ):
-    """代理高德路径规划API（避免在前端暴露Web Service Key）
+    """代理路径规划 API（避免在前端暴露 Web Service Key）。
 
-    参数必须使用 GCJ-02 坐标系（高德坐标系）。
-    起点/终点格式: "116.397428,39.90923"
+    高德 → 腾讯 → 百度依次尝试，额度超限/鉴权失败自动降级；返回兼容高德的 route 结构。
+    参数必须使用 GCJ-02 坐标系，起点/终点格式: "116.397428,39.90923"。
     """
-    api_mode = MODE_MAP.get(mode, "driving")
-    url = f"{AMAP_DIRECTION_API}/{api_mode}"
+    from app.services.map_webservice import direction
+    return await direction(origin, destination, mode)
 
-    params = {
-        "key": settings.AMAP_API_KEY,
-        "origin": origin,
-        "destination": destination,
-    }
-    # 仅驾车模式添加 strategy 参数（步行/骑行不支持）
-    if api_mode == "driving":
-        params["strategy"] = "0"
 
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.get(url, params=params)
-            data = resp.json()
+# ---------- 地名搜索代理 ----------
 
-        # 高德API v3 (驾车/步行): status="1" 表示成功
-        # 高德API v4 (骑行): errcode=0 表示成功
-        is_v3_success = data.get("status") == "1"
-        is_v4_success = data.get("errcode") == 0
 
-        if not is_v3_success and not is_v4_success:
-            # 优先使用v3错误格式，否则使用v4错误格式
-            info = data.get("info", data.get("errmsg", "未知错误"))
-            infocode = data.get("infocode", data.get("errcode", ""))
-            detail = f"方向规划失败: {info}"
-            if infocode:
-                detail += f" (code: {infocode})"
-            return {"success": False, "error": detail}
+@router.get("/place/search", response_model=Dict[str, Any])
+async def search_place(
+    keyword: str = Query(..., description="地名/道路/POI 关键词"),
+    region: str = Query("全国", description="检索城市范围，默认全国"),
+) -> Dict[str, Any]:
+    """代理地点搜索（避免在前端暴露服务端 AK、绕开浏览器跨域限制）。
 
-        # v3 API: 数据在 data.route 下
-        # v4 API: 数据在 data.data 下
-        if is_v4_success:
-            route_data = data.get("data", {})
-        else:
-            route_data = data.get("route", {})
-
-        return {"success": True, "data": route_data}
-    except httpx.TimeoutException:
-        return {"success": False, "error": "请求高德API超时"}
-    except Exception as e:
-        return {"success": False, "error": f"请求高德API失败: {str(e)}"}
+    百度 → 腾讯 → 高德依次尝试，额度超限/鉴权失败自动降级；
+    返回坐标统一为 GCJ02，前端显示链路无需再按厂商转换。
+    """
+    from app.services.map_webservice import search_place as search_place_with_fallback
+    return await search_place_with_fallback(keyword, region)

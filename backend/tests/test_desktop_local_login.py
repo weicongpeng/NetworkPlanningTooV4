@@ -694,6 +694,21 @@ def test_check_session_without_cloud_session_still_rechecks_license(local_env):
     assert "禁用" in state.get("license_error", "")
 
 
+def test_check_session_without_cloud_session_clears_stale_disable_error(local_env):
+    """管理员重新启用后，在线许可校验通过即清掉本机缓存的禁用提示。"""
+    (local_env.settings.LICENSE_DIR / "license.nptlic").write_text(
+        local_env.make_license(), encoding="utf-8"
+    )
+    local_env.cloud.save_state(session_jti=None, license_error="该授权已被禁用，请联系管理员")
+    local_env.monkeypatch.setattr(
+        local_env.cloud, "license_check", lambda: {"valid": True})
+
+    data = local_env.desktop_local.check_session_once()
+
+    assert data["valid"] is True
+    assert not local_env.cloud.load_state().get("license_error")
+
+
 def test_check_session_without_cloud_session_tolerates_network_error(local_env):
     """无 jti 的授权心跳遇网络故障仍按离线处理，不能误踢用户。"""
     (local_env.settings.LICENSE_DIR / "license.nptlic").write_text(

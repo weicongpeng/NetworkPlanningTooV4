@@ -41,6 +41,7 @@ from app.algorithms.neighbor_check_types import (
     build_cell_row,
     build_external_row,
     build_pair_row,
+    display_mnc,
 )
 from app.models.database import StationExternalRow, StationNeighborRow, Workbook
 from app.services.assistant.active_datasets import active_workbook_ids
@@ -366,7 +367,7 @@ class NeighborCheckService:
             return site_cell
         net = "NR" if gnb else "LTE"
         mcc = str(getattr(row, f"{side}_mcc", None) or "").strip()
-        mnc = str(getattr(row, f"{side}_mnc", None) or "").strip()
+        mnc = display_mnc(getattr(row, f"{side}_mnc", None))
         return f"{net}:{mcc}_{mnc}_{site_cell}"
 
     @staticmethod
@@ -590,13 +591,13 @@ class NeighborCheckService:
                 if network_type == "NR":
                     if row.source_gnb_id:
                         src_mcc = str(row.source_mcc or "")
-                        src_mnc = str(row.source_mnc or "")
+                        src_mnc = display_mnc(row.source_mnc)
                         item["aSiteId"] = f"NR:{src_mcc}_{src_mnc}_{row.source_gnb_id}"
                     # 外部小区主键按 External 表的目标 PLMN + 目标基站 + 小区展示
                     target_id = row.gnb_id if net == "NR" else row.enb_id
                     if target_id:
                         item["cellKey"] = (
-                            f"{net}:{row.mcc or ''}_{row.mnc or ''}_{target_id}_{row.cell_id}"
+                            f"{net}:{row.mcc or ''}_{display_mnc(row.mnc)}_{target_id}_{row.cell_id}"
                         )
                 rows.append(item)
         if not has_ext:

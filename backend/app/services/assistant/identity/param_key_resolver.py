@@ -22,6 +22,17 @@ def _get(row: Dict[str, Any], *names: str) -> Any:
     return None
 
 
+def infer_param_network(row: Dict[str, Any], fallback: str) -> str:
+    """按表头内容校正制式：有独立「小区标识」列的是 LTE（含 SDR），NR 参数表没有。
+
+    SDR 导出的 sheet 名可能不含 LTE/FDD 等关键词，单靠 sheet 名会误判成 NR，
+    导致主键走 PLMN+网元ID+LDN 末段而不是「网元ID+小区标识」。
+    """
+    if _get(row, "小区标识") is not None:
+        return "LTE"
+    return fallback
+
+
 def resolve_param_key(row: Dict[str, Any], network: str) -> Dict[str, Any]:
     """解析一行参数的小区主键。
 

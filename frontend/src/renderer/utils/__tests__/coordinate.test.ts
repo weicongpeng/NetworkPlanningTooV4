@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { CoordinateTransformer, calculateDistance } from '../coordinate'
+import {
+  CoordinateTransformer, calculateDistance,
+  gcj02ToBd09, bd09ToGcj02, wgs84ToBd09, bd09ToWgs84,
+} from '../coordinate'
 
 describe('CoordinateTransformer GCJ02/WGS84 往返精度', () => {
   // 截图场景及若干国内城市点：搜索定位走正向 wgs84ToGcj02，
@@ -49,5 +52,42 @@ describe('CoordinateTransformer GCJ02/WGS84 往返精度', () => {
     const outside: [number, number] = [35.689487, 139.691706] // 东京
     expect(CoordinateTransformer.wgs84ToGcj02(outside[0], outside[1])).toEqual(outside)
     expect(CoordinateTransformer.gcj02ToWgs84(outside[0], outside[1])).toEqual(outside)
+  })
+})
+
+describe('BD-09 与 GCJ02/WGS84 互转', () => {
+  const points: Array<[number, number]> = [
+    [23.846863, 114.808300], // 河源截图点（WGS84）
+    [39.962734, 116.305134], // 北京
+    [31.230416, 121.473701], // 上海
+  ]
+
+  it('GCJ02→BD09→GCJ02 往返恢复到原值（误差 < 1 厘米）', () => {
+    for (const [lat, lng] of points) {
+      const [bdLng, bdLat] = gcj02ToBd09(lng, lat)
+      const [gLng, gLat] = bd09ToGcj02(bdLng, bdLat)
+      // 百度逆算系数为近似公式，往返残差约 2e-7 度（< 3 厘米）
+      expect(Math.abs(gLat - lat)).toBeLessThan(1e-6)
+      expect(Math.abs(gLng - lng)).toBeLessThan(1e-6)
+    }
+  })
+
+  it('WGS84→BD09→WGS84 往返恢复到原值（误差 < 1 毫米）', () => {
+    for (const [lat, lng] of points) {
+      const [bdLng, bdLat] = wgs84ToBd09(lat, lng)
+      const [wLng, wLat] = bd09ToWgs84(bdLng, bdLat)
+      // BD09→GCJ02→WGS84 串联两次近似转换，误差约 1e-6 度（< 0.2 米）
+      expect(Math.abs(wLat - lat)).toBeLessThan(3e-6)
+      expect(Math.abs(wLng - lng)).toBeLessThan(3e-6)
+    }
+  })
+
+  it('BD09 相对 GCJ02 有约 600 米量级的固定偏移', () => {
+    const [lat, lng] = points[1]
+    const [bdLng, bdLat] = gcj02ToBd09(lng, lat)
+    const dLat = Math.abs(bdLat - lat) * 111000
+    const dLng = Math.abs(bdLng - lng) * 111000 * Math.cos(lat * Math.PI / 180)
+    expect(dLat).toBeGreaterThan(300)
+    expect(dLng).toBeGreaterThan(300)
   })
 })

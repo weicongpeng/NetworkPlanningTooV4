@@ -2,7 +2,7 @@
  * 移动端诊断报告：章节与网页端 ReportCard 一致，按窄屏改为折叠分区 + 键值行。
  */
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from 'react-native';
 
 import { useMapStore } from '../../store/mapStore';
 import MiniMap from './MiniMap';
@@ -21,7 +21,8 @@ function asText(value: any): string {
   return String(value);
 }
 
-function formatKpiValue(row: { value: number; unit?: string }): string {
+function formatKpiValue(row: { value: number | null | undefined; unit?: string }): string {
+  if (row.value === null || row.value === undefined) return '—';
   const v = Number(row.value);
   if (!Number.isFinite(v)) return asText(row.value);
   const text = v.toFixed(2);
@@ -29,6 +30,31 @@ function formatKpiValue(row: { value: number; unit?: string }): string {
   if (unit === 'percent' || unit === '%') return `${text}%`;
   if (['count', '个', '条', '次'].includes(unit) || !unit) return text;
   return `${text}${row.unit}`;
+}
+
+/** 关键性能指标按日横向展开：行=指标，列=日期，末列=窗口汇总 */
+function kpiDailyTable(kpi: DiagnosisReport['kpi']) {
+  const metrics = kpi?.rows || [];
+  const trend = kpi?.trend || [];
+  const dates = trend.map(row => String(row?.['时间(日)'] ?? '')).filter(Boolean);
+  if (!dates.length) {
+    return {
+      headers: ['指标', '值'],
+      rows: metrics.map(row => [row.name, formatKpiValue(row)]),
+    };
+  }
+  const byDate = new Map(trend.map(row => [String(row['时间(日)']), row]));
+  return {
+    headers: ['指标', ...dates, '值'],
+    rows: metrics.map((row) => [
+      row.name,
+      ...dates.map(date => formatKpiValue({
+        value: byDate.get(date)?.[row.metric_id] as number | undefined,
+        unit: row.unit,
+      })),
+      formatKpiValue(row),
+    ]),
+  };
 }
 
 function formatTime(value?: string | null): string {
@@ -79,16 +105,23 @@ function InfoLine({ label, value, colors, danger }: {
   );
 }
 
-/** 报告内表格：对齐网页端 ReportCard 的 DataTable（指标两列 / 规则命中四列）。 */
-function DataTable({ headers, rows, colors, flexWeights }: {
-  headers: string[]; rows: React.ReactNode[][]; colors: AppColors; flexWeights?: number[];
+/** 报告内表格：默认按 flex 均分；传 columnWidths 则定宽横滑、单元格不换行（同邻区关系表）。 */
+function DataTable({ headers, rows, colors, flexWeights, columnWidths }: {
+  headers: string[]; rows: React.ReactNode[][]; colors: AppColors;
+  flexWeights?: number[]; columnWidths?: number[];
 }) {
-  const cellStyle = (index: number) => ({ flex: flexWeights?.[index] ?? 1 });
-  return (
-    <View style={[styles.table, { borderColor: colors.cardBorder }]}>
+  const widths = columnWidths || [];
+  const scrollable = !!columnWidths;
+  const cellStyle = (index: number) => scrollable
+    ? { width: widths[index] ?? 120 }
+    : { flex: flexWeights?.[index] ?? 1 };
+  const minWidth = scrollable ? widths.reduce((sum, width) => sum + width, 16) : undefined;
+  const table = (
+    <View style={[styles.table, { borderColor: colors.cardBorder, minWidth }]}>
       <View style={[styles.tableHead, { backgroundColor: colors.bg }]}>
         {headers.map((header, i) => (
-          <Text key={header} style={[styles.tableHeadText, cellStyle(i), { color: colors.textMuted }]}>
+          <Text key={header} numberOfLines={scrollable ? 1 : undefined}
+            style={[styles.tableHeadText, cellStyle(i), { color: colors.textMuted }]}>
             {header}
           </Text>
         ))}
@@ -98,9 +131,10 @@ function DataTable({ headers, rows, colors, flexWeights }: {
           {row.map((cell, ci) => (
             <View key={ci} style={cellStyle(ci)}>
               {typeof cell === 'string' || typeof cell === 'number' ? (
-                <Text style={[styles.tableText, {
-                  color: ci === 0 ? colors.textSecondary : colors.textPrimary,
-                }]}>{cell}</Text>
+                <Text numberOfLines={scrollable ? 1 : undefined}
+                  style={[styles.tableText, {
+                    color: ci === 0 ? colors.textSecondary : colors.textPrimary,
+                  }]}>{cell}</Text>
               ) : cell}
             </View>
           ))}
@@ -108,6 +142,9 @@ function DataTable({ headers, rows, colors, flexWeights }: {
       ))}
     </View>
   );
+  return scrollable
+    ? <ScrollView horizontal style={styles.tableScroll} showsHorizontalScrollIndicator>{table}</ScrollView>
+    : table;
 }
 
 function IdentitySection({ identity, cellName, colors, onMapInteractionChange,
@@ -279,6 +316,7 @@ function KpiSection({ kpi, cellName, timeWindow, colors }: {
 
   if (!kpi) return <PlainText text="未导入数据" colors={colors} muted />;
   const activeKpi = override ?? kpi;
+  const kpiTable = kpiDailyTable(activeKpi);
   return (
     <>
       <View style={styles.granularityRow}>
@@ -294,10 +332,11 @@ function KpiSection({ kpi, cellName, timeWindow, colors }: {
       {activeKpi.granularity === null && <PlainText text="全粒度" colors={colors} muted />}
       {(activeKpi.rows || []).length > 0 && (
         <DataTable
-          headers={['指标', '值']}
-          rows={(activeKpi.rows || []).map(row => [row.name, formatKpiValue(row)])}
+          headers={kpiTable.headers}
+          rows={kpiTable.rows}
           colors={colors}
-          flexWeights={[2, 1]}
+          columnWidths={kpiTable.headers.map((_, i, arr) =>
+            i === 0 ? 112 : i === arr.length - 1 ? 92 : 76)}
         />
       )}
       {(activeKpi.charts || []).slice(0, 6).map((chart, i) => (
@@ -397,10 +436,6 @@ export default function DiagnosisReportView({ report, onMapInteractionChange,
           诊断报告 · {report.cell_name || '—'}
         </Text>
         <Text style={[styles.metaSub, { color: colors.textMuted }]}>
-          {formatTime(report.window?.start)} ~ {formatTime(report.window?.end)}
-          {report.report_id ? ` · #${report.report_id}` : ''}
-        </Text>
-        <Text style={[styles.metaSub, { color: colors.textMuted }]}>
           {formatTime(report.created_at)} · {report.network_type || '—'} · 命中 {hits.length} 项
         </Text>
       </View>
@@ -449,6 +484,7 @@ const styles = StyleSheet.create({
   granularityText: { fontSize: 12, fontWeight: '600' },
   granularityHint: { fontSize: 11 },
   chart: { borderWidth: 1, borderRadius: 8, padding: 8, gap: 4 },
+  tableScroll: { width: '100%' },
   table: { borderWidth: 1, borderRadius: 8, overflow: 'hidden' },
   tableHead: { flexDirection: 'row', paddingHorizontal: 8, paddingVertical: 7 },
   tableHeadText: { fontSize: 12, fontWeight: '600' },

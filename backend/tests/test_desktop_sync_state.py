@@ -440,6 +440,48 @@ def test_resolve_local_requires_explicit_force(sync_state, monkeypatch):
     assert pushed == [("ds-9", None)]
 
 
+def test_sync_once_pulls_when_no_sync_state_record(sync_state, monkeypatch):
+    """本地有数据但无 sync_state 记录（长期未登录/状态重置）→ 视为干净并按服务器版本拉取。"""
+    item = {"data_id": "ds-1", "rev": 2, "deleted": False}
+    pushed, pulled = _stub_sync_once_env(monkeypatch, sync_state, {"ds-1": {"name": "D"}}, item)
+    sync_state.save_state(datasets={})  # 无任何数据集同步记录
+
+    summary = sync_state.sync_once()
+    assert summary["conflicts"] == 0
+    assert pulled == ["ds-1"]
+    assert pushed == []
+
+
+def test_push_records_server_updated_at(sync_state, monkeypatch):
+    """上传后基线时间戳用服务器返回值，避免后续 LWW 误判。"""
+    from app.services import desktop_cloud_client as cloud
+
+    monkeypatch.setattr(settings, "NPT_DESKTOP", True)
+    sync_state.set_run_mode(sync_state.MODE_SHARED)
+    sync_state.save_state(datasets={"ds-1": {"rev": 1, "dirty": True,
+                                               "server_updated_at": "2000-01-01T00:00:00"}})
+    monkeypatch.setattr(cloud, "upload_package", lambda *_a, **_kw: {
+        "rev": 5, "updated_at": "2026-12-14T10:00:00"})
+
+    from pathlib import Path
+
+    import app.services.desktop_sync_service as svc
+    from app.services import desktop_dataset_packager as packager
+
+    class _Pkg:
+        path = sync_state.state_file().parent / "pkg.zip"
+
+    monkeypatch.setattr(packager, "build_package", lambda _id: {"path": _Pkg.path})
+    _Pkg.path.parent.mkdir(parents=True, exist_ok=True)
+    _Pkg.path.write_bytes(b"stub")
+    result = svc._push("ds-1", 1, changed_at="2026-12-14T09:59:00")
+    assert result["rev"] == 5
+    state = svc.load_state()["datasets"]["ds-1"]
+    assert state["server_updated_at"] == "2026-12-14T10:00:00"
+    assert state["dirty"] is False
+    _Pkg.path.unlink(missing_ok=True)
+
+
 def test_sync_once_keeps_manual_conflict_without_timestamps(sync_state, monkeypatch):
     """存量条目没有改动时间 → 无法判定，保留人工选边。"""
     item = {"data_id": "ds-1", "rev": 2, "deleted": False}

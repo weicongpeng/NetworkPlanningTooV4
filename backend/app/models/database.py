@@ -228,6 +228,13 @@ class Sector(Base):
     second_group = Column(String(100), nullable=True)
     mcc = Column(String(10), nullable=True)
     mnc = Column(String(10), nullable=True)
+    # 诊断用功率/天线通道（全量工参原值）：4G 功率单位 dBm，5G 功率单位 0.1dBm；
+    # tx_antenna_ports 为 4G 发射天线端口配置原文（如 "1;0;0;1"），aau_channels 为 5G AAU 信道数
+    tx_antenna_ports = Column(String(32), nullable=True)
+    aau_channels = Column(Integer, nullable=True)
+    rs_power = Column(Float, nullable=True)
+    max_tx_power = Column(Float, nullable=True)
+    actual_tx_power = Column(Float, nullable=True)
 
     __table_args__ = (
         Index("idx_sectors_user_workbook", "user_id", "workbook_id"),

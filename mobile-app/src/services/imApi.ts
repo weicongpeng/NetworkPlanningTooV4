@@ -32,6 +32,12 @@ export function clearSignedAttachmentCache(): void {
   signedCache.clear();
 }
 
+/** 撤回消息后清掉该附件对应的签名直链缓存，避免画廊仍拿到可访问 URL。 */
+export function clearSignedAttachmentUrls(attachmentId: number): void {
+  signedCache.delete(signedKey(attachmentId, true));
+  signedCache.delete(signedKey(attachmentId, false));
+}
+
 export const imApi = {
   async conversations(includeAvatars = false): Promise<{ items: ImConversation[]; server_time: string }> {
     try {

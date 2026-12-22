@@ -108,3 +108,65 @@ def test_anonymous_license_connection_rejects_subscribe(monkeypatch):
         ws.send_json({"type": "ping"})
         assert ws.receive_json() == {"type": "pong"}
     assert subscribed == []
+
+
+def test_im_relay_keeps_desktop_session_online(monkeypatch):
+    """桌面 IM relay 是活跃证明：通讯录按 5 分钟窗口判定在线，不能让登录用户离线。"""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.api.v1.endpoints import desktop_cloud
+    from app.models.database import Base, UserSession
+
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    old = datetime.now(timezone.utc) - timedelta(hours=1)
+    session = UserSession(user_id=42, token_jti="desktop-jti",
+                          client_type="desktop", last_activity=old)
+    db.add(session)
+    db.commit()
+    from app.services.websocket_manager import websocket_manager
+
+    monkeypatch.setattr(
+        websocket_manager, "notify_im_presence", lambda *_args, **_kwargs: None,
+    )
+    desktop_cloud._relay_activity_writes.clear()
+    desktop_cloud._touch_relay_session_activity(db, 42)
+    db.refresh(session)
+    assert session.last_activity.replace(tzinfo=timezone.utc) > old
+
+    # 分钟级节流：同一分钟内重复 relay 不再写库
+    desktop_cloud._touch_relay_session_activity(db, 42)
+    assert 42 in desktop_cloud._relay_activity_writes
+    db.close()
+
+
+def test_touch_relay_session_activity_releases_write_lock_when_no_match(tmp_path):
+    """无活跃桌面会话（UPDATE 零命中）时也必须结束写事务，不能把 SQLite 写锁留给后续操作。"""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.api.v1.endpoints import desktop_cloud
+    from app.models.database import Base, UserSession
+
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'relay.db'}", connect_args={"timeout": 0.1}
+    )
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    desktop_cloud._relay_activity_writes.clear()
+    desktop_cloud._touch_relay_session_activity(db, 99)
+
+    other = Session()
+    other.add(UserSession(user_id=1, token_jti="other-jti", client_type="desktop"))
+    other.commit()
+    other.close()
+    db.close()

@@ -147,6 +147,30 @@ def test_nr_pair_keys_use_external_style(env):
     assert one_way["LTE:460_11_103605_132"]["aCellKey"] == "NR:460_01_7905883_1"
 
 
+def test_nr_keys_pad_single_digit_mnc(env):
+    """5G 结果主键 MNC 补零：源数据写 1 时也显示 460_01（External 口径）。"""
+    src = _add_site(env, "7905883", "1", 114.0, 23.0, "NR", "460", "1", 4)
+    nr_tgt = _add_site(env, "7906632", "1", 114.05, 23.0, "NR", "460", "11", 5)
+    _nbr(env, ("7905883", "1"), ("7906632", "1"), relation_type="NR-NR",
+         relation_sheet="NRCellRelation", source_enb_id=None, target_enb_id=None,
+         source_gnb_id="7905883", target_gnb_id="7906632",
+         source_mcc="460", source_mnc="1", target_mcc="460", target_mnc="11")
+    sites = env["sites"] + [src, nr_tgt]
+    res = _service().run(sites, ["7905883_1"], _params(
+        network_type="NR", max_neighbor_distance_km=0.1, enable_one_way=True),
+        CITY, OPERATOR)
+    for check in ("too_far", "one_way"):
+        assert res["results"][check], check
+        assert all(r["aCellKey"] == "NR:460_01_7905883_1"
+                   for r in res["results"][check])
+    orphan = _add_site(env, "7905999", "1", 114.0, 23.0, "NR", "460", "1", 6)
+    res_none = _service().run(env["sites"] + [src, nr_tgt, orphan], ["7905999_1"],
+                              _params(network_type="NR", enable_none=True,
+                                      enable_too_few=False, enable_too_far=False,
+                                      enable_one_way=False), CITY, OPERATOR)
+    assert res_none["results"]["none"][0]["aCellKey"] == "NR:460_01_7905999_1"
+
+
 def test_nr_cell_level_key_uses_external_style(env):
     """5G邻区过多/过少/无邻区的源主键按PLMN+gNB+小区输出。"""
     src = _add_site(env, "7905883", "1", 114.0, 23.0, "NR", "460", "01", 4)
@@ -289,6 +313,30 @@ def test_nr_to_nr_external_key_uses_target_plmn(env):
     assert {row["aSiteId"] for row in rows} == {
         "NR:460_01_7905883", "NR:460_11_7905884"}
     assert {row["cellKey"] for row in rows} == {"NR:460_01_7906632_1"}
+
+
+def test_nr_external_keys_pad_single_digit_mnc(env):
+    """5G 外部不一致结果的 aSiteId/cellKey MNC 补零。"""
+    db = env["db"]["session"]()
+    db.add(Workbook(id="wb-5g", user_id=1, city=CITY, operator=OPERATOR,
+                    name="5G-5G_5G-4G邻区-RANCM.zip", file_type="station_neighbors",
+                    status="ready", created_at="2026-12-12T00:00:00"))
+    db.commit()
+    db.close()
+    _ext(env, "1", "1", workbook_id="wb-5g",
+         relation_sheet="ExternalEutranCellFDD", source_enb_id=None,
+         source_gnb_id="7905883", source_mcc="460", source_mnc="1",
+         mnc="1", plmn="460-1", pci="99", tac="100",
+         ul_freq="100", dl_freq="100", ul_bw="10", dl_bw="10")
+    nr_site = _site(114.01, 23.0, [("1", "NR小区1", 1, {})], "7905883",
+                    network="NR", mcc="460", mnc="1")
+    res = _service().run(env["sites"] + [nr_site], ["7905883_1"],
+                         _params(network_type="NR"), CITY, OPERATOR)
+    rows = [row for row in res["results"]["external_mismatch"]
+            if row["rule"] == "5G到4G外部数据"]
+    assert rows
+    assert rows[0]["aSiteId"] == "NR:460_01_7905883"
+    assert rows[0]["cellKey"] == "LTE:460_01_1_1"
 
 
 def test_external_duplicate_uses_latest_import(env):

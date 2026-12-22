@@ -53,11 +53,30 @@ export function LayerAttributeConfig({
     onSelectedFieldsChange(next)
   }
 
+  const allSelected = columns.length > 0 && columns.every(c => !!selectedFields[c])
+  const toggleSelectAll = (checked: boolean) => {
+    const next: Record<string, string> = {}
+    if (checked) columns.forEach(c => { next[c] = c })
+    onSelectedFieldsChange(next)
+  }
+
   return (
     <div className="space-y-4">
       {/* 列勾选 */}
       <div>
-        <p className="text-xs font-medium mb-2">{t('layer.selectAttributes')}</p>
+        <div className="flex items-center justify-between mb-2">
+          <p className="text-xs font-medium">{t('layer.selectAttributes')}</p>
+          <label className="flex items-center gap-1.5 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              className="layer-standard-checkbox"
+              checked={allSelected}
+              onChange={e => toggleSelectAll(e.target.checked)}
+              disabled={columns.length === 0}
+            />
+            <span>{t('common.selectAll')}</span>
+          </label>
+        </div>
         <div className="grid grid-cols-2 gap-2 max-h-96 overflow-y-auto border border-border rounded-lg p-3">
           {columns.length > 0 ? columns.map(col => (
             <label key={col} className="flex items-center gap-2 text-xs cursor-pointer">

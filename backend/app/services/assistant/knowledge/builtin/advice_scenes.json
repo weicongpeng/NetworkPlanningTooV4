@@ -1,0 +1,94 @@
+{
+  "_comment": "根因评估的场景模板（草稿，待省公司口径复核）：各场景的动作、反向监控指标、验证窗口与回退条件，以及按场景×症状给出的参数调整方向与单步上限。可在 <DATA_DIR>/assistant_knowledge/advice_scenes.json 按 scene / symptom 同名覆盖。",
+  "status": "draft",
+  "verification_window": "调整后至少观察 3 个忙时，并做忙时与闲时对比；共享载波需电信联通双方联合观察",
+  "rollback": "反向监控指标连续 2 个忙时恶化，或目标指标没有改善，即回退到调整前的取值",
+  "scenes": {
+    "alarm": {
+      "label": "设备/传输/电源告警",
+      "actions": [
+        {"type": "alarm", "when": "always", "text": "按告警发生时间定位退服、掉电或传输中断并恢复设备，清除后复测相关指标；告警未排除前不做功率、天馈或切换参数调整", "monitoring": ["小区可用率", "掉线率"]}
+      ]
+    },
+    "weak_coverage": {
+      "label": "弱覆盖",
+      "actions": [
+        {"type": "verify", "when": "always", "text": "核对经纬度、方位角、挂高与规划值是否一致，确认工参与现网一致", "monitoring": []},
+        {"type": "alarm", "when": "neighbor_down", "text": "先恢复窗口内退服的邻区，再判断本小区是否仍为弱覆盖", "monitoring": ["MR 覆盖率"]},
+        {"type": "power", "when": "power_headroom", "text": "在功率余量内小幅上调小区参考信号功率", "monitoring": ["邻区 SINR", "邻区 PRB 利用率", "重叠覆盖比"]},
+        {"type": "rf", "when": "no_power_headroom", "text": "功率已无上调空间，转向天馈姿态核查、补点或新增载波", "monitoring": ["MR 覆盖率", "路测 RSRP"]},
+        {"type": "mobility", "when": "always", "text": "弱覆盖短期无法根治时，可小幅调整重选或切换门限做体验补偿，调整前先确认邻区有容量余量", "monitoring": ["切换成功率", "邻区 PRB 利用率"]}
+      ]
+    },
+    "overlap_handover": {
+      "label": "重叠覆盖/切换",
+      "actions": [
+        {"type": "neighbor", "when": "few_lte_lte", "text": "4G→4G 邻区关系少于 10 条门限，按覆盖与切换关系补齐到至少 10 条后复测切换成功率", "monitoring": ["切换成功率"]},
+        {"type": "neighbor", "when": "few_nr_nr", "text": "5G→5G 邻区关系少于 10 条门限，按同频/异频切换关系补齐到至少 10 条后复测切换成功率", "monitoring": ["切换成功率"]},
+        {"type": "neighbor", "when": "neighbor_issue", "text": "补齐漏配或反向邻区关系，核对单向邻区与非零小区个体偏移是否为有意配置", "monitoring": ["切换成功率"]},
+        {"type": "pci", "when": "pci_issue", "text": "对复用距离不足或模值冲突的小区重新规划 PCI，保持邻区关系不变、最小改动", "monitoring": ["切换成功率", "SINR"]},
+        {"type": "mobility", "when": "always", "text": "按小区场景小步长调整切换参数，一次只调整一类参数", "monitoring": ["乒乓切换", "掉线率", "过晚切换"]},
+        {"type": "rf", "when": "always", "text": "重叠覆盖持续偏高时，评估天馈下倾角或方位角收敛", "monitoring": ["重叠覆盖比", "邻区 SINR"]}
+      ]
+    },
+    "interop": {
+      "label": "NR→LTE 互操作",
+      "actions": [
+        {"type": "neighbor", "when": "few_nr_lte", "text": "5G→4G 邻区关系少于 10 条门限，补齐回落目标 LTE 邻区到至少 10 条并核对允许切换", "monitoring": ["NR→LTE 切换成功率"]},
+        {"type": "neighbor", "when": "neighbor_issue", "text": "补配到目标 LTE 频点的邻区关系，核对跨运营商邻区是否允许切换", "monitoring": ["NR→LTE 切换成功率"]},
+        {"type": "mobility", "when": "always", "text": "对照本小区 MR 覆盖水平核对 EPS 回落门限、异系统 A1/A2 与 B1/B2 门限，小步长调整", "monitoring": ["NR→LTE 切换成功率", "EPS 回落成功率", "NR 用户驻留比"]}
+      ]
+    },
+    "interference": {
+      "label": "干扰",
+      "actions": [
+        {"type": "pci", "when": "mod_issue", "text": "对模 3/模 30 冲突的小区局部重规划 PCI，保持邻区关系不变", "monitoring": ["PUSCH SINR", "CQI 优良率"]},
+        {"type": "alarm", "when": "antenna_alarm", "text": "先处理天馈驻波或接头故障，再复测上行干扰", "monitoring": ["上行干扰电平"]},
+        {"type": "verify", "when": "always", "text": "底噪抬升与 PCI 无关时，先扫频定位外部干扰或排查设备通道，参数调整不作为首选", "monitoring": ["上行干扰电平"]}
+      ]
+    },
+    "capacity": {
+      "label": "容量/负荷",
+      "actions": [
+        {"type": "capacity", "when": "always", "text": "先看邻区与同站异频载波是否有容量余量；有余量时分邻区对、小步长调整负荷均衡参数，无余量时建议扩容或新增载波，不用切换参数硬均衡", "monitoring": ["PRB 利用率", "接入成功率", "用户感知速率"]}
+      ]
+    },
+    "access": {
+      "label": "接入",
+      "actions": [
+        {"type": "verify", "when": "always", "text": "核查 RACH 配置、接入门限与上行覆盖，区分无线侧与核心网侧原因", "monitoring": ["RRC 建立成功率"]}
+      ]
+    },
+    "drop": {
+      "label": "掉线",
+      "actions": [
+        {"type": "verify", "when": "always", "text": "按释放原因拆分空口失败、切换失败与设备原因，再对应处理覆盖、邻区或设备", "monitoring": ["掉线率", "切换成功率"]}
+      ]
+    },
+    "availability": {
+      "label": "小区可用率",
+      "actions": [
+        {"type": "verify", "when": "always", "text": "窗口内未关联到影响业务的告警：核对小区是否被人工闭塞、传输是否中断，以及指标采集是否完整", "monitoring": ["小区可用率"]}
+      ]
+    },
+    "pci": {
+      "label": "PCI 规划冲突",
+      "actions": [
+        {"type": "pci", "when": "always", "text": "结合规划核查结果现场复核 PCI 分配，对复用距离不足或模值冲突的小区重新规划 PCI", "monitoring": ["切换成功率", "SINR"]}
+      ]
+    },
+    "tac": {
+      "label": "TAC 插花",
+      "actions": [
+        {"type": "mobility", "when": "always", "text": "核查 TAC 插花成因，评估将本小区 TAC 调整为与周边主流区域一致", "monitoring": ["位置更新次数", "寻呼成功率"]}
+      ]
+    }
+  },
+  "param_advice": [
+    {"symptom": "ping_pong", "network": "LTE", "params": ["a3_offset", "ho_hysteresis", "ho_ttt"], "direction": "增大", "max_step": "单次 A3 偏移不超过 1dB、迟滞不超过 0.5dB、时间差不超过 1 档", "text": "站间距密集或重叠覆盖偏高、切换触发偏早：向增大方向小步长调整切换触发参数，反向监控过晚切换与掉线"},
+    {"symptom": "late_ho", "network": "LTE", "params": ["a3_offset", "ho_hysteresis", "ho_ttt"], "direction": "减小", "max_step": "单次 A3 偏移不超过 1dB、迟滞不超过 0.5dB、时间差不超过 1 档", "text": "站间距较大、切换触发偏晚：向减小方向小步长调整切换触发参数，反向监控乒乓切换"},
+    {"symptom": "handover_param", "network": "LTE", "params": ["a3_offset", "ho_hysteresis", "ho_ttt", "a1a2_rsrp"], "direction": "先核对是否有意配置", "max_step": "一次只调整一类参数，单步不超过上列上限", "text": "当前切换参数与同场景多数小区不一致或自相矛盾，先核对是否有意配置，再按场景小步长调整"},
+    {"symptom": "nr_to_lte_fail", "network": "NR", "params": ["eps_fb_b1", "eps_fb_ttt", "a2_rsrp", "b1b2_neighbor"], "direction": "按本小区覆盖水平核对", "max_step": "单次门限调整不超过 2dB、时间差不超过 1 档", "text": "对照 MR 覆盖水平核对回落与异系统测量门限：门限过高会回落失败，过低会过早回落"},
+    {"symptom": "power_up", "network": "ANY", "params": [], "direction": "上调参考信号功率", "max_step": "不超过功率余量，单次不超过 1dB", "text": "功率余量内小幅上调参考信号功率；共站或共享载波需先评估对另一方邻区 SINR 与 PRB 的影响"}
+  ]
+}

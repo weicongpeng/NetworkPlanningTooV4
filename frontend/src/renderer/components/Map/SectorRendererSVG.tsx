@@ -2049,12 +2049,15 @@ export class SectorSVGLayer extends L.Layer {
     // 室内扇区在屏幕上保持约 8 像素的半径（在户外扇区大小的一半）
     const TARGET_PIXEL_RADIUS_OUTDOOR = 16
 
-    // 在Web Mercator投影中，每像素代表的米数公式：
-    // metersPerPixel = 156543.03392 * Math.cos(lat * π/180) / 2^zoom
-    // 其中 156543.03392 是赤道在zoom 0时的米/像素
-    const METERS_PER_PIXEL_AT_EQUATOR_ZOOM_0 = 156543.03392
-    const latRad = centerLat * Math.PI / 180
-    const metersPerPixel = METERS_PER_PIXEL_AT_EQUATOR_ZOOM_0 * Math.cos(latRad) / Math.pow(2, zoom)
+    // 每像素米数取决于地图 CRS：
+    // - 标准 Web Mercator（高德/天地图）：156543·cos(lat)/2^zoom
+    // - 百度自定义 CRS：2^(18-zoom)（官方 Ub(z)，无 cos(lat) 因子、且比标准大 1.675 倍）
+    //   若沿用标准公式，同样物理半径在百度下只覆盖 ~0.6 倍像素 → 扇区小一圈。
+    //   拉齐做法：用当前 CRS 的真实米/像素换算，保证两种底图视觉像素半径一致。
+    const isBaidu = (this.mapInstance?.options as any)?.crs?.code === 'BD-09'
+    const metersPerPixel = isBaidu
+      ? Math.pow(2, 18 - zoom)
+      : 156543.03392 * Math.cos(centerLat * Math.PI / 180) / Math.pow(2, zoom)
 
     // 物理半径 = 目标像素半径 × 每像素米数
     const physicalRadius = TARGET_PIXEL_RADIUS_OUTDOOR * metersPerPixel
@@ -2985,17 +2988,11 @@ export class SectorSVGLayer extends L.Layer {
     // 获取当前缩放级别用于动态调整渲染质量
     const currentZoom = this.mapInstance ? this.mapInstance.getZoom() : 12
 
-    // 选中红框扇区在高缩放级别也保持粗红边，不被压缩为 0.3px（否则圈选/搜索高亮几乎不可见）
-    const isSelHL = !!(this.selectionHighlightIds && this.selectionHighlightIds.size > 0 && (
-      this.selectionHighlightIds.has(String(sector.id)) ||
-      (sector.siteId && sector.sectorId && this.selectionHighlightIds.has(`${sector.siteId}_${sector.sectorId}`)) ||
-      (sector.name && this.selectionHighlightIds.has(sector.name))
-    ))
-
     // 创建多边形 - PCI模式下禁用平滑处理以提升性能
     const polygon = L.polygon(latLngs, {
       color: strokeColor,
-      weight: (currentZoom >= 17 && !isSelHL) ? 0.3 : strokeWidth,
+      // 边框宽度始终取图形设置值；选中高亮的加粗已体现在 strokeWidth 中，不随缩放改变
+      weight: strokeWidth,
       opacity: 1,
       fillColor: fillColor,
       fillOpacity: fillOpacity,

@@ -27,6 +27,8 @@ interface Props {
 
 type Tr = (key: string, options?: Record<string, unknown>) => string
 
+const EMPTY_DRAFTS: Record<number, string> = {}
+
 /** 会话列表预览：系统提示按语言渲染成友好短句，普通消息直接显示 preview 文本。 */
 function lastMessagePreview(last: ImLastMessage | null, t: Tr): string {
   const noMessage = () => t('im.sidebar.noMessage', { defaultValue: '暂无消息' })
@@ -37,6 +39,12 @@ function lastMessagePreview(last: ImLastMessage | null, t: Tr): string {
     return t('im.system.defaultNotice', { defaultValue: '群内通知' })
   }
   return last.preview || noMessage()
+}
+
+/** 草稿预览：单行为主，换行折叠成空格；纯空白草稿不展示。 */
+function draftPreview(drafts: Record<number, string>, conversationId: number): string {
+  const text = drafts[conversationId]
+  return text && text.trim() ? text.replace(/\s+/g, ' ').trim() : ''
 }
 
 export function ImSidebar({ onOpenChat }: Props) {
@@ -78,6 +86,9 @@ export function ImSidebar({ onOpenChat }: Props) {
   const openGroup = useImStore(s => s.openGroup)
   const setGroupDialog = useImStore(s => s.setGroupDialog)
   const currentUser = useAuthStore(s => s.user)
+  // 草稿按账号分桶存储（imStore.drafts[userId]），这里只取当前用户的那份
+  const drafts = useImStore(s => s.drafts)
+  const myDrafts = drafts[imUserId(currentUser) ?? -1] || EMPTY_DRAFTS
   const [query, setQuery] = useState('')
   const [contactMenu, setContactMenu] = useState<ContactMenuState | null>(null)
 
@@ -92,11 +103,12 @@ export function ImSidebar({ onOpenChat }: Props) {
     const keyword = query.trim().toLowerCase()
     return [...conversations]
       .filter(conv => !keyword || conversationTitle(conv, titleLabels).toLowerCase().includes(keyword)
-        || lastMessagePreview(conv.last_message, tr).toLowerCase().includes(keyword))
+        || lastMessagePreview(conv.last_message, tr).toLowerCase().includes(keyword)
+        || draftPreview(myDrafts, conv.id).toLowerCase().includes(keyword))
       .sort((a, b) => (b.last_message_at || '').localeCompare(a.last_message_at || ''))
     // tr 由 t 派生，t 在语言切换时才变，这里跟随 titleLabels 一起刷新即可
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversations, query, titleLabels])
+  }, [conversations, query, titleLabels, myDrafts])
 
   const grouped = useMemo(() => {
     const keyword = query.trim().toLowerCase()
@@ -182,6 +194,7 @@ export function ImSidebar({ onOpenChat }: Props) {
             )}
             {filteredConversations.map(conv => {
               const selected = conv.id === activeId
+              const draft = draftPreview(myDrafts, conv.id)
               return (
                 <button
                   type="button" key={conv.id}
@@ -208,7 +221,12 @@ export function ImSidebar({ onOpenChat }: Props) {
                     </div>
                     <div className="mt-0.5 flex items-center gap-1">
                       <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
-                        {lastMessagePreview(conv.last_message, tr)}
+                        {draft ? (
+                          <>
+                            <span className="font-medium text-red-500">{t('im.sidebar.draftLabel', '[草稿]')}</span>
+                            {draft}
+                          </>
+                        ) : lastMessagePreview(conv.last_message, tr)}
                       </span>
                       {conv.unread > 0 && (
                         <span className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-medium text-white">

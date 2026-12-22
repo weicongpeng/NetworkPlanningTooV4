@@ -1,6 +1,7 @@
 import { Link, useLocation } from 'react-router-dom'
 import type { LucideIcon } from 'lucide-react'
 import {
+  Activity,
   Home,
   Database,
   Settings,
@@ -161,9 +162,10 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
         { type: 'link', name: t('nav.neighborCheck'), href: '/neighbor-check' },
       ],
     },
-    // 网优助手：管理员或被授予 can_assistant 权限的用户可见
+    // 小区诊断与智能问答：管理员或被授予 can_assistant 权限的用户可见
     ...(isAuthenticated && (user?.is_admin || user?.can_assistant) ? [
-      { type: 'link' as const, name: t('nav.assistant', '网优助手'), href: '/assistant', icon: Bot },
+      { type: 'link' as const, name: t('nav.diagnosis', '小区诊断'), href: '/assistant/diagnosis', icon: Activity },
+      { type: 'link' as const, name: t('nav.assistant', '智能问答'), href: '/assistant', icon: Bot },
     ] : []),
     { type: 'link', name: t('nav.map'), href: '/map', icon: Map },
     {

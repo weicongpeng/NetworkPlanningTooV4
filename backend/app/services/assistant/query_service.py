@@ -15,6 +15,8 @@ import json
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
+from sqlalchemy import func
+
 from app.core.database import SessionLocal
 from app.models.database import (
     Sector, Site, StationMetricRow, StationParamRow, Workbook,
@@ -147,12 +149,67 @@ def search_cells(keyword: str, user=None, network_type: str = "",
     return {"keyword": keyword, "cells": names[:limit], "count": len(names[:limit])}
 
 
+def param_dataset_summary(user=None) -> Dict[str, Any]:
+    """本组基站参数数据集的覆盖情况（只读数据集元数据），用于说明"参数中查不到某小区"的原因。"""
+    with SessionLocal() as db:
+        q = db.query(Workbook.name).filter(
+            Workbook.file_type == "station_params", Workbook.deleted_at.is_(None))
+        f = group_sql_filter(Workbook.city, Workbook.operator, user)
+        if f is not None:
+            q = q.filter(f)
+        names = [row[0] for row in q.all()]
+        cells = db.query(func.count(StationParamRow.cell_name.distinct())).select_from(StationParamRow)
+        f = group_sql_filter(StationParamRow.city, StationParamRow.operator, user)
+        if f is not None:
+            cells = cells.filter(f)
+        cell_count = cells.scalar() or 0
+    return {"datasets": len(names), "cells": cell_count, "names": names}
+
+
+def merge_param_rows(rows: List[Any]) -> Dict[str, str]:
+    """同一小区的多行参数（PLMN 分支 × 网管对象 × 目标频点）合并成键值对。
+
+    各行取值一致记单值；不一致时用 " | " 连接全部不同取值，保留"按分支/频点不同"这一事实。
+    单元格本身含多个实例（形如 "-95|\n-109"）时先按竖线拆开，结果按数值排序，保证同一小区每次一致。
+    """
+    order: List[str] = []
+    values: Dict[str, set] = {}
+    for row in rows:
+        try:
+            params = json.loads(row.params_json or "{}")
+        except (TypeError, ValueError):
+            continue
+        for key, value in params.items():
+            parts = [part.strip() for part in str(value).split("|") if part.strip()]
+            if not parts:
+                continue
+            if key not in values:
+                values[key] = set()
+                order.append(key)
+            values[key].update(parts)
+
+    def _sorted(parts: set) -> List[str]:
+        def sort_key(part: str):
+            try:
+                return (0, float(part))
+            except ValueError:
+                return (1, part)
+        return sorted(parts, key=sort_key)
+
+    return {key: " | ".join(_sorted(values[key])) for key in order}
+
+
 def get_cell_params(cell_name: str, user=None) -> Dict[str, Any]:
-    """取某小区最新一份基站参数文件中的全部无线参数（键值对）。"""
+    """取某小区全部基站参数行并合并（同一小区按 PLMN 分支与目标频点存多行）。"""
     with SessionLocal() as db:
         if db.query(StationParamRow.id).first() is None:
-            return {"cell_name": cell_name, "found": False,
-                    "message": "尚未导入任何基站参数数据"}
+            summary = param_dataset_summary(user)
+            if summary["datasets"]:
+                message = (f"「{cell_name}」未包含在已导入的基站参数数据集中：共 {summary['datasets']} 个包、"
+                           f"只覆盖 {summary['cells']} 个小区；请在【网优助手 → 数据集】导入该小区的 RANCM 参数包")
+            else:
+                message = "尚未导入任何基站参数数据"
+            return {"cell_name": cell_name, "found": False, "message": message}
         resolved, candidates = _resolve_cell_name(db, cell_name, user)
         if not resolved:
             return {"cell_name": cell_name, "found": False, "candidates": candidates,
@@ -162,18 +219,25 @@ def get_cell_params(cell_name: str, user=None) -> Dict[str, Any]:
         f = group_sql_filter(StationParamRow.city, StationParamRow.operator, user)
         if f is not None:
             q = q.filter(f)
-        row = q.order_by(StationParamRow.created_at.desc()).first()
-        if not row:
-            return {"cell_name": resolved, "found": False,
-                    "message": f"「{resolved}」在参数数据集中不存在"}
-        params = json.loads(row.params_json or "{}")
-        wb = db.query(Workbook).filter_by(id=row.workbook_id).first()
-        return {
-            "cell_name": row.cell_name, "found": True,
-            "network_type": row.network_type,
-            "source_file": wb.name if wb else None,
-            "params": params, "param_count": len(params),
-        }
+        rows = q.order_by(StationParamRow.created_at.desc(), StationParamRow.id.desc()).all()
+        if not rows:
+            summary = param_dataset_summary(user)
+            if summary["datasets"]:
+                message = (f"「{resolved}」未包含在已导入的基站参数数据集中：共 {summary['datasets']} 个包、"
+                           f"只覆盖 {summary['cells']} 个小区；请在【网优助手 → 数据集】导入该小区的 RANCM 参数包")
+            else:
+                message = f"「{resolved}」在参数数据集中不存在：尚未导入任何基站参数数据"
+            return {"cell_name": resolved, "found": False, "message": message}
+        wb = db.query(Workbook).filter_by(id=rows[0].workbook_id).first()
+        plmns = sorted({f"{row.mcc}-{str(row.mnc).zfill(2)}" for row in rows if row.mcc and row.mnc})
+    params = merge_param_rows(rows)
+    return {
+        "cell_name": rows[0].cell_name, "found": True,
+        "network_type": rows[0].network_type,
+        "source_file": wb.name if wb else None,
+        "params": params, "param_count": len(params),
+        "param_rows": len(rows), "plmns": plmns,
+    }
 
 
 def get_cell_workparams(cell_name: str, user=None) -> Dict[str, Any]:

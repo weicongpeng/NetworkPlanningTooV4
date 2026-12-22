@@ -22,6 +22,17 @@ def test_publish_and_read_by_token(share_dir):
     assert (share_dir / f"{result['token']}.html").exists()
 
 
+def test_publish_and_read_report_data(share_dir):
+    """网页分享保存报告 JSON + 视图状态，匿名读取后与发布内容一致。"""
+    report = {"cell_name": "A1", "kpi": {"granularity": "busy_hour"}}
+    view_state = {"map_view": {"center": [23.1, 114.2], "zoom": 15},
+                  "kpi_granularity": "busy_hour"}
+    result = share_link.publish_data(report, view_state, 9, "alice")
+    data = share_link.read_data(result["token"])
+    assert data["report"] == report
+    assert data["view_state"] == view_state
+
+
 def test_invalid_token_is_rejected(share_dir):
     with pytest.raises(HTTPException) as exc:
         share_link.read("../etc/passwd")

@@ -286,6 +286,12 @@ export const useAuthStore = create<AuthState>()(
               // 桌面端运行模式以服务端为准（刷新页面后恢复）
               desktopRunMode: runMode || get().desktopRunMode,
             })
+            // Token 恢复登录不走 /desktop/login：放行闸门并触发一次共享同步。
+            // 仅桌面形态 + 共享模式调用；后端幂等，失败不影响登录。
+            // desktop_run_mode 仅桌面端返回，可据此判定而不依赖探测时序。
+            if (runMode === 'shared') {
+              desktopLoginApi.resumeSync().catch(() => {})
+            }
           }
         } catch {
           // Token 无效，清除认证状态

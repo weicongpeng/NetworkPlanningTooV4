@@ -4,6 +4,7 @@
 名字未命中时按工参主键（LTE enb+cell / NR mcc+mnc+gnb+cell）回退。
 返回真实网管邻区对（关系类型/目标主键/外部标记），无数据时由调用方回退地理最近邻。
 """
+import json
 from typing import Any, Dict, List, Optional
 
 from app.models.database import Sector, Site, StationNeighborRow
@@ -15,8 +16,20 @@ from .identity import cell_key
 _MAX_ROWS = 100
 
 
-def _vendor_by_cell_name(db, cell_names: set, user=None) -> Dict[str, str]:
-    """按全量工参「第一分组」取厂家：源/目标小区名分别映射，未命中留空。"""
+def _freq_text(value: Any) -> Optional[str]:
+    """工参频点是数值列，去掉 float 的尾随 .0 后按原文展示。"""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text[:-2] if text.endswith(".0") else text
+
+
+def _full_params_by_cell_name(db, cell_names: set, user=None) -> Dict[str, Dict[str, str]]:
+    """从活动全量工参按小区名取厂家（第一分组）与频点（4G 下行载频 / 5G SSB 频点）。
+
+    导入链路把两种制式的频点都落在 ``Sector.frequency``（见 data_service.py 的
+    `_frequency` 赋值），外键 ``ssb_frequency`` 仅作存量数据兜底。
+    """
     if not cell_names:
         return {}
     full_ids = active_workbook_ids(db, "full_params", user)
@@ -27,11 +40,49 @@ def _vendor_by_cell_name(db, cell_names: set, user=None) -> Dict[str, str]:
     group_filter = group_sql_filter(Sector.city, Sector.operator, user)
     if group_filter is not None:
         q = q.filter(group_filter)
-    vendors: Dict[str, str] = {}
+    attrs: Dict[str, Dict[str, str]] = {}
     for sec in q.order_by(Sector.id.desc()).all():
-        if sec.name not in vendors and sec.first_group:
-            vendors[sec.name] = str(sec.first_group)
-    return vendors
+        entry = attrs.setdefault(sec.name, {})
+        if not entry.get("vendor") and sec.first_group:
+            entry["vendor"] = str(sec.first_group)
+        if not entry.get("frequency"):
+            frequency = _freq_text(sec.frequency) or _freq_text(sec.ssb_frequency)
+            if frequency:
+                entry["frequency"] = frequency
+    return attrs
+
+
+def _fill_vendors_with_db(db, rows: List[Dict[str, Any]], user=None) -> None:
+    """按当前全量工参回填邻区行缺失的厂家与源/目标频点。"""
+    names = {name for row in rows for name in (
+        row.get("source_cell_name"), row.get("target_cell_name") or row.get("cell_name"))
+        if name}
+    if not names:
+        return
+    attrs = _full_params_by_cell_name(db, names, user)
+    for row in rows:
+        source = attrs.get(row.get("source_cell_name")) or {}
+        if not row.get("source_vendor"):
+            row["source_vendor"] = source.get("vendor")
+        if not row.get("source_frequency"):
+            row["source_frequency"] = source.get("frequency")
+        target = row.get("target_cell_name") or row.get("cell_name")
+        target_attrs = attrs.get(target) or {}
+        if not row.get("target_vendor"):
+            row["target_vendor"] = target_attrs.get("vendor")
+        if not row.get("target_frequency"):
+            row["target_frequency"] = target_attrs.get("frequency")
+
+
+def fill_report_vendors(report: Dict[str, Any], user=None) -> None:
+    """历史报告的邻区厂家/频点快照可能为空，读取时按当前工参回填。"""
+    relations = (report or {}).get("planning") or {}
+    relations = relations.get("neighbor_relations") or {}
+    rows = relations.get("rows") or []
+    if not rows:
+        return
+    with _session_factory()() as db:
+        _fill_vendors_with_db(db, rows, user)
 
 
 def _session_factory():
@@ -59,6 +110,51 @@ def _source_keys(db, cell_name: str, user=None) -> Dict[str, Any]:
                 "cell_id": cell_key.norm_id(cell_id)}
     return {"network_type": "LTE", "enb_id": cell_key.norm_id(site.site_id),
             "cell_id": cell_key.norm_id(cell_id)}
+
+
+def _leading_number(value: Any) -> Optional[float]:
+    """网管枚举原文 "0[15]" 取方括号前的数值；无法解析返回 None。"""
+    text = str(value or "").split("[")[0].strip()
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    return number if number == number else None
+
+
+def _leading_text(value: Any) -> str:
+    return str(value or "").split("[")[0].strip()
+
+
+def relation_offsets(cell_name: str, user=None, limit: int = 300) -> List[Dict[str, Any]]:
+    """本小区各条邻区关系上的逐邻区偏置与许可：小区个体偏移（CIO）、重选偏差、是否支持切换。
+
+    这些字段只在网管邻区导出的原文列里（extra_json），用于"切换失败集中在某个邻区"的核查。
+    """
+    with _session_factory()() as db:
+        active_ids = active_workbook_ids(db, "station_neighbors", user)
+        if not active_ids:
+            return []
+        q = db.query(StationNeighborRow).filter(
+            StationNeighborRow.workbook_id.in_(active_ids),
+            StationNeighborRow.source_cell_name == cell_name)
+        f = group_sql_filter(StationNeighborRow.city, StationNeighborRow.operator, user)
+        if f is not None:
+            q = q.filter(f)
+        rows = q.order_by(StationNeighborRow.id).limit(limit).all()
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        try:
+            extra = json.loads(row.extra_json or "{}")
+        except (TypeError, ValueError):
+            extra = {}
+        out.append({
+            "target_cell_name": row.target_cell_name,
+            "cio": _leading_number(extra.get("小区个体偏移")),
+            "reselect_offset": _leading_number(extra.get("重选时相邻小区对服务小区偏差")),
+            "handover_allowed": _leading_text(extra.get("支持切换")) != "否",
+        })
+    return out
 
 
 def query_cell_neighbors(cell_name: str, user=None,
@@ -98,9 +194,6 @@ def query_cell_neighbors(cell_name: str, user=None,
                 )
                 rows, total = _limited(key_q).all(), key_q.count()
                 matched_by = "nr_key"
-        cell_names = {name for r in rows
-                      for name in (r.source_cell_name, r.target_cell_name) if name}
-        vendors = _vendor_by_cell_name(db, cell_names, user)
         out: List[Dict[str, Any]] = []
         relation_counts: Dict[str, int] = {}
         external_count = 0
@@ -130,9 +223,8 @@ def query_cell_neighbors(cell_name: str, user=None,
                 "target_pci": r.target_pci,
                 "is_external": bool(r.is_external),
                 "relation_sheet": r.relation_sheet,
-                "source_vendor": vendors.get(r.source_cell_name),
-                "target_vendor": vendors.get(r.target_cell_name),
             })
+        _fill_vendors_with_db(db, out, user)
         # 反向邻区数（该小区作为目标被配置的次数）：单向配置核查用
         reverse_q = base.filter(StationNeighborRow.target_cell_name == cell_name)
         reverse_count = reverse_q.count()

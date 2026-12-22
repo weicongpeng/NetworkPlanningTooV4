@@ -1,6 +1,7 @@
 """桌面端共享模式同步接口（服务器端）：握手绑定组、清单按组隔离、上传乐观锁。"""
 from __future__ import annotations
 
+import shutil
 import zipfile
 
 import pytest
@@ -173,3 +174,60 @@ def test_download_rejects_cross_group(cloud_env, monkeypatch):  # noqa: F811
         assert resp.status_code == 404  # 跨组一律 404，不泄露数据是否存在
     finally:
         cloud_env.monkeypatch.setattr(data_service, "index", backup)
+
+
+def test_download_reuses_cached_package_until_rev_changes(cloud_env, tmp_path, monkeypatch):  # noqa: F811
+    """同组多端拉同一版本只打包一次；rev 推进后缓存失效重新打包。"""
+    from app.services import dataset_revision_service as revs
+    from app.services.data_service import data_service
+
+    data_id = "sync-cache-hit"
+    license_file = _issue(cloud_env)
+    client = cloud_env.client
+    client.post(
+        "/api/v1/desktop-cloud/data/session",
+        json={"license_file": license_file, "machine_code": MACHINE,
+              "city": "广州", "operator": "移动"},
+    )
+
+    backup = dict(data_service.index)
+    monkeypatch.setattr(data_service, "index", {
+        data_id: {"id": data_id, "name": "工参", "type": "excel",
+                  "city": "广州", "operator": "移动", "status": "ready", "metadata": {}},
+    })
+    revs.ensure({data_id: {"city": "广州", "operator": "移动"}})
+
+    template = tmp_path / "template.zip"
+    with zipfile.ZipFile(template, "w") as zf:
+        zf.writestr("meta.json", "{}")
+
+    calls = []
+
+    def _fake_build(data_id_arg):
+        calls.append(data_id_arg)
+        root = tmp_path / f"build-{len(calls)}"
+        root.mkdir()
+        out = root / "pkg.zip"
+        shutil.copy2(template, out)
+        return {"path": out, "size": out.stat().st_size, "sha256": f"sha-{len(calls)}"}
+
+    monkeypatch.setattr(
+        "app.services.desktop_dataset_packager.build_package", _fake_build
+    )
+
+    try:
+        params = {"license_file": license_file, "machine_code": MACHINE}
+        url = f"/api/v1/desktop-cloud/data/dataset/{data_id}/package"
+        r1 = client.get(url, params=params)
+        assert r1.status_code == 200, r1.text
+        r2 = client.get(url, params=params)
+        assert r2.status_code == 200, r2.text
+        assert len(calls) == 1, "同一 rev 重复下载应命中缓存"
+
+        revs.bump(data_id, deleted=False)  # rev 推进 → 缓存失效
+        r3 = client.get(url, params=params)
+        assert r3.status_code == 200, r3.text
+        assert len(calls) == 2
+    finally:
+        monkeypatch.setattr(data_service, "index", backup)
+        revs.remove(data_id)

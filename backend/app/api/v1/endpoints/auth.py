@@ -2,7 +2,7 @@
 认证 API 端点
 登录、注册、登出、修改密码
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
@@ -59,8 +59,18 @@ async def register(data: UserCreate, request: Request, db: Session = Depends(get
     if error:
         raise HTTPException(status_code=400, detail=error)
 
-    token, jti = auth_service.create_access_token(user.id, user.username, user.is_admin)
-    auth_service.record_session(db, user.id, jti, auth_service.get_client_ip(request))
+    # App 端（X-Client: app）签发长效 token，关闭 App/隔夜重开免登录
+    is_app = (request.headers.get("X-Client") or "").lower() == "app"
+    expires_delta = (
+        timedelta(minutes=settings.APP_SESSION_LIFETIME_MINUTES) if is_app else None
+    )
+    token, jti = auth_service.create_access_token(
+        user.id, user.username, user.is_admin, expires_delta=expires_delta
+    )
+    auth_service.record_session(
+        db, user.id, jti, auth_service.get_client_ip(request),
+        "app" if is_app else "pc",
+    )
     auth_service.update_last_login(db, user, auth_service.get_client_ip(request))
 
     return {
@@ -85,11 +95,17 @@ async def login(data: UserLogin, request: Request, db: Session = Depends(get_db)
 
     auth_service.update_last_login(db, user, client_ip)
 
-    token, jti = auth_service.create_access_token(user.id, user.username, user.is_admin)
+    is_app = (data.client_type or "") == "app"
+    expires_delta = (
+        timedelta(minutes=settings.APP_SESSION_LIFETIME_MINUTES) if is_app else None
+    )
+    token, jti = auth_service.create_access_token(
+        user.id, user.username, user.is_admin, expires_delta=expires_delta
+    )
     auth_service.record_session(db, user.id, jti, client_ip, data.client_type)
     # 同一账号只保留最后这一次登录：网页端与桌面端互踢（APP 端不参与）
     ended_count = (
-        0 if (data.client_type or "") == "app"
+        0 if is_app
         else auth_service.revoke_other_sessions(db, user.id, jti)
     )
 

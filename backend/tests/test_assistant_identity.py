@@ -129,3 +129,16 @@ def test_resolve_nr_keeps_plmn_operator(assistant_db):
     assert index.resolve_nr("460", "11", "7905883", "1")["cell_name"] == "电信小区1"
     assert index.resolve_nr("460", "01", "7905883", "1")["cell_name"] == "联通小区1"
     assert index.resolve_nr("460", "1", "7905883", "1")["cell_name"] == "联通小区1"
+
+
+def test_param_network_infer_sdr_by_cell_id_column():
+    """SDR sheet 名不含 LTE 关键词时，按「小区标识」列仍走 LTE 主键。"""
+    row = {"网元ID": "541028", "小区标识": "16", "网元类型": "SDR"}
+    assert param_key_resolver.infer_param_network(row, "NR") == "LTE"
+    row_network = param_key_resolver.infer_param_network(row, "NR")
+    out = param_key_resolver.resolve_param_key(row, row_network)
+    assert out["valid"]
+    assert out["lte_key"] == ("541028", "16")
+    # NR 参数表无独立小区标识列：保持 sheet 推断的制式
+    nr_row = {"PLMN标识列表": "460-11", "LDN": "GNBCUCPFunction=460-11_7905611,NRCellCU=3"}
+    assert param_key_resolver.infer_param_network(nr_row, "NR") == "NR"

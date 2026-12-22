@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import shutil
 import tempfile
 import zipfile
@@ -36,6 +37,7 @@ logger = logging.getLogger(__name__)
 PACKAGE_VERSION = 1
 META_NAME = "meta.json"
 SOURCE_PREFIX = "source"
+ROWS_MEMBER = "rows.db"
 
 
 class DatasetPackageError(Exception):
@@ -176,12 +178,37 @@ def build_package(data_id: str, *, workdir: Optional[Path] = None) -> Dict[str, 
     tmp_root = Path(tempfile.mkdtemp(prefix="npt-pkg-", dir=str(workdir) if workdir else None))
     zip_path = tmp_root / f"{data_id}.zip"
 
+    # 助手数据集携带已解析行快照：接收端直接装载，省掉 Excel 重解析。
+    # 快照从主库现取（导入时不再双写独立库），从根上避免「rev 是新内容、快照是旧行」；
+    # 失败/超阈值则省略，接收端自动回退到源文件重解析，保持混合版本双向兼容。
+    rows_snapshot: Optional[Path] = None
+    rows_meta: Dict[str, Any] = {}
+    if is_station and entry.get("status") == "ready":
+        try:
+            from app.services.assistant import dataset_rows
+
+            limit_bytes = int(os.environ.get("NPT_SYNC_ROWS_SNAPSHOT_MAX_MB") or "512") * 1024 * 1024
+            candidate = tmp_root / dataset_rows.ROWS_MEMBER
+            if dataset_rows.snapshot_from_main(data_id, candidate, max_bytes=limit_bytes):
+                info = dataset_rows.snapshot_info(candidate)
+                rows_snapshot = candidate
+                rows_meta = {
+                    "rowsSha256": dataset_rows.sha256_file(candidate),
+                    "rowCount": info["total_rows"],
+                    "rowsSchemaVersion": dataset_rows.ROWS_SCHEMA_VERSION,
+                }
+            else:
+                logger.info("[数据集打包] 行快照省略（空或超阈值）%s", data_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[数据集打包] 行快照导出失败，回退源文件 %s: %s", data_id, exc)
+
     try:
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr(
                 META_NAME,
                 json.dumps(
-                    {"version": PACKAGE_VERSION, "data_id": data_id, "entry": entry},
+                    {"version": PACKAGE_VERSION, "data_id": data_id,
+                     "entry": entry, "rows": rows_meta},
                     ensure_ascii=False,
                 ),
             )
@@ -208,6 +235,8 @@ def build_package(data_id: str, *, workdir: Optional[Path] = None) -> Dict[str, 
                 src = _station_source_file(data_id) if is_station else _locate_source_file(data_id, entry)
                 _assert_source_intact(src)
                 zf.write(src, f"{SOURCE_PREFIX}{src.suffix.lower()}")
+                if rows_snapshot is not None:
+                    zf.write(rows_snapshot, dataset_rows.ROWS_MEMBER)
     except Exception:
         shutil.rmtree(tmp_root, ignore_errors=True)
         raise
@@ -263,9 +292,16 @@ def install_package(
     extract_root = Path(tempfile.mkdtemp(prefix="npt-unpkg-"))
     staging_dir = settings.DATA_DIR / f".{data_id}.staging"
     staging_upload: Optional[Path] = None
+    staging_rows: Optional[Path] = None
+    rows_meta: Dict[str, Any] = {}
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
             zf.extractall(extract_root)
+        rows_meta = (meta.get("rows") or {}) if isinstance(meta.get("rows"), dict) else {}
+        rows_candidate = extract_root / ROWS_MEMBER
+        if rows_candidate.is_file():
+            staging_rows = settings.DATA_DIR / f".{data_id}.rows.staging"
+            shutil.copy2(rows_candidate, staging_rows)
 
         src = None
         # 合并产物按整目录打包（包内只有 data/<id>/ 文件，没有 source.* 标记），
@@ -305,6 +341,11 @@ def install_package(
         #    备份用 rename、staging 就位也用 rename：整个替换窗口只有两次原子操作。
         if data_id in data_service.index:
             backup = _backup_dataset(data_id)
+            # delete_data 会排队一个后台清理线程按 workbook_id 删行；下面是「删除后
+            # 立即按原 id 重新导入」，必须取消，否则后台线程会晚于新导入完成、把刚
+            # 写好的 Site/Sector 行删掉——表现为列表 ready 但地图没有扇区（全量工参
+            # 走普通 Excel 分支，之前只对 station 分支做了取消，漏掉了这里）。
+            data_service.cancel_workbook_delete(data_id)
             data_service.delete_data(data_id, force=True)
         shutil.rmtree(settings.DATA_DIR / data_id, ignore_errors=True)
         for ext in (".xlsx", ".xls", ".xlsm", ".zip", ".csv", ".txt"):
@@ -318,114 +359,132 @@ def install_package(
         if staging_upload is not None and staging_upload.is_file():
             staging_upload.replace(settings.UPLOAD_DIR / f"{data_id}{staging_upload.suffix}")
     finally:
-        shutil.rmtree(extract_root, ignore_errors=True)
         shutil.rmtree(staging_dir, ignore_errors=True)
         if staging_upload is not None:
             staging_upload.unlink(missing_ok=True)
 
-    # 3. 写索引条目（覆盖包名具体)。源条目的 city/operator 一律用接收方组覆盖
-    new_entry = dict(source_entry)
-    new_entry.update({
-        "id": data_id,
-        "user_id": user_id,
-        "city": city,
-        "operator": operator,
-    })
-    if username:
-        new_entry["userName"] = username
-    new_entry.pop("inplace_updated", None)
-    new_entry.pop("excel_synced", None)
+    try:
+        # 3. 写索引条目（覆盖包名具体)。源条目的 city/operator 一律用接收方组覆盖
+        new_entry = dict(source_entry)
+        new_entry.update({
+            "id": data_id,
+            "user_id": user_id,
+            "city": city,
+            "operator": operator,
+        })
+        if username:
+            new_entry["userName"] = username
+            new_entry.pop("inplace_updated", None)
+            new_entry.pop("excel_synced", None)
+            new_entry.update(rows_meta)
 
-    from app.services.data_service import data_service  # noqa: F811
+            from app.services.data_service import data_service  # noqa: F811
 
-    if entry_type == "map":
-        new_entry["status"] = "ready"
-        new_entry.pop("errorMessage", None)
-        # 包内 layers.json 的 source_file 是打包机器上的绝对路径（Windows/POSIX 各不相同），
-        # 必须按接收方当前数据根重写，否则网页端 / 另一端保存图层会报「图层源文件不存在」。
-        try:
-            from app.services.layer_paths import rebase_layer_entries
+        if entry_type == "map":
+            new_entry["status"] = "ready"
+            new_entry.pop("errorMessage", None)
+            # 包内 layers.json 的 source_file 是打包机器上的绝对路径（Windows/POSIX 各不相同），
+            # 必须按接收方当前数据根重写，否则网页端 / 另一端保存图层会报「图层源文件不存在」。
+            try:
+                from app.services.layer_paths import rebase_layer_entries
 
-            layers, _ = rebase_layer_entries(data_dir)
-            if layers:
-                metadata = new_entry.setdefault("metadata", {})
-                metadata["layers"] = layers
-                metadata["layerCount"] = len(layers)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(f"[数据集解包] 图层路径校正失败（按原路径继续）{data_id}: {exc}")
-        data_service.index[data_id] = new_entry
-        data_service._save_index()
-        _upsert_layers(data_id, new_entry, user_id, city, operator)
-    elif is_geo or is_merged:
-        # 地理化/合并产物不走工参 Excel 管线：条目原样落地（保住 fileType/metadata）
-        new_entry["status"] = "ready"
-        new_entry.pop("errorMessage", None)
-        data_service.index[data_id] = new_entry
-        data_service._save_index()
-        if is_geo:
-            _upsert_geo_file(data_id, new_entry, user_id, city, operator)
+                layers, _ = rebase_layer_entries(data_dir)
+                if layers:
+                    metadata = new_entry.setdefault("metadata", {})
+                    metadata["layers"] = layers
+                    metadata["layerCount"] = len(layers)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"[数据集解包] 图层路径校正失败（按原路径继续）{data_id}: {exc}")
+            data_service.index[data_id] = new_entry
+            data_service._save_index()
+            _upsert_layers(data_id, new_entry, user_id, city, operator)
+        elif is_geo or is_merged:
+            # 地理化/合并产物不走工参 Excel 管线：条目原样落地（保住 fileType/metadata）
+            new_entry["status"] = "ready"
+            new_entry.pop("errorMessage", None)
+            data_service.index[data_id] = new_entry
+            data_service._save_index()
+            if is_geo:
+                _upsert_geo_file(data_id, new_entry, user_id, city, operator)
+            else:
+                # 接收端也要有 Workbook 行：否则重启对账/按组清理时这个条目会被当作残余
+                _upsert_merged_workbook(data_id, new_entry, user_id, city, operator)
+        elif is_station:
+            # 助手数据集：不能走 _process_upload_sync（会当成普通工参解析并抹掉 station_*_rows）
+            new_entry["status"] = "ready"
+            new_entry.pop("errorMessage", None)
+            src = _station_source_file(data_id)
+            new_entry["originalPath"] = str(src)
+            try:
+                from app.services.assistant import ingest_service
+
+                if staging_rows is not None:
+                    # 行快照可用 → 直接装载；校验失败/装载异常则回退源文件重解析
+                    try:
+                        ingest_service.restore_dataset_from_rows(
+                            data_id, staging_rows, new_entry, user_id, city, operator)
+                    except Exception as fast_exc:  # noqa: BLE001
+                        logger.warning(
+                            "[数据集解包] 行快照装载失败，回退源文件解析 %s: %s",
+                            data_id, fast_exc)
+                        ingest_service.restore_dataset(
+                            data_id, src, new_entry, user_id, city, operator)
+                else:
+                    ingest_service.restore_dataset(
+                        data_id, src, new_entry, user_id, city, operator)
+            except Exception as exc:  # noqa: BLE001
+                _restore_dataset(data_id, backup)
+                raise DatasetPackageError(f"助手数据集恢复失败：{exc}") from exc
+            data_service.index[data_id] = new_entry
+            data_service._save_index()
         else:
-            # 接收端也要有 Workbook 行：否则重启对账/按组清理时这个条目会被当作残余
-            _upsert_merged_workbook(data_id, new_entry, user_id, city, operator)
-    elif is_station:
-        # 助手数据集：不能走 _process_upload_sync（会当成普通工参解析并抹掉 station_*_rows）
-        new_entry["status"] = "ready"
-        new_entry.pop("errorMessage", None)
-        src = _station_source_file(data_id)
-        new_entry["originalPath"] = str(src)
-        try:
-            from app.services.assistant import ingest_service
+            new_entry["status"] = "processing"
+            data_service.index[data_id] = new_entry
+            data_service._save_index()
+            try:
+                # 走既有导入管线：解析 Excel → 写 SQLite，复用原 data_id 与组章
+                data_service._process_upload_sync(data_id)
+                live = data_service.index.get(data_id) or {}
+                if live.get("status") == "error":
+                    raise DatasetPackageError(live.get("errorMessage") or "数据集导入失败")
+            except BaseException:
+                # 旧数据集已在步骤 2 删除，导入失败必须回滚，否则本机工参彻底不可用
+                _restore_dataset(data_id, backup)
+                raise
 
-            ingest_service.restore_dataset(
-                data_id, src, new_entry, user_id, city, operator)
+        # 4. 修订号：上面的 delete_data 会写墓碑，导入成功后必须复位
+        try:
+            from app.services import dataset_revision_service as revs
+
+            revs.bump(data_id, deleted=False)
         except Exception as exc:  # noqa: BLE001
-            _restore_dataset(data_id, backup)
-            raise DatasetPackageError(f"助手数据集恢复失败：{exc}") from exc
-        data_service.index[data_id] = new_entry
-        data_service._save_index()
-    else:
-        new_entry["status"] = "processing"
-        data_service.index[data_id] = new_entry
-        data_service._save_index()
+            logger.warning(f"[数据集解包] 修订号复位失败（非致命）{data_id}: {exc}")
+
+        # 5. 失效缓存
         try:
-            # 走既有导入管线：解析 Excel → 写 SQLite，复用原 data_id 与组章
-            data_service._process_upload_sync(data_id)
-            live = data_service.index.get(data_id) or {}
-            if live.get("status") == "error":
-                raise DatasetPackageError(live.get("errorMessage") or "数据集导入失败")
-        except BaseException:
-            # 旧数据集已在步骤 2 删除，导入失败必须回滚，否则本机工参彻底不可用
-            _restore_dataset(data_id, backup)
-            raise
+            from app.services.layer_edit_service import clear_layer_cache
 
-    # 4. 修订号：上面的 delete_data 会写墓碑，导入成功后必须复位
-    try:
-        from app.services import dataset_revision_service as revs
+            clear_layer_cache(data_id)
+        except Exception:
+            pass
+        try:
+            data_service._invalidate_cell_search_index()
+        except Exception:
+            pass
+        try:
+            from app.api.v1.endpoints.map import invalidate_map_data_cache
 
-        revs.bump(data_id, deleted=False)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(f"[数据集解包] 修订号复位失败（非致命）{data_id}: {exc}")
+            invalidate_map_data_cache()
+        except Exception:
+            pass
 
-    # 5. 失效缓存
-    try:
-        from app.services.layer_edit_service import clear_layer_cache
+        _discard_dataset_backup(backup)
+        return {"data_id": data_id, "type": entry_type}
 
-        clear_layer_cache(data_id)
-    except Exception:
-        pass
-    try:
-        data_service._invalidate_cell_search_index()
-    except Exception:
-        pass
-    try:
-        from app.api.v1.endpoints.map import invalidate_map_data_cache
-
-        invalidate_map_data_cache()
-    except Exception:
-        pass
-
-    _discard_dataset_backup(backup)
-    return {"data_id": data_id, "type": entry_type}
+    finally:
+        shutil.rmtree(extract_root, ignore_errors=True)
+        if staging_rows is not None:
+            staging_rows.unlink(missing_ok=True)
 
 
 def _backup_dataset(data_id: str) -> Dict[str, Any]:

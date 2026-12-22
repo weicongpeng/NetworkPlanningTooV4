@@ -57,13 +57,17 @@ function fastDestination(
   return [lat + dLat, lng + dLng]
 }
 
-/** 扇区闭合环（WGS84 [lat,lng][]，首尾相接） */
-function sectorRing(
+/**
+ * 扇区闭合环（[lat,lng][]，首尾相接）。
+ * 默认取工参 WGS84 原始坐标（Cesium 用）；显示链路（GCJ02）可传 center 覆盖中心点。
+ */
+export function sectorRing(
   sector: RenderSectorData, radius: number, arcSegments: number,
+  center?: { lat: number; lng: number },
 ): [number, number][] {
   const cover = getCellCoverStyle(sector.cell_cover_type, sector.networkType)
-  const lat = sector.originalLat
-  const lng = sector.originalLng
+  const lat = center?.lat ?? sector.originalLat
+  const lng = center?.lng ?? sector.originalLng
 
   if (cover.isCircular) {
     const pts: [number, number][] = []
