@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "scope": "project",
+  "entries": [
+    {
+      "ref": {
+        "providerId": "marketplace",
+        "resourceId": "karpathy-coding-constraints",
+        "displayName": "Karpathy 编码四原则",
+        "version": "1.0.0",
+        "marketSkillId": "skill_2095373185766182912"
+      },
+      "scope": "project",
+      "directoryName": "karpathy-coding-constraints",
+      "skillFileRelativePath": "SKILL.md",
+      "installedVersion": "1.0.0",
+      "installedAt": 1797846147481,
+      "updatedAt": 1797846147679,
+      "contentBaseline": "174ea91a7574090b77e4c7734b685b6310cfd8c89c9c77035ff04f0cf04e1140"
+    },
+    {
+      "ref": {
+        "providerId": "marketplace",
+        "resourceId": "delivery-quality-gate",
+        "displayName": "AI交付质量闸门",
+        "version": "1.0.0",
+        "marketSkillId": "skill_2118168090122452992"
+      },
+      "scope": "project",
+      "directoryName": "delivery-quality-gate",
+      "skillFileRelativePath": "SKILL.md",
+      "installedVersion": "1.0.0",
+      "installedAt": 1797846164447,
+      "updatedAt": 1797846164671,
+      "contentBaseline": "fb2680263d8d7bbc739aa1bd1b34da342ffdcd172c2b8fe2b2f8d0af35b7229b"
+    },
+    {
+      "ref": {
+        "providerId": "marketplace",
+        "resourceId": "frontend-design",
+        "displayName": "前端设计",
+        "version": "1.0.0",
+        "marketSkillId": "skill_2095653595509579776"
+      },
+      "scope": "project",
+      "directoryName": "frontend-design",
+      "skillFileRelativePath": "SKILL.md",
+      "installedVersion": "1.0.0",
+      "installedAt": 1797866430417,
+      "updatedAt": 1797866430657,
+      "contentBaseline": "e35c29269c5a764b0af56a9a08b3e903b9aa581538b22e871b3c65f96fa67010"
+    }
+  ]
+}
